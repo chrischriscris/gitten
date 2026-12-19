@@ -437,7 +437,7 @@ def tool_bench(a):
     suite = a.get("suite", "quick")
     if suite == "full":
         rc, out, err = run(
-            ["cargo", "run", "-q", "--locked", "--release", "-p", "gitten-core",
+            ["cargo", "run", "-q", "--locked", "--release", "-p", "gitten-app",
              "--example", "bench"],
             timeout=600,
         )

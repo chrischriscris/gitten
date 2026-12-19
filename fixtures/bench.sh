@@ -61,8 +61,8 @@ trap '[ -f "$STASH/log.txt" ] && /bin/cp -f "$STASH/log.txt" fixtures/log.txt ||
 /bin/cp -f "$FIXDIR/big.diff" fixtures/big.diff
 
 log "── building (release) ──"
-cargo build -q --release --example bench -p gitten-core >&2 \
-  || { log "bench.sh: core bench build failed"; exit 1; }
+cargo build -q --release --example bench -p gitten-app >&2 \
+  || { log "bench.sh: app bench build failed"; exit 1; }
 cargo build -q --release --example dump -p gitten-tui >&2 \
   || { log "bench.sh: tui dump build failed"; exit 1; }
 

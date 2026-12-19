@@ -39,9 +39,12 @@ code() { # code <pattern> <paths...>
     | grep -vE '^[^:]+:[0-9]+:\s*//'
 }
 
-# 1. `core` has no dependencies. Dev-dependencies for its examples are fine.
-deps=$(sed -n '/^\[dependencies\]/,/^\[/p' core/Cargo.toml \
-  | grep -vE '^\s*(#|$|\[)')
+# 1. `core` has no dependencies, including dev-dependencies. Its examples live
+#    in app/ so tests need nothing but std.
+deps=$(awk '
+  /^\[/ { in_deps = ($0 ~ /^\[(dev-|build-)?dependencies\]$/) ; next }
+  in_deps && $0 !~ /^[[:space:]]*(#|$)/ { print }
+' core/Cargo.toml)
 [ -n "$deps" ] && fail "core/ has a dependency" \
   "core compiles in a second and tests with no window because it has none (AGENTS.md, \"The one architectural rule\"). Write it in core, or put the code that needs the crate in app/ or git/." \
   "$deps"

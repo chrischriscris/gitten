@@ -227,7 +227,7 @@
   <div class="callout">
     <div class="t">core/ never knows a UI exists.</div>
     <p>No GPUI, no rendering, no terminal, and <code>[dependencies]</code> is empty — deliberately. <code>core</code> compiles in a second and its tests need no window. Everything except drawing and input lives there: git parsing, lane assignment, diffs, the extension host.</p>
-    <p>Two cheap checks keep it honest: <code>core/Cargo.toml</code> ends with an empty <code>[dependencies]</code>, and a second frontend (<code>examples/paint.rs</code>, ANSI) draws a real diff with <em>no pipeline code of its own</em>.</p>
+    <p>Two cheap checks keep it honest: <code>core/Cargo.toml</code> ends with an empty <code>[dependencies]</code>, and a second frontend (<code>app/examples/paint.rs</code>, ANSI) draws a real diff with <em>no pipeline code of its own</em>.</p>
   </div>
 
   <h2>Data flow at a glance</h2>

@@ -85,8 +85,8 @@ palette legible, but *hierarchy* is what a reader actually learns, and hierarchy
 is a set of ratios rather than a set of colours.
 
 ```sh
-cargo run -q -p gitten-core --example contrast --release          # every theme
-cargo run -q -p gitten-core --example contrast --release light
+cargo run -q -p gitten-app --example contrast --release          # every theme
+cargo run -q -p gitten-app --example contrast --release light
 ```
 
 That is the tool the hand-built palettes were ported with, and it is the one to run
@@ -352,8 +352,8 @@ The file still says what the window *opens* on. That is the same division as
 ## Seeing it without a window
 
 ```
-cargo run -q -p gitten-core --example paint    --release 40    # THEME=light
-cargo run -q -p gitten-core --example contrast --release       # every ratio
+cargo run -q -p gitten-app --example paint    --release 40    # THEME=light
+cargo run -q -p gitten-app --example contrast --release       # every ratio
 ./dev dump diff --fixtures                                    # THEME=slate
 ```
 

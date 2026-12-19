@@ -9,7 +9,7 @@
 //!
 //! It was written three times before it was written once. `gitten-gui` merged
 //! them into `HighlightStyle`s, `gitten-web` merged them into text pieces for the
-//! wire, and `core/examples/paint.rs` approximated the whole thing by
+//! wire, and `app/examples/paint.rs` approximated the whole thing by
 //! underlining anything a span touched. Two of those had the same off-by-one
 //! available to them and one of them had it.
 //!

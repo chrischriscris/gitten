@@ -21,7 +21,7 @@ italic flags. No GPUI types, no `Hsla`, no rendering. The shell converts to
 ## Why this is not a boundary violation
 
 The rule bans knowing about a UI, not describing appearance. A `u32` is not a UI
-type, and the test that it stayed honest is concrete: `examples/paint.rs` reads the
+type, and the test that it stayed honest is concrete: `app/examples/paint.rs` reads the
 same theme and needs no code of its own. A palette only one frontend can read is
 a palette in the wrong crate.
 

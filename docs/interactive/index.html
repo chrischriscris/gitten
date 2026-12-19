@@ -265,7 +265,7 @@ svg text{font-family:var(--mono)}
       <p><b>core has no dependencies.</b> If something needs adding, the thing wanting it belongs in
       another crate.</p>
       <p style="margin:0"><b>A second frontend needs no logic of its own.</b>
-      <code>core/examples/paint.rs</code> draws a real diff — clipped, intraline-marked,
+      <code>app/examples/paint.rs</code> draws a real diff — clipped, intraline-marked,
       syntax-coloured, themed — in 24-bit ANSI, and contains no pipeline code. When that stops being
       true, logic has leaked into the shell. It happened once already; the record is
       <span class="m">decisions/0007</span>.</p></div></div>
@@ -2102,7 +2102,7 @@ function drawBench() {
       </div>
       <p class="note">Every colour on this row came out of <code>Theme</code> as a
       <code>0xRRGGBB</code> number, resolved against the background it landed on. The ANSI painter in
-      <code>core/examples/paint.rs</code> reads the same numbers and draws the same diff in a terminal —
+      <code>app/examples/paint.rs</code> reads the same numbers and draws the same diff in a terminal —
       that is the test that the boundary still holds.</p>`;
   }
 }
@@ -2158,7 +2158,7 @@ function drawCrateMap() {
     <div class="r"><span class="t">                                                              │</span></div>
     <div class="r"><span class="t">                                          <span style="color:var(--k-comment)">rows, colours</span>       │</span></div>
     <div class="r"><span class="t">                                    ┌─────────────────────────┴──────────┐</span></div>
-    <div class="r"><span class="t">                                    <button class="b ${crate_ === 'shell' ? 'on' : ''}" data-crate="shell">gitten-shell</button>  <span style="color:var(--faint)">GPUI</span>      <span style="color:var(--faint)">examples/paint.rs — ANSI, headless</span></span></div>
+    <div class="r"><span class="t">                                    <button class="b ${crate_ === 'shell' ? 'on' : ''}" data-crate="shell">gitten-shell</button>  <span style="color:var(--faint)">GPUI</span>      <span style="color:var(--faint)">app/examples/paint.rs — ANSI, headless</span></span></div>
     <div class="r"><span class="t">                                                                        <span style="color:var(--ghost)">(and a cli/, one day)</span></span></div>
   </div>`;
   const c = CRATES[crate_];

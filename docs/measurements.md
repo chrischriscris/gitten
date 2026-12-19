@@ -14,10 +14,10 @@ without `--release` is a different, much slower binary, and the title bar says s
 ./dev check                                             # all of the below, plus tests
 cargo test -p gitten-core                                # correctness, sub-second
 cargo test -p gitten-app                                 # the config file and the command line
-cargo run -q -p gitten-core --example bench   --release   # load timings, per fixture
-cargo run -q -p gitten-core --example shape   --release   # topology statistics
+cargo run -q -p gitten-app --example bench   --release   # load timings, per fixture
+cargo run -q -p gitten-app --example shape   --release   # topology statistics
 cargo run -q -p gitten-core --example verify  --release   # lane invariants
-cargo run -q -p gitten-core --example paint   --release   # the diff view, in ANSI
+cargo run -q -p gitten-app --example paint   --release   # the diff view, in ANSI
 cargo run -q -p gitten-git  --example diffcheck --release [REPO] [REVSPEC]
                                                         # differs, against git's own answer
 ./dev dump diff --fixtures                              # a terminal frame, and what it cost
@@ -370,7 +370,7 @@ commits / widest 21 lanes; 928,577 lines / 5,953 files / 142,858 replace-pairs /
 2,071,441 tokens / 0 wrap rejections.
 
 ```
-cargo run -q -p gitten-core --example bench --release   # per-stage, fixtures/big.diff + log.txt
+cargo run -q -p gitten-app --example bench --release   # per-stage, fixtures/big.diff + log.txt
 GITTEN_START_LOG=1 ./target/release/gitten-gui diff .   # startup stages, opt-in
 ```
 
@@ -581,7 +581,7 @@ contiguous chunk each — files are wildly uneven and static chunking measured
 
 ```sh
 cp fixtures/real/md.diff fixtures/big.diff
-cargo run -q -p gitten-core --example bench --release   # the `prepare` line
+cargo run -q -p gitten-app --example bench --release   # the `prepare` line
 ```
 
 Wall clock for the whole call, 10 workers, `main` against the change:
@@ -890,8 +890,8 @@ garbage — it did, at first, and made both languages look catastrophic.
 ### The ratios a theme is built to
 
 ```sh
-cargo run -q -p gitten-core --example contrast --release          # every palette
-cargo run -q -p gitten-core --example contrast --release light
+cargo run -q -p gitten-app --example contrast --release          # every palette
+cargo run -q -p gitten-app --example contrast --release light
 ```
 
 A floor keeps a palette legible; *hierarchy* is what a reader learns, and the

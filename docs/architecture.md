@@ -35,7 +35,7 @@ agent door, and neither is a thing anybody asked to ship as a product. A feature
 asked for without a client named means the window. See [clients.md](clients.md),
 and `AGENTS.md` for the tie-break when a shared seam and a good window disagree.
 
-`core/examples/paint.rs` is a fourth, tiny client: a real diff in ANSI, no
+`app/examples/paint.rs` is a fourth, tiny client: a real diff in ANSI, no
 crate of its own, and still the cheapest place to look at a colour.
 
 ## gitten-core
@@ -65,9 +65,11 @@ because it compiles in a second and its tests need no window.
 | `font.rs` | the face as data: family, size, and whether a char is a column |
 | `host.rs` | the struct that holds the swappable pieces |
 
-Four examples double as the headless test bench: `bench` (timings at fixture
-scale), `shape` (topology statistics), `verify` (lane-assignment invariants),
-`paint` (the diff view in ANSI).
+Four examples in `app/examples/` double as the headless test bench: `bench`
+(timings at fixture scale), `shape` (topology statistics), `contrast` (palette
+ratios), `paint` (the diff view in ANSI); `core/examples/verify.rs` checks
+lane-assignment invariants, and `core/examples/features.rs` generates
+[features.md](features.md).
 
 Five of these modules exist because a third client was written. `rows`, `runs`
 and `graph::Hues` each had two implementations in two clients before they had one
@@ -276,7 +278,7 @@ Two checks, both cheap to run against a diff:
 1. **`core` has no dependencies.** `core/Cargo.toml` ends with an empty
    `[dependencies]`. If something needs adding, the thing wanting it belongs in
    another crate.
-2. **A second frontend needs no logic of its own.** `examples/paint.rs` draws a
+2. **A second frontend needs no logic of its own.** `app/examples/paint.rs` draws a
    real diff — clipped, intraline-marked, syntax-coloured, themed — in ANSI, and
    contains no pipeline code. When that stops being true, logic has leaked into
    the window. It has happened once already; see

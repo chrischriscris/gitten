@@ -6,7 +6,7 @@
 //! [`gitten_core::prepared`] cut into windows of rows — which is what
 //! `Prepared`'s own docs describe as "ready for whatever is going to draw them",
 //! and this is the third thing to take them up on after the GPUI view and
-//! `core/examples/paint.rs`.
+//! `app/examples/paint.rs`.
 //!
 //! It follows that nothing in here needs a wasm target and nothing in `core`
 //! had to change. There is no page: the browser document that used to prove the

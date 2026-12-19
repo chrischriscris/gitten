@@ -1,8 +1,8 @@
 //! Every ratio a theme is built to, as numbers.
 //!
 //! ```sh
-//! cargo run -q -p gitten-core --example contrast          # every registered theme
-//! cargo run -q -p gitten-core --example contrast light    # one of them
+//! cargo run -q -p gitten-app --example contrast          # every registered theme
+//! cargo run -q -p gitten-app --example contrast light    # one of them
 //! ```
 //!
 //! `--json` (or `GITTEN_FORMAT=json`) prints one object to stdout instead of

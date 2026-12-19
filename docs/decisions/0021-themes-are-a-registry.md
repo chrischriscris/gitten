@@ -42,7 +42,7 @@ is how `register` already behaves everywhere else.
 **A second palette is a port of the first.** Every structural ratio in `light`
 and `slate` is `dark`'s — `added_bg` 1.20:1 from its context row, `file_bg`
 1.18:1, a changed word 1.29:1 from the line it is inside, the gutter 2.05:1
-before it is lifted. `examples/contrast.rs` prints all of them for every
+before it is lifted. `app/examples/contrast.rs` prints all of them for every
 registered theme, and is what the two new palettes were solved against.
 
 ## Why `name` selects rather than labels

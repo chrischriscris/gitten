@@ -49,7 +49,7 @@ and panes still do not exist. 0006 stands; this is the row-shaped half of it.
 `core::markdown::lay_out(&mut [prepared::Line]) -> Vec<Block>`. It returns what
 each line structurally is and rewrites each line so the markers are gone and every
 token and span still indexes it. The window turns a `Block` into pixels;
-`examples/paint.rs` turns the same `Block` into escape codes and contains no
+`app/examples/paint.rs` turns the same `Block` into escape codes and contains no
 markdown logic. That is the boundary check from
 [0007](0007-assembly-in-core.md), run again.
 

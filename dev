@@ -79,7 +79,7 @@ usage() {
 # Everything a client is built out of. `find -newer` walks these, so keep it to
 # source: a new crate that is not here will not trigger a rebuild, and that is
 # the failure mode to remember.
-WATCH=(core/src core/examples git/src app/src gui/src tui/src web/src)
+WATCH=(core/src core/examples git/src app/src app/examples gui/src tui/src web/src)
 
 build() { # build <crate>
   local crate=$1 log

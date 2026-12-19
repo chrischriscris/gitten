@@ -10,7 +10,7 @@ exit.
 
 ```sh
 cargo run -q -p gitten-tui --example dump -- diff . HEAD~4..HEAD --json
-GITTEN_FORMAT=json cargo run -q -p gitten-core --example bench
+GITTEN_FORMAT=json cargo run -q -p gitten-app --example bench
 cargo run -q -p gitten-git --example diffcheck --release . HEAD~4..HEAD --json
 ```
 
@@ -66,7 +66,7 @@ or `io` (a fixture/patch file did not read); `hint` says what to try.
 
 All carry `{schema, tool, version: 1}` first.
 
-- `gitten.bench/1` (`core --example bench`): fixture-scale pipeline timings
+- `gitten.bench/1` (`gitten-app --example bench`): fixture-scale pipeline timings
   over `fixtures/log.txt` and `fixtures/big.diff`. `commitReadMs`,
   `commitParseMs`, `lanesMs`, `widestLanes`; `diffLines`, `diffFiles`,
   `replacePairs`, `diffReadMs`, `diffParseMs`, `intralineMs`; `prepareMs` with
@@ -76,17 +76,17 @@ All carry `{schema, tool, version: 1}` first.
   `alignPctOfLines`, `alignPaired`, `alignNsPerRow`; `wrapMs`, `wrapRows` at
   `wrapCols`, `wrapXLines`, `wrapNsPerLine`, `wrapRejected`; `markdownMs` and
   friends, or `"markdownMs": null` when the fixture holds no Markdown.
-- `gitten.shape/1` (`core --example shape`): topology over
+- `gitten.shape/1` (`gitten-app --example shape`): topology over
   `fixtures/log.txt`. `commits`, `parents` (counts keyed by parent count:
   `{"1": 60512, ...}`), `lanesP50`, `lanesP99`, `lanesMax`,
   `rowsAtOneLanePct`.
-- `gitten.contrast/1` (`core --example contrast [THEME]`): every ratio the
+- `gitten.contrast/1` (`gitten-app --example contrast [THEME]`): every ratio the
   human tables print, as `themes: [{name, minContrast, minFurniture, checks:
   [{label, ratio, floor, pass}]}]`. Syntax rows are flattened to one check per
   kind per surface (`"Keyword on Context (lifted)"` when `readable` moved it)
   plus a `"Kind raw"` record with floor 0. An unknown theme is a failure here,
   where human mode only warns.
-- `gitten.paint/1` (`core --example paint [ROWS] [PATH-FILTER]`): the same
+- `gitten.paint/1` (`gitten-app --example paint [ROWS] [PATH-FILTER]`): the same
   selection the ANSI frame would draw, counted. `theme`, `wrapCols`,
   `budget`, `filter`, `files: [{path, adds, dels, lines}]` (every file in the
   fixture, filtered or not — `lines` is the file's total), `rowsPrinted` under

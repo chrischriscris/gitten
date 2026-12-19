@@ -7,7 +7,7 @@
 
 Clipping, the intraline pass and the syntax pass were written inside
 `views/diff.rs` in `gui/src/`. Within the same sitting the loop had been copy-pasted into
-`examples/bench.rs` and `examples/paint.rs` — and only the window's copy clipped or
+`app/examples/bench.rs` and `app/examples/paint.rs` — and only the window's copy clipped or
 intraline-diffed, so the two examples were quietly measuring and painting
 something the app does not do.
 

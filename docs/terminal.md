@@ -424,7 +424,7 @@ to. A terminal does the same.
   `web/src/rows.rs` is the one flattening left outside `core`, and its `pieces`
   is `runs` with the gap handling that `runs` now has. Both are deletions once
   somebody wants them.
-- **`MarkdownRows`.** `core/examples/paint.rs` already draws the furniture in
+- **`MarkdownRows`.** `app/examples/paint.rs` already draws the furniture in
   ANSI, so the terminal version is that function and a `Rows` impl — and the
   furniture itself is then a fourth thing to lift into `core`.
 - **A drag does not autoscroll on a clock.** Holding the pointer outside the body

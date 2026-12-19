@@ -6,7 +6,7 @@
 //! view uses — 24-bit ANSI instead of `Hsla`, and that is the only difference.
 //! If a colour looks wrong here it is wrong there.
 //!
-//!   cargo run -q -p gitten-core --example paint --release [ROWS] [PATH-FILTER]
+//!   cargo run -q -p gitten-app --example paint --release [ROWS] [PATH-FILTER]
 //!
 //! `--json` (or `GITTEN_FORMAT=json`) prints one object to stdout instead of
 //! the ANSI frame — the schema is `gitten.paint/1`, documented in
