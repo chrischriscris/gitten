@@ -60,6 +60,7 @@ pub mod config;
 pub mod dispatch;
 pub mod env;
 pub mod jobs;
+pub mod panes;
 pub mod patchwork;
 pub mod projects;
 pub mod session;

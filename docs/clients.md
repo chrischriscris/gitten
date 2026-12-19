@@ -197,6 +197,17 @@ trait, so a command name has one implementation and one guard order.
 command-to-verb executor, which is why the feature map points capability-backed
 verbs at `app/src/dispatch.rs` for both clients.
 
+## Pane models live in `app::panes`
+
+A list pane is a model before it is a drawing: rows flattened from repository
+data, a cursor that stays on a real row, a `/` filter over the visible table, a
+two-press armed confirmation, and the target getter shared repository verbs ask
+for. Those live in `app::panes` (`remotes`, `tags`, `reflog`, `worktrees`) so
+every client draws the same state rather than writing it again. Rows are plain
+data — names, URLs, SHAs, messages, flags — with no cell widths or ink; a client
+formats and paints them in its own medium. The terminal's pane modules are thin
+wrappers over these models, and the window's panes will be the next.
+
 ## What a client still owns
 
 **Drawing**, and the type `Rows::render` returns:

@@ -1,116 +1,37 @@
-//! The repository's worktrees, as one flat list — the terminal's share of
-//! the worktree-management pane.
+//! The repository's worktrees, as the terminal draws them.
 //!
-//! One row per checkout: the path verbs address it with, what it holds,
-//! and the states git would refuse to touch — locked, prunable, or the
-//! checkout this client is itself standing in. A path is bytes end to end:
-//! verbs aim at the row's bytes exactly as the listing spelled them, and
-//! only the drawing decodes lossily.
-//!
-//! The row's identity across a refresh is the *path*: names are what every
-//! verb aims at, so a refresh anchors the cursor by path and an armed
-//! removal dies on every refresh — a yes addressed to yesterday's checkout
-//! is the accident the double press exists to prevent.
-//!
-//! Selection is the cursor and deliberately nothing else, exactly as in
-//! [`crate::tags::Tags`] and for the same reason: the verbs act on one
-//! checkout at a time.
+//! The list, cursor, filter and removal arm are
+//! [`gitten_app::panes::worktrees::Worktrees`], shared with every client.
+//! What lives here is the terminal's spelling of a row, the ink it wears,
+//! the scrollbar and the column budget — the drawing and input half.
 
 use crate::screen::{Ink, Screen};
 use crate::scrollbar::{self, Bar};
+use gitten_app::panes::worktrees::{Row, Worktrees as Model};
 use gitten_core::host::Host;
-use gitten_core::list::{self, Armed};
 use gitten_core::runs::Run;
-use gitten_core::search::TextIndex;
-use gitten_core::view::Viewport;
 use gitten_core::worktrees::Worktree;
+use std::ops::{Deref, DerefMut};
 
-/// One flat row of the pane: one checkout, flattened once per refresh and
-/// never per frame.
-struct Row {
-    /// Where the checkout lives — the row's identity, and what every verb
-    /// addresses it with.
-    path: Vec<u8>,
-    /// The commit its HEAD names, full object id.
-    head: String,
-    /// The branch it holds, without `refs/heads/` — `None` for a detached
-    /// checkout and for a bare repository.
-    branch: Option<Vec<u8>>,
-    /// Whether this is the bare repository rather than a checkout.
-    bare: bool,
-    /// The lock reason, when the entry is locked.
-    lock: Option<String>,
-    /// The prune reason, when git considers the entry gone.
-    prunable: Option<String>,
-    /// Whether this is the checkout the client itself stands in — the one
-    /// row a removal must never aim at, because git refuses it and the
-    /// pane should say so first.
-    here: bool,
+/// The worktrees pane: a shared model and the terminal's drawing around it.
+pub struct Worktrees {
+    model: Model,
+    cols: usize,
+    bar: Bar,
 }
 
-impl Row {
-    /// The row as it draws, spelled once at flatten: the path, what it
-    /// holds, and the states — locked, prunable, this checkout — that
-    /// change what the verbs may do.
-    fn text(&self) -> String {
-        let mut text = String::from_utf8_lossy(&self.path).into_owned();
-        text.push_str("  ");
-        match (self.bare, self.branch.as_deref()) {
-            (true, _) => text.push_str("(bare)"),
-            (false, Some(branch)) => text.push_str(&String::from_utf8_lossy(branch)),
-            (false, None) => {
-                text.push_str("(detached ");
-                text.push_str(&self.head.chars().take(7).collect::<String>());
-                text.push(')');
-            }
-        }
-        if let Some(reason) = self.lock.as_deref() {
-            text.push_str("  (locked");
-            if !reason.is_empty() {
-                text.push_str(": ");
-                text.push_str(reason);
-            }
-            text.push(')');
-        }
-        if let Some(reason) = self.prunable.as_deref() {
-            text.push_str("  (prunable");
-            if !reason.is_empty() {
-                text.push_str(": ");
-                text.push_str(reason);
-            }
-            text.push(')');
-        }
-        if self.here {
-            text.push_str("  (this checkout)");
-        }
-        text
+impl Deref for Worktrees {
+    type Target = Model;
+
+    fn deref(&self) -> &Model {
+        &self.model
     }
 }
 
-/// The worktree list.
-///
-/// Holds the flattened list, the viewport and the removal arm; knows
-/// nothing about keys. Every method is a command, exactly as in
-/// [`crate::tags::Tags`] and for the same reason.
-pub struct Worktrees {
-    rows: Vec<Row>,
-    search: TextIndex,
-    query: Option<String>,
-    visible: Vec<usize>,
-    /// Whether the list was read at all. `false` after a failed read:
-    /// the pane opens anyway and draws as unavailable, and the next
-    /// successful refresh replaces it outright.
-    available: bool,
-    view: Viewport,
-    cols: usize,
-    bar: Bar,
-    /// The removal awaiting its second press: the path that asked, and
-    /// whether the force spelling is what the next press runs. One slot —
-    /// the shared [`Armed`] — arming a different row moves the question,
-    /// never queues two. Killed by any cursor move, any moving scroll, any
-    /// mouse row change and any refresh.
-    armed: Armed<(Vec<u8>, bool)>,
-    dragging: bool,
+impl DerefMut for Worktrees {
+    fn deref_mut(&mut self) -> &mut Model {
+        &mut self.model
+    }
 }
 
 impl Worktrees {
@@ -118,136 +39,21 @@ impl Worktrees {
     /// repository always lists at least itself, so emptiness here is the
     /// shape a backend that cannot answer takes, and it draws as such.
     pub fn new(worktrees: Vec<Worktree>, here: &[u8]) -> Self {
-        let mut view = Viewport::new();
-        view.set_len(worktrees.len());
-        let mut this = Self {
-            rows: flatten(worktrees, here),
-            search: TextIndex::new(Vec::<String>::new()),
-            query: None,
-            visible: Vec::new(),
-            available: true,
-            view,
+        Self {
+            model: Model::new(worktrees, here),
             cols: 0,
             bar: Bar::default(),
-            armed: Armed::new(),
-            dragging: false,
-        };
-        this.reindex();
-        this
+        }
     }
 
     /// The pane after a failed read: honest emptiness that is *not* the
-    /// empty line, no row to act on, and recoverable — the next successful
-    /// refresh replaces it outright.
+    /// empty line, no row to act on, and recoverable.
     pub fn unavailable() -> Self {
         Self {
-            rows: Vec::new(),
-            search: TextIndex::new(Vec::<String>::new()),
-            query: None,
-            visible: Vec::new(),
-            available: false,
-            view: Viewport::new(),
+            model: Model::unavailable(),
             cols: 0,
             bar: Bar::default(),
-            armed: Armed::new(),
-            dragging: false,
         }
-    }
-
-    fn row_at(&self, visual: usize) -> Option<&Row> {
-        list::shown(&self.rows, &self.visible, visual)
-    }
-
-    fn reindex(&mut self) {
-        self.search = TextIndex::new(self.rows.iter().map(|r| r.text()));
-        self.refilter();
-    }
-
-    fn refilter(&mut self) {
-        self.visible = match &self.query {
-            Some(q) => self.search.indices(q),
-            None => list::identity(&self.rows),
-        };
-        self.view.set_len(self.visible.len());
-    }
-
-    // ----------------------------------------------------------------- search
-
-    pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
-    }
-
-    pub fn filter_note(&self) -> Option<String> {
-        list::filter_note(self.query.as_deref(), self.visible.len(), self.rows.len())
-    }
-
-    /// Sets the filter — once per keystroke, never anywhere else. The
-    /// keyboard stays on its checkout: anchored by path into the next
-    /// result set wherever it survives, clamped when it does not. An armed
-    /// removal dies with a result set that changed, like any other refresh.
-    pub fn apply_query(&mut self, query: &str) {
-        let next = list::normalize_query(query);
-        if self.query == next {
-            return;
-        }
-        let anchored = self.row_at(self.view.cursor()).map(|r| r.path.clone());
-        self.query = next;
-        self.refilter();
-        self.armed.disarm();
-        let cursor = anchored
-            .and_then(|p| {
-                self.visible
-                    .iter()
-                    .position(|&r| self.rows.get(r).is_some_and(|row| row.path == p))
-            })
-            .unwrap_or_else(|| self.view.cursor());
-        self.view.go_to(cursor);
-    }
-
-    pub fn next_match(&mut self, by: isize) {
-        if self.query.is_none() || self.visible.is_empty() {
-            return;
-        }
-        let at = list::wrap_index(self.view.cursor(), by, self.visible.len());
-        self.armed.disarm();
-        self.view.go_to(at);
-    }
-
-    pub fn clear_search(&mut self) {
-        self.apply_query("");
-    }
-
-    /// Swaps in a refreshed list, keeping the keyboard on its checkout by
-    /// path. An unforced arm dies here — a refresh is the namespace saying
-    /// things moved — but a force upgrade survives while its row does: the
-    /// upgrade is stood by a submitted removal, and the refusal that
-    /// answers it arrives on this very wave. A removal that landed drops
-    /// the row, and the arm with it, so a force is never spent twice.
-    pub fn replace(&mut self, worktrees: Vec<Worktree>, here: &[u8]) {
-        let rows = flatten(worktrees, here);
-        self.armed
-            .keep_if(|(p, f)| *f && rows.iter().any(|r| r.path == *p));
-        self.dragging = false;
-        self.available = true;
-        let (cursor, top) = (self.view.cursor(), self.view.top());
-        let anchored = self.rows.get(cursor).map(|r| r.path.clone());
-        self.rows = rows;
-        self.reindex();
-        self.view.scroll_to(top);
-        let at = anchored
-            .and_then(|p| {
-                self.visible
-                    .iter()
-                    .position(|&r| self.rows.get(r).is_some_and(|row| row.path == p))
-            })
-            .unwrap_or_else(|| cursor.min(self.visible.len().saturating_sub(1)));
-        self.view.go_to(at);
-    }
-
-    // ------------------------------------------------------------- the viewport
-
-    pub fn set_scrolloff(&mut self, rows: usize) {
-        self.view.set_scrolloff(rows);
     }
 
     pub fn set_bar(&mut self, bar: Bar) {
@@ -256,136 +62,29 @@ impl Worktrees {
 
     pub fn resize(&mut self, cols: usize, height: usize) {
         self.cols = cols;
-        self.view.set_height(height);
-    }
-
-    /// The checkout the keyboard is on, as the verbs address it: the path.
-    /// `None` on an empty list — and on an unavailable one, which exposes
-    /// no row to act on at all.
-    pub fn current(&self) -> Option<Vec<u8>> {
-        if !self.available {
-            return None;
-        }
-        self.row_at(self.view.cursor()).map(|r| r.path.clone())
-    }
-
-    /// Whether the keyboard sits on the checkout this client stands in —
-    /// the row a removal must refuse before git does.
-    pub fn current_is_here(&self) -> bool {
-        self.row_at(self.view.cursor()).is_some_and(|r| r.here)
-    }
-
-    pub fn move_by(&mut self, by: isize) {
-        self.armed.disarm();
-        self.view.move_by(by);
-    }
-
-    pub fn down(&mut self) {
-        self.move_by(1);
-    }
-
-    pub fn up(&mut self) {
-        self.move_by(-1);
-    }
-
-    pub fn page(&mut self, pages: isize) {
-        self.armed.disarm();
-        self.view.page(pages);
-    }
-
-    pub fn scroll_y(&mut self, by: isize) {
-        let before = self.view.top();
-        self.view.pan_by(by);
-        if self.view.top() != before {
-            self.armed.disarm();
-        }
-    }
-
-    pub fn to_top(&mut self) {
-        self.armed.disarm();
-        self.view.to_top();
-    }
-
-    pub fn to_bottom(&mut self) {
-        self.armed.disarm();
-        self.view.to_bottom();
+        self.model.set_height(height);
     }
 
     // ---------------------------------------------------------------- the mouse
 
     pub fn press(&mut self, _col: usize, row: usize, _extend: bool, _host: &Host) {
-        let Some(index) = self.view.row_at(row) else {
-            return;
-        };
-        self.view.go_to(index);
-        self.disarm_if_row_moved(index);
+        self.model.press(row);
     }
 
     pub fn drag(&mut self, row: isize, _host: &Host) {
-        if !self.dragging {
-            return;
-        }
-        let height = self.view.height() as isize;
-        let row = match row {
-            r if r < 0 => {
-                self.view.scroll_by(r);
-                0
-            }
-            r if r >= height => {
-                self.view.scroll_by(r - height + 1);
-                height.saturating_sub(1).max(0)
-            }
-            r => r,
-        };
-        let Some(index) = self.view.row_at(row as usize) else {
-            return;
-        };
-        self.view.go_to(index);
-        self.disarm_if_row_moved(index);
+        self.model.drag(row);
     }
 
     pub fn release(&mut self) {
-        self.dragging = false;
+        self.model.release();
     }
 
-    fn disarm_if_row_moved(&mut self, index: usize) {
-        // The comparison keeps the standing arm's own force flag: a press
-        // on the armed row answers its question as it was asked — forced
-        // or not — and a different row, or attention on nothing, drops it.
-        let force = self.armed.get().is_some_and(|(_, f)| *f);
-        let at = self.row_at(index).map(|r| (r.path.clone(), force));
-        self.armed.disarm_unless(at.as_ref());
-    }
-
-    /// The removal standing, if one is — what the tests read to prove an
-    /// arm moved, died, upgraded to force, or stayed exactly where asked.
-    pub fn armed(&self) -> Option<(Vec<u8>, bool)> {
-        self.armed.get().cloned()
-    }
-
-    /// Arms — or spends — a removal of this exact path. First call stores
-    /// `(path, force)` and returns false: ask, don't act. A second call on
-    /// the same pair clears the arm and returns true: act. A different
-    /// pair re-arms — the force upgrade a dirty refusal offers arrives as
-    /// a new question, never as a spent old one — and a refresh disarms
-    /// unconditionally.
-    pub fn confirm_or_arm_remove(&mut self, path: &[u8], force: bool) -> bool {
-        self.armed.confirm_or_arm((path.to_vec(), force))
-    }
-
-    /// Stands the force upgrade on this path after the plain removal was
-    /// submitted for it: the refusal it comes back with is what the next
-    /// press spends. Called only right after this path's unforced arm was
-    /// spent, so it sets unconditionally — the spend cleared the arm, and
-    /// a refresh or a cursor move still kills the upgrade like any arm.
-    pub fn upgrade_to_force(&mut self, path: &[u8]) {
-        self.armed.arm((path.to_vec(), true));
-    }
     // ------------------------------------------------------- copy and selection
 
     pub fn copy_text(&self) -> String {
-        self.row_at(self.view.cursor())
-            .map(|r| r.text())
+        self.model
+            .row_at(self.model.view.cursor())
+            .map(row_text)
             .unwrap_or_default()
     }
 
@@ -404,12 +103,12 @@ impl Worktrees {
     pub fn paint(&self, screen: &mut Screen, x: usize, y: usize, focused: bool, host: &Host) {
         let theme = &host.theme;
         let blank = Ink::new(theme.chrome.dim, theme.chrome.bg);
-        let quiet = if !self.available {
+        let quiet = if !self.model.available() {
             Some((
                 "worktrees unavailable",
                 Ink::new(theme.chrome.error, theme.chrome.bg),
             ))
-        } else if self.rows.is_empty() {
+        } else if self.model.is_empty() {
             Some((
                 "no worktrees",
                 Ink {
@@ -425,23 +124,23 @@ impl Worktrees {
             pen.put(text, ink);
             pen.wash(blank);
         } else {
-            for i in 0..self.view.height() {
+            for i in 0..self.model.view.height() {
                 let row = y + i;
                 let mut pen = screen.span(row, x, self.cols);
-                let Some(vis) = self.view.row_at(i) else {
+                let Some(vis) = self.model.view.row_at(i) else {
                     pen.wash(blank);
                     continue;
                 };
-                let Some(r) = self.visible.get(vis).and_then(|&r| self.rows.get(r)) else {
+                let Some(r) = self.model.row_at(vis) else {
                     pen.wash(blank);
                     continue;
                 };
-                let bg = match focused && vis == self.view.cursor() {
+                let bg = match focused && vis == self.model.view.cursor() {
                     true => theme.chrome.selection_bg,
                     false => theme.chrome.bg,
                 };
                 let name = Ink::new(theme.chrome.fg, bg);
-                let armed = self.armed.get().is_some_and(|(p, _)| p == &r.path);
+                let armed = self.model.armed.get().is_some_and(|(p, _)| p == &r.path);
                 let rest = Ink::new(
                     match armed || r.lock.is_some() || r.prunable.is_some() {
                         true => theme.chrome.error,
@@ -449,7 +148,7 @@ impl Worktrees {
                     },
                     bg,
                 );
-                let text = r.text();
+                let text = row_text(r);
                 let name_len = String::from_utf8_lossy(&r.path).len();
                 let (head, tail) = text.split_at(name_len.min(text.len()));
                 pen.put(head, name);
@@ -467,73 +166,89 @@ impl Worktrees {
         y: usize,
         host: &Host,
     ) {
-        scrollbar::paint(screen, self.bar, x, divider, y, &self.view, host);
+        scrollbar::paint(screen, self.bar, x, divider, y, &self.model.view, host);
     }
 
     pub fn status(&self) -> String {
-        if !self.available {
+        if !self.model.available() {
             return "unavailable".into();
         }
-        if self.rows.is_empty() {
+        if self.model.is_empty() {
             return "0 worktrees".into();
         }
-        let shown = self.visible.len();
+        let shown = self.model.visible_len();
         let at = self
-            .row_at(self.view.cursor())
+            .model
+            .row_at(self.model.view.cursor())
             .map(|r| String::from_utf8_lossy(&r.path).into_owned())
             .unwrap_or_default();
-        format!("{}/{shown} · {at}", (self.view.cursor() + 1).min(shown))
+        format!(
+            "{}/{shown} · {at}",
+            (self.model.view.cursor() + 1).min(shown)
+        )
     }
 }
 
-/// The `view.*` vocabulary — the verbs themselves are the inherent methods
-/// above; this impl is what [`run_view_commands`] routes them by name.
-///
-/// [`run_view_commands`]: gitten_core::view::run_view_commands
+/// The row as it draws: the path, what it holds, and the states — locked,
+/// prunable, this checkout — that change what the verbs may do.
+fn row_text(row: &Row) -> String {
+    let mut text = String::from_utf8_lossy(&row.path).into_owned();
+    text.push_str("  ");
+    match (row.bare, row.branch.as_deref()) {
+        (true, _) => text.push_str("(bare)"),
+        (false, Some(branch)) => text.push_str(&String::from_utf8_lossy(branch)),
+        (false, None) => {
+            text.push_str("(detached ");
+            text.push_str(&row.head.chars().take(7).collect::<String>());
+            text.push(')');
+        }
+    }
+    if let Some(reason) = row.lock.as_deref() {
+        text.push_str("  (locked");
+        if !reason.is_empty() {
+            text.push_str(": ");
+            text.push_str(reason);
+        }
+        text.push(')');
+    }
+    if let Some(reason) = row.prunable.as_deref() {
+        text.push_str("  (prunable");
+        if !reason.is_empty() {
+            text.push_str(": ");
+            text.push_str(reason);
+        }
+        text.push(')');
+    }
+    if row.here {
+        text.push_str("  (this checkout)");
+    }
+    text
+}
+
+/// The `view.*` vocabulary — the verbs themselves are the shared model's.
 impl gitten_core::view::Scrollable for Worktrees {
     fn down(&mut self) {
-        Worktrees::down(self);
+        self.model.down();
     }
     fn up(&mut self) {
-        Worktrees::up(self);
+        self.model.up();
     }
     fn page(&mut self, pages: isize) {
-        Worktrees::page(self, pages);
+        self.model.page(pages);
     }
     fn scroll_y(&mut self, rows: isize) {
-        Worktrees::scroll_y(self, rows);
+        self.model.scroll_y(rows);
     }
     fn to_top(&mut self) {
-        Worktrees::to_top(self);
+        self.model.to_top();
     }
     fn to_bottom(&mut self) {
-        Worktrees::to_bottom(self);
+        self.model.to_bottom();
     }
 }
 
-fn flatten(worktrees: Vec<Worktree>, here: &[u8]) -> Vec<Row> {
-    // Exact bytes: the listing spells paths symlink-resolved, so the
-    // caller canonicalizes its own root first. Exactness here is what
-    // keeps a removal from ever aiming at the wrong checkout.
-    worktrees
-        .into_iter()
-        .map(|w| {
-            let here = w.path == here;
-            Row {
-                path: w.path,
-                head: w.head,
-                branch: w.branch,
-                bare: w.bare,
-                lock: w.lock,
-                prunable: w.prunable,
-                here,
-            }
-        })
-        .collect()
-}
-/// The [`Pane`] half of the worktrees pane — the tenant contract over the inherent
-/// methods above. `view.*` and `search.*` come from the provided `run`;
-/// this pane has no verbs of its own to add.
+/// The [`Pane`] half of the worktrees pane — the tenant contract over the
+/// shared model and the terminal drawing.
 impl crate::pane::Pane for Worktrees {
     fn scrollable(&mut self) -> &mut dyn gitten_core::view::Scrollable {
         self
@@ -544,7 +259,7 @@ impl crate::pane::Pane for Worktrees {
     }
 
     fn set_scrolloff(&mut self, rows: usize) {
-        Worktrees::set_scrolloff(self, rows);
+        self.model.set_scrolloff(rows);
     }
 
     fn resize(&mut self, cols: usize, height: usize, _host: &Host) {
@@ -607,23 +322,23 @@ impl crate::pane::Pane for Worktrees {
     }
 
     fn search_query(&self) -> Option<&str> {
-        Worktrees::query(self)
+        self.model.query()
     }
 
     fn search_note(&self) -> Option<String> {
-        Worktrees::filter_note(self)
+        self.model.filter_note()
     }
 
     fn search_edit(&mut self, query: &str) {
-        Worktrees::apply_query(self, query);
+        self.model.apply_query(query);
     }
 
     fn search_clear(&mut self) {
-        Worktrees::clear_search(self);
+        self.model.clear_search();
     }
 
     fn search_next(&mut self, by: isize) {
-        Worktrees::next_match(self, by);
+        self.model.next_match(by);
     }
 }
 

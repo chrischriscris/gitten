@@ -138,6 +138,7 @@ ordering.
 | `cli.rs` | `View`, `Source`, `Request`, the usage text, a client's own flags |
 | `acquire.rs` | one view of one source into `Vec<FileDiff>` or `Vec<Commit>`, and re-acquisition after writes |
 | `jobs.rs` | serial blocking jobs and lifecycle events; the finish-counting generation — a refusal advances it too, because git can answer nonzero having left work behind (a conflicted revert) |
+| `panes/` | the shared list-pane models — `remotes`, `tags`, `reflog`, `worktrees` — with raw rows, cursor, filter, arm and target getters; a client formats and draws them |
 | `verbs.rs` | the write verbs as jobs: each captures a `Handle` clone plus its arguments and calls the trait; an extension composes these exact words |
 | `lib.rs` | `Startup` — the lines a client's `main` starts with; `configure` stops before acquisition for a client that draws first |
 

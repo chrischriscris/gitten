@@ -3577,12 +3577,7 @@ impl App {
         // The row cannot move between the target read and this call — one
         // press, no awaits — so a mismatch is a stale arm dying unspent.
         match self.panes.focused_mut() {
-            Some(Screens::Reflog { view, .. }) => match view.current() {
-                Some(entry) if entry.selector == selector => {
-                    view.confirm_or_arm_recover(&entry.selector, &entry.commit)
-                }
-                _ => false,
-            },
+            Some(Screens::Reflog { view, .. }) => view.confirm_or_arm_reflog(selector),
             _ => false,
         }
     }
