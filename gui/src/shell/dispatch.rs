@@ -11,9 +11,9 @@ impl DevShell {
             Capability::Branches => matches!(self.active(), Some(Screen::Branches { .. })),
             Capability::History => matches!(self.active(), Some(Screen::Commits { .. })),
             Capability::Stashes => matches!(self.active(), Some(Screen::Stashes { .. })),
-            Capability::Remotes | Capability::Tags | Capability::Worktrees | Capability::Reflog => {
-                false
-            }
+            Capability::Remotes => matches!(self.active(), Some(Screen::Remotes { .. })),
+            Capability::Tags => matches!(self.active(), Some(Screen::Tags { .. })),
+            Capability::Worktrees | Capability::Reflog => false,
         }
     }
 
@@ -127,10 +127,11 @@ impl DevShell {
             "files.focus" => self.focus_named("files", cx),
             "stashes.focus" => self.focus_named("stashes", cx),
             "branches.focus" => self.focus_named("branches", cx),
+            "remotes.focus" => self.focus_named("remotes", cx),
+            "tags.focus" => self.focus_named("tags", cx),
             "commits.open-diff" => self.focus_main(cx),
-            "commits.search" | "files.search" | "branches.search" | "stashes.search" => {
-                self.begin_search(command, cx)
-            }
+            "commits.search" | "files.search" | "branches.search" | "stashes.search"
+            | "remotes.search" | "tags.search" => self.begin_search(command, cx),
             // History's verbs, aimed at the selected commit. Reset
             // and revert read the pane; the write goes through the queue.
             // The reset question is answered from Commands: `reset-menu`
@@ -185,6 +186,10 @@ impl DevShell {
             "branches.rename" => self.begin_branch_rename(cx),
             "branches.new-tag" => self.begin_branch_tag_prompt(cx),
             "branches.delete" => self.delete_branch_selected(cx),
+            "remotes.new" => self.begin_remote_new(cx),
+            "remotes.edit" => self.begin_remote_edit(cx),
+            "tags.new" => self.begin_tags_new(cx),
+            "tags.push" => self.begin_tags_push(cx),
             // Aimed at the branch row the keyboard is on, so it lives with
             // the branches verbs even though the command name sits in the
             // commits family — the name says what happens to history; the

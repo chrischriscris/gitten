@@ -25,7 +25,11 @@ fn checkout_rides_the_rails_and_every_pane_reacquires(cx: &mut TestAppContext) {
                 | Screen::Stashes { generation, .. } => {
                     assert_eq!(generation.get(), shell.generation);
                 }
-                Screen::Commits { .. } | Screen::Diff { .. } | Screen::Custom(_) => {}
+                Screen::Commits { .. }
+                | Screen::Diff { .. }
+                | Screen::Remotes { .. }
+                | Screen::Tags { .. }
+                | Screen::Custom(_) => {}
             }
         }
     });

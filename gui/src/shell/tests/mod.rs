@@ -31,6 +31,7 @@ mod panes;
 mod project;
 mod prompts;
 mod refresh;
+mod refs;
 mod settings;
 mod status;
 mod title;
@@ -495,6 +496,12 @@ struct RecordingRepo {
     /// The standing operation the repository reports — a merge or rebase a
     /// lifecycle test wants the window to see.
     operation: std::sync::Mutex<Option<gitten_core::operation::Operation>>,
+    /// What the ref sections read, and the write verbs record through
+    /// `calls` like every other verb.
+    remotes_fixture: std::sync::Mutex<Vec<gitten_core::refs::Remote>>,
+    tags: std::sync::Mutex<Vec<gitten_core::refs::Tag>>,
+    worktrees: std::sync::Mutex<Vec<gitten_core::worktrees::Worktree>>,
+    reflog: std::sync::Mutex<Vec<gitten_core::refs::ReflogEntry>>,
 }
 
 impl RecordingRepo {
@@ -515,6 +522,13 @@ impl RecordingRepo {
             blob: std::sync::Mutex::new(gitten_core::blob::Pair::default()),
             lines: std::sync::Mutex::new(Vec::new()),
             operation: std::sync::Mutex::new(None),
+            remotes_fixture: std::sync::Mutex::new(vec![gitten_core::refs::Remote {
+                name: gitten_core::refs::RefName::from("origin"),
+                urls: vec!["https://example.invalid/x".into()],
+            }]),
+            tags: std::sync::Mutex::new(Vec::new()),
+            worktrees: std::sync::Mutex::new(Vec::new()),
+            reflog: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -969,15 +983,89 @@ impl Repo for RecordingRepo {
         &self,
         name: &[u8],
         target: &[u8],
-        _message: Option<&str>,
+        message: Option<&str>,
     ) -> gitten_git::Result<()> {
         // Lossy on purpose, like every record here: these names are hex
         // and text and the assertions read them; the byte discipline is
         // the git crate's own tests to hold.
         self.calls.lock().unwrap().push(format!(
-            "tag {} at {}",
+            "tag {} at {}{}",
             String::from_utf8_lossy(name),
-            String::from_utf8_lossy(target)
+            String::from_utf8_lossy(target),
+            match message {
+                Some(message) => format!(" ({message})"),
+                None => String::new(),
+            }
+        ));
+        Ok(())
+    }
+
+    fn delete_tag(&self, name: &[u8]) -> gitten_git::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("untag {}", String::from_utf8_lossy(name)));
+        Ok(())
+    }
+
+    fn push_tag(&self, remote: &[u8], name: &[u8]) -> gitten_git::Result<()> {
+        self.calls.lock().unwrap().push(format!(
+            "push tag {} to {}",
+            String::from_utf8_lossy(name),
+            String::from_utf8_lossy(remote)
+        ));
+        Ok(())
+    }
+
+    fn add_remote(&self, name: &[u8], url: &[u8]) -> gitten_git::Result<()> {
+        self.calls.lock().unwrap().push(format!(
+            "add remote {} {}",
+            String::from_utf8_lossy(name),
+            String::from_utf8_lossy(url)
+        ));
+        Ok(())
+    }
+
+    fn set_remote_url(&self, name: &[u8], url: &[u8]) -> gitten_git::Result<()> {
+        self.calls.lock().unwrap().push(format!(
+            "set-url {} {}",
+            String::from_utf8_lossy(name),
+            String::from_utf8_lossy(url)
+        ));
+        Ok(())
+    }
+
+    fn remove_remote(&self, name: &[u8]) -> gitten_git::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("remove remote {}", String::from_utf8_lossy(name)));
+        Ok(())
+    }
+
+    fn worktree_add(
+        &self,
+        path: &[u8],
+        base: &[u8],
+        branch: Option<&[u8]>,
+    ) -> gitten_git::Result<()> {
+        self.calls.lock().unwrap().push(format!(
+            "worktree add {} from {}{}",
+            String::from_utf8_lossy(path),
+            String::from_utf8_lossy(base),
+            match branch {
+                Some(branch) => format!(" branch {}", String::from_utf8_lossy(branch)),
+                None => String::new(),
+            }
+        ));
+        Ok(())
+    }
+
+    fn worktree_remove(&self, path: &[u8], force: bool) -> gitten_git::Result<()> {
+        self.calls.lock().unwrap().push(format!(
+            "worktree remove {}{}",
+            String::from_utf8_lossy(path),
+            if force { " --force" } else { "" }
         ));
         Ok(())
     }
@@ -1007,10 +1095,26 @@ impl Repo for RecordingRepo {
     }
 
     fn remotes(&self) -> gitten_git::Result<Vec<gitten_core::refs::Remote>> {
-        Ok(vec![gitten_core::refs::Remote {
-            name: gitten_core::refs::RefName::from("origin"),
-            urls: vec!["https://example.invalid/x".into()],
-        }])
+        Ok(self.remotes_fixture.lock().unwrap().clone())
+    }
+
+    fn tags(&self) -> gitten_git::Result<Vec<gitten_core::refs::Tag>> {
+        Ok(self.tags.lock().unwrap().clone())
+    }
+
+    fn worktrees(&self) -> gitten_git::Result<Vec<gitten_core::worktrees::Worktree>> {
+        Ok(self.worktrees.lock().unwrap().clone())
+    }
+
+    fn reflog(&self, limit: usize) -> gitten_git::Result<Vec<gitten_core::refs::ReflogEntry>> {
+        Ok(self
+            .reflog
+            .lock()
+            .unwrap()
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect())
     }
 
     fn push(&self, remote: &[u8], branch: &[u8]) -> gitten_git::Result<()> {
@@ -1139,6 +1243,13 @@ fn stashes_shell(cx: &mut TestAppContext) -> (gpui::Entity<DevShell>, Arc<Record
         blob: std::sync::Mutex::new(gitten_core::blob::Pair::default()),
         lines: std::sync::Mutex::new(Vec::new()),
         operation: std::sync::Mutex::new(None),
+        remotes_fixture: std::sync::Mutex::new(vec![gitten_core::refs::Remote {
+            name: gitten_core::refs::RefName::from("origin"),
+            urls: vec!["https://example.invalid/x".into()],
+        }]),
+        tags: std::sync::Mutex::new(Vec::new()),
+        worktrees: std::sync::Mutex::new(Vec::new()),
+        reflog: std::sync::Mutex::new(Vec::new()),
     });
     let handle: gitten_git::Handle = repo.clone();
     let shell = shell(None, cx);

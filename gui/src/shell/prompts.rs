@@ -30,6 +30,23 @@ pub(crate) enum Prompt {
     /// so a cursor move inside the field cannot re-aim it. The target is the
     /// pane registration name, same as [`Prompt::BranchName`].
     TagName { target: String, at: String },
+    /// `remotes.new`'s first field: the remote's name. Accept opens the URL
+    /// field and carries the name along.
+    RemoteName,
+    /// `remotes.new`'s second field: the URL for the accepted name.
+    RemoteUrl { name: String },
+    /// `remotes.edit`'s field, prefilled with the selected remote's first
+    /// URL; the remote's bytes are captured at open so a cursor move cannot
+    /// re-aim the edit.
+    RemoteEdit { name: Vec<u8> },
+    /// `tags.new`'s first field: the tag name, aimed at the HEAD commit
+    /// captured when the field opened.
+    TagCreateName { at: String },
+    /// `tags.new`'s second field: an empty accept names a lightweight tag,
+    /// any text an annotated one carrying it.
+    TagCreateMessage { name: String, at: String },
+    /// `tags.push`'s field: the remote to push the selected tag to.
+    TagPush { name: Vec<u8> },
     /// A repository path gathered over the window: accepting switches the
     /// whole window onto that repository in place. Opened by `project.open`
     /// and by the project menu's `Open other…` row.
@@ -87,6 +104,8 @@ pub(crate) enum SearchPane {
     Files(Entity<views::files::Files>),
     Branches(Entity<views::branches::Branches>),
     Stashes(Entity<views::stashes::Stashes>),
+    Remotes(Entity<views::remotes::Remotes>),
+    Tags(Entity<views::tags::Tags>),
 }
 
 impl SearchPane {
@@ -98,6 +117,8 @@ impl SearchPane {
             SearchPane::Files(view) => view.update(cx, |v, _| v.reconcile(host)),
             SearchPane::Branches(view) => view.update(cx, |v, _| v.reconcile(host)),
             SearchPane::Stashes(view) => view.update(cx, |v, _| v.reconcile(host)),
+            SearchPane::Remotes(view) => view.update(cx, |v, _| v.reconcile(host)),
+            SearchPane::Tags(view) => view.update(cx, |v, _| v.reconcile(host)),
         }
     }
 
@@ -109,6 +130,8 @@ impl SearchPane {
             SearchPane::Files(view) => view.update(cx, |v, _| v.apply_query(query)),
             SearchPane::Branches(view) => view.update(cx, |v, _| v.apply_query(query)),
             SearchPane::Stashes(view) => view.update(cx, |v, _| v.apply_query(query)),
+            SearchPane::Remotes(view) => view.update(cx, |v, _| v.apply_query(query)),
+            SearchPane::Tags(view) => view.update(cx, |v, _| v.apply_query(query)),
         }
     }
 }
@@ -166,6 +189,14 @@ impl DevShell {
                 self.branch_named(&target, what, text, cx)
             }
             (true, Some(Prompt::TagName { target, at })) => self.tag_named(&target, at, text, cx),
+            (true, Some(Prompt::RemoteName)) => self.remote_named(text, cx),
+            (true, Some(Prompt::RemoteUrl { name })) => self.remote_url_entered(name, text, cx),
+            (true, Some(Prompt::RemoteEdit { name })) => self.remote_edited(name, text, cx),
+            (true, Some(Prompt::TagCreateName { at })) => self.tag_name_entered(at, text, cx),
+            (true, Some(Prompt::TagCreateMessage { name, at })) => {
+                self.tag_message_entered(&name, at, text, cx)
+            }
+            (true, Some(Prompt::TagPush { name })) => self.tag_push_entered(name, text, cx),
             // A repository path is spent only on accept. The switch validates
             // before it moves anything, so a typo costs a sentence, never the
             // window's contents.
@@ -559,6 +590,184 @@ impl DevShell {
         gitten_app::act::create_tag(&mut client, text, at.into_bytes(), None);
     }
 
+    /// `remotes.new`: gather the remote's name, then its URL. Both fields
+    /// are the shared prompt slot; the first accept carries the name into
+    /// the second so nothing a cursor does can retarget it.
+    pub(crate) fn begin_remote_new(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active(), Some(Screen::Remotes { .. })) {
+            self.set_notice("remotes.new is not supported here");
+            return;
+        }
+        if self.repo.is_none() {
+            self.set_notice("a fixture has no repository to add a remote to");
+            return;
+        }
+        let input = cx.new(|cx| input::Input::new("new remote", "remote name", "", cx));
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::RemoteName);
+    }
+
+    pub(crate) fn remote_named(&mut self, name: String, cx: &mut Context<Self>) {
+        if name.trim().is_empty() {
+            self.set_notice("a remote needs a name");
+            return;
+        }
+        let input = cx.new(|cx| input::Input::new("new remote", "remote url", "", cx));
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::RemoteUrl { name });
+    }
+
+    pub(crate) fn remote_url_entered(&mut self, name: String, url: String, cx: &mut Context<Self>) {
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::remote_add(&mut client, name, url);
+    }
+
+    /// `remotes.edit`: the same field, prefilled with the selected remote's
+    /// first URL, with its bytes carried in the prompt so the edit cannot be
+    /// retargeted by a move while the field stands.
+    pub(crate) fn begin_remote_edit(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active(), Some(Screen::Remotes { .. })) {
+            self.set_notice("remotes.edit is not supported here");
+            return;
+        }
+        let Some(name) = (match self.active() {
+            Some(Screen::Remotes { view, .. }) => view.read(cx).current(),
+            _ => None,
+        }) else {
+            self.set_notice("nothing selected to edit");
+            return;
+        };
+        if self.repo.is_none() {
+            self.set_notice("a fixture has no repository to edit in");
+            return;
+        }
+        let initial = match self.active() {
+            Some(Screen::Remotes { view, .. }) => view
+                .read(cx)
+                .current_urls()
+                .first()
+                .cloned()
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let input = cx.new(|cx| {
+            let mut input = input::Input::new("edit remote", "url", initial.clone(), cx);
+            if !initial.is_empty() {
+                input.select_all_text(true, cx);
+            }
+            input
+        });
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::RemoteEdit {
+            name: name.as_bytes().to_vec(),
+        });
+    }
+
+    pub(crate) fn remote_edited(&mut self, name: Vec<u8>, url: String, cx: &mut Context<Self>) {
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::remote_edit(&mut client, name, url);
+    }
+
+    /// `tags.new`: name a tag on HEAD — the tags pane holds no commit, so
+    /// the checked-out commit is what a bare name means. The sha is captured
+    /// when the field opens, so a cursor move inside the prompt cannot
+    /// re-aim the tag.
+    pub(crate) fn begin_tags_new(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active(), Some(Screen::Tags { .. })) {
+            self.set_notice("tags.new is not supported here");
+            return;
+        }
+        let Some((_, repo)) = self.repo.as_ref() else {
+            self.set_notice("a fixture has no repository to tag in");
+            return;
+        };
+        let at = match repo.head() {
+            Ok(gitten_core::refs::HeadState::Branch {
+                commit: Some(sha), ..
+            })
+            | Ok(gitten_core::refs::HeadState::Detached { commit: sha }) => sha,
+            _ => {
+                self.set_notice("no commit to tag yet");
+                return;
+            }
+        };
+        let input = cx.new(|cx| input::Input::new("new tag", "tag name", "", cx));
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::TagCreateName { at });
+    }
+
+    pub(crate) fn tag_name_entered(&mut self, at: String, name: String, cx: &mut Context<Self>) {
+        if name.trim().is_empty() {
+            self.set_notice("a tag needs a name");
+            return;
+        }
+        let input =
+            cx.new(|cx| input::Input::new("new tag", "tag message (empty = lightweight)", "", cx));
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::TagCreateMessage { name, at });
+    }
+
+    pub(crate) fn tag_message_entered(
+        &mut self,
+        name: &str,
+        at: String,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let message = (!message.trim().is_empty()).then_some(message);
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::create_tag(&mut client, name.to_string(), at.into_bytes(), message);
+    }
+
+    /// `tags.push`: the remote rides a field, prefilled when the repository
+    /// knows exactly one — tags track nothing, so a lone remote is the only
+    /// default that cannot aim wrong.
+    pub(crate) fn begin_tags_push(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active(), Some(Screen::Tags { .. })) {
+            self.set_notice("tags.push is not supported here");
+            return;
+        }
+        let Some(name) = (match self.active() {
+            Some(Screen::Tags { view, .. }) => view.read(cx).current(),
+            _ => None,
+        }) else {
+            self.set_notice("nothing selected to push");
+            return;
+        };
+        let Some((_, repo)) = self.repo.as_ref() else {
+            self.set_notice("a fixture has no repository to push from");
+            return;
+        };
+        let initial = match repo.remotes() {
+            Ok(remotes) if remotes.len() == 1 => remotes
+                .first()
+                .map(|r| r.name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let input = cx.new(|cx| {
+            let mut input = input::Input::new("push tag", "push tag to", initial.clone(), cx);
+            if !initial.is_empty() {
+                input.select_all_text(true, cx);
+            }
+            input
+        });
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::TagPush {
+            name: name.as_bytes().to_vec(),
+        });
+    }
+
+    pub(crate) fn tag_push_entered(
+        &mut self,
+        name: Vec<u8>,
+        remote: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::push_tag(&mut client, name, remote);
+    }
+
     /// `*.search`: gather a query over the focused list pane — commits,
     /// files, branches or stashes; the one verb every list answers.
     ///
@@ -585,6 +794,12 @@ impl DevShell {
                 view.read(cx).query().unwrap_or_default().to_string()
             }
             Some(Screen::Stashes { view, .. }) => {
+                view.read(cx).query().unwrap_or_default().to_string()
+            }
+            Some(Screen::Remotes { view, .. }) => {
+                view.read(cx).query().unwrap_or_default().to_string()
+            }
+            Some(Screen::Tags { view, .. }) => {
                 view.read(cx).query().unwrap_or_default().to_string()
             }
             _ => {
@@ -663,6 +878,8 @@ impl DevShell {
             Screen::Files { view, .. } => Some(SearchPane::Files(view.clone())),
             Screen::Branches { view, .. } => Some(SearchPane::Branches(view.clone())),
             Screen::Stashes { view, .. } => Some(SearchPane::Stashes(view.clone())),
+            Screen::Remotes { view, .. } => Some(SearchPane::Remotes(view.clone())),
+            Screen::Tags { view, .. } => Some(SearchPane::Tags(view.clone())),
             _ => None,
         }
     }

@@ -313,6 +313,16 @@ impl DevShell {
                 view.clone().into_any_element(),
                 view.read(cx).is_empty(),
             ),
+            Screen::Remotes { view, .. } => (
+                "Remotes".into(),
+                view.clone().into_any_element(),
+                view.read(cx).is_empty(),
+            ),
+            Screen::Tags { view, .. } => (
+                "Tags".into(),
+                view.clone().into_any_element(),
+                view.read(cx).is_empty(),
+            ),
             Screen::Files { view, .. } => ("Files".into(), view.clone().into_any_element(), false),
             Screen::Commits { view, .. } => {
                 ("Commits".into(), view.clone().into_any_element(), false)

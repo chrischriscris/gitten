@@ -42,11 +42,15 @@ const ANSWERED: &[&str] = &[
     "files.focus",
     "stashes.focus",
     "branches.focus",
+    "remotes.focus",
+    "tags.focus",
     "commits.open-diff",
     "commits.search",
     "files.search",
     "branches.search",
     "stashes.search",
+    "remotes.search",
+    "tags.search",
     "workspace.changes",
     "workspace.history",
     "workspace.toggle-sidebar",
@@ -100,6 +104,13 @@ const NEEDS_REPO: &[(&str, &str)] = &[
     ("branches.new", NO_BRANCH),
     ("branches.rename", "a fixture has no branches to rename"),
     ("branches.new-tag", NO_TAG),
+    (
+        "remotes.new",
+        "a fixture has no repository to add a remote to",
+    ),
+    ("remotes.edit", "a fixture has no repository to edit in"),
+    ("tags.new", NO_TAG),
+    ("tags.push", "a fixture has no repository to push from"),
 ];
 
 /// The window's availability: `repo` is whether a repository stands behind
@@ -215,6 +226,24 @@ impl gitten_app::act::StashClient for CapabilityProbe {
     }
 }
 
+impl gitten_app::act::RemoteClient for CapabilityProbe {
+    fn remote_target(&self) -> Option<gitten_core::refs::RefName> {
+        None
+    }
+    fn confirm_or_arm_remote(&mut self, _: &gitten_core::refs::RefName) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::TagClient for CapabilityProbe {
+    fn tag_target(&self) -> Option<gitten_core::refs::RefName> {
+        None
+    }
+    fn confirm_or_arm_tag(&mut self, _: &gitten_core::refs::RefName) -> bool {
+        false
+    }
+}
+
 impl gitten_app::session::Session for CapabilityProbe {
     fn as_files(&mut self) -> Option<&mut dyn gitten_app::act::FileClient> {
         Some(self)
@@ -226,6 +255,12 @@ impl gitten_app::session::Session for CapabilityProbe {
         Some(self)
     }
     fn as_stashes(&mut self) -> Option<&mut dyn gitten_app::act::StashClient> {
+        Some(self)
+    }
+    fn as_remotes(&mut self) -> Option<&mut dyn gitten_app::act::RemoteClient> {
+        Some(self)
+    }
+    fn as_tags(&mut self) -> Option<&mut dyn gitten_app::act::TagClient> {
         Some(self)
     }
 }
@@ -335,13 +370,16 @@ mod tests {
         );
         assert!(a.runnable("view.down"));
         assert!(a.runnable("commands.palette"));
+        // A capability the window has is disabled over a fixture with the
+        // verb's own reason, and enabled with a repository.
+        assert_eq!(
+            a.state("remotes.fetch"),
+            &Usable::Disabled("a fixture has no repository to fetch into".into())
+        );
+        assert_eq!(window(true, []).state("remotes.fetch"), &Usable::Available);
         // Strict: a registered name nothing here answers is unsupported in
         // both kinds of launch.
-        assert_eq!(a.state("remotes.fetch"), &Usable::Unsupported);
-        assert_eq!(
-            window(true, []).state("remotes.fetch"),
-            &Usable::Unsupported
-        );
+        assert_eq!(a.state("worktrees.remove"), &Usable::Unsupported);
     }
 
     #[test]

@@ -278,9 +278,10 @@ fn a_successful_job_bumps_the_generation_and_reacquires_through_the_pump(cx: &mu
                         Screen::Custom(_) => "custom",
                         Screen::Diff { .. } => "diff",
                         Screen::Stashes { .. } => "stashes",
-                        Screen::Commits { .. } | Screen::Files { .. } | Screen::Branches { .. } => {
-                            unreachable!()
-                        }
+                        Screen::Remotes { .. } => "remotes",
+                        Screen::Tags { .. } => "tags",
+                        Screen::Commits { .. } | Screen::Files { .. } | Screen::Branches { .. } =>
+                            unreachable!(),
                     }
                 ),
             }

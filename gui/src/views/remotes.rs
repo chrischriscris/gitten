@@ -1,0 +1,331 @@
+//! The repository's remotes, as a list in the window.
+//!
+//! The rows, cursor, filter and removal arm are
+//! [`gitten_app::panes::remotes::Remotes`], shared with every client. What
+//! lives here is the GPUI drawing around it — flattened display strings
+//! rebuilt on refresh and filter change, never per frame, and the same row
+//! furniture as the branches and stashes panes.
+
+use super::ref_list::RefListUi;
+use super::{vertical_scrollbar, DeferredScrollbar};
+use crate::chrome::{empty_line, list_row};
+use crate::graph::ROW_H;
+use gitten_app::panes::remotes::Remotes as Model;
+use gitten_core::host::Host;
+use gitten_core::refs::{RefName, Remote};
+use gitten_core::theme::Surface;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use std::rc::Rc;
+
+const GAP_CHARS: f32 = 1.5;
+
+/// The pane label's grammar: repository, then how many remotes.
+pub(crate) fn label(describe: &str, count: usize) -> String {
+    gitten_core::list::label(
+        describe,
+        [gitten_core::list::counted(count, "remote", "remotes")],
+    )
+}
+
+/// One visible row, spelled once when the model changes. The model keeps the
+/// raw bytes; the draw reads refcounts.
+struct RenderRow {
+    name: SharedString,
+    urls: SharedString,
+    key: RefName,
+}
+
+fn render_row(row: &RenderRow, host: &Host, current: bool, focused: bool, armed: bool) -> Div {
+    let ch = host.font.char_width();
+    let c = host.theme.chrome;
+    let surface = match current {
+        true => Surface::Cursor,
+        false => Surface::Context,
+    };
+    let name_ink = match armed {
+        true => c.error,
+        false => c.fg,
+    };
+    let url_ink = match armed {
+        true => c.error,
+        false => host.theme.dim_on(surface),
+    };
+    list_row(host, current, focused, ROW_H)
+        .child(
+            div()
+                .flex_none()
+                .text_color(rgb(name_ink))
+                .child(row.name.clone()),
+        )
+        .child(
+            div()
+                .ml(px(GAP_CHARS * ch))
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(url_ink))
+                .child(row.urls.clone()),
+        )
+}
+
+/// The remotes pane. Holds the shared model and the window's scroll handle.
+pub struct Remotes {
+    model: Model,
+    rows: Rc<Vec<RenderRow>>,
+    list: RefListUi,
+    focused: bool,
+}
+
+impl Remotes {
+    /// A successfully read list. Empty is a state, not a failure.
+    pub(crate) fn new(remotes: Vec<Remote>) -> Self {
+        let model = Model::new(remotes);
+        let mut view = Self {
+            model,
+            rows: Rc::new(Vec::new()),
+            list: RefListUi::new(),
+            focused: false,
+        };
+        view.rebuild();
+        view
+    }
+
+    /// The pane after a failed read: honest emptiness that is not the empty
+    /// line, with no row to act on.
+    #[allow(dead_code)]
+    pub(crate) fn unavailable() -> Self {
+        let mut view = Self {
+            model: Model::unavailable(),
+            rows: Rc::new(Vec::new()),
+            list: RefListUi::new(),
+            focused: false,
+        };
+        view.rebuild();
+        view
+    }
+
+    fn rebuild(&mut self) {
+        let mut rows = Vec::with_capacity(self.model.visible_len());
+        for i in 0..self.model.visible_len() {
+            if let Some(row) = self.model.row_at(i) {
+                let urls = match row.urls.is_empty() {
+                    true => "(no URL)".to_string(),
+                    false => row.urls.join("  "),
+                };
+                rows.push(RenderRow {
+                    name: row.name.to_string_lossy().into_owned().into(),
+                    urls: urls.into(),
+                    key: row.name.clone(),
+                });
+            }
+        }
+        self.rows = Rc::new(rows);
+    }
+
+    pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn focused(&self) -> bool {
+        self.focused
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.model.is_empty()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn available(&self) -> bool {
+        self.model.available()
+    }
+
+    /// The live filter, for pre-filling an edit of it.
+    pub(crate) fn query(&self) -> Option<&str> {
+        self.model.query()
+    }
+
+    #[cfg(any(test, feature = "verify"))]
+    pub(crate) fn filter_note(&self) -> Option<String> {
+        self.model.filter_note()
+    }
+
+    /// Swaps in a refreshed list, keeping the keyboard on its remote by name.
+    pub(crate) fn replace(&mut self, remotes: Vec<Remote>, host: &Host) {
+        self.list.apply_pending(&mut self.model.view);
+        self.model.replace(remotes);
+        self.rebuild();
+        let len = self.model.visible_len();
+        self.list.prepare(&mut self.model.view, len, host);
+        if self.model.visible_len() == 0 {
+            self.list.reset();
+        } else {
+            self.list.defer_show(&self.model.view);
+        }
+    }
+
+    /// Sets the filter — once per keystroke, never anywhere else.
+    pub(crate) fn apply_query(&mut self, query: &str) {
+        self.model.apply_query(query);
+        self.rebuild();
+        if self.model.visible_len() == 0 {
+            self.list.reset();
+        } else {
+            self.list.defer_show(&self.model.view);
+        }
+    }
+
+    pub(crate) fn reconcile(&mut self, host: &Host) {
+        self.list.apply_pending(&mut self.model.view);
+        let len = self.model.visible_len();
+        self.list.prepare(&mut self.model.view, len, host);
+        self.list.reconcile(&mut self.model.view);
+    }
+
+    /// Runs one of the shared `view.*` commands through the model's own
+    /// cursor arithmetic.
+    pub(crate) fn run_view(&mut self, command: &str, host: &Host) -> bool {
+        self.reconcile(host);
+        match command {
+            "view.down" => self.model.down(),
+            "view.up" => self.model.up(),
+            "view.page-down" => self.model.page(1),
+            "view.page-up" => self.model.page(-1),
+            "view.scroll-down" => self.model.scroll_y(host.view.rows as isize),
+            "view.scroll-up" => self.model.scroll_y(-(host.view.rows as isize)),
+            "view.top" => self.model.to_top(),
+            "view.bottom" => self.model.to_bottom(),
+            "view.left" | "view.right" => return true,
+            _ => return false,
+        }
+        self.list.show(&self.model.view);
+        true
+    }
+
+    /// Where a click lands the keyboard: onto the row the mouse hit, with
+    /// the same disarm as a key move.
+    pub(crate) fn select_row(&mut self, index: usize, host: &Host) {
+        self.reconcile(host);
+        self.model.view.go_to(index);
+        self.model.disarm();
+        self.list.show(&self.model.view);
+    }
+
+    /// The remote row the keyboard is on, by the name verbs address.
+    pub(crate) fn current(&self) -> Option<RefName> {
+        self.model.current()
+    }
+
+    /// The URLs the selected remote holds, for the edit field's prefill.
+    pub(crate) fn current_urls(&self) -> Vec<String> {
+        self.model.current_urls()
+    }
+
+    /// Arms — or spends — a removal of this exact remote name.
+    pub(crate) fn confirm_or_arm_remove(&mut self, name: &RefName) -> bool {
+        self.model.confirm_or_arm_remove(name)
+    }
+
+    /// What `copy.selection` copies here: the name, then its URLs.
+    pub(crate) fn cursor_text(&self) -> String {
+        match self.model.row_at(self.model.view.cursor()) {
+            Some(row) => {
+                let mut text = row.name.to_string_lossy().into_owned();
+                if row.urls.is_empty() {
+                    text.push_str(" (no URL)");
+                } else {
+                    for url in &row.urls {
+                        text.push(' ');
+                        text.push_str(url);
+                    }
+                }
+                text
+            }
+            None => String::new(),
+        }
+    }
+
+    pub(crate) fn select_all(&mut self) -> bool {
+        false
+    }
+
+    pub(crate) fn select_none(&mut self) -> bool {
+        false
+    }
+}
+
+impl Render for Remotes {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.model.available() {
+            return empty_line(
+                &crate::config::host(cx),
+                SharedString::from("remotes unavailable"),
+            );
+        }
+        if self.model.is_empty() {
+            return empty_line(
+                &crate::config::host(cx),
+                SharedString::from("no remotes yet"),
+            );
+        }
+        self.list.apply_pending(&mut self.model.view);
+        let rows = self.rows.clone();
+        let list = self.list.clone();
+        let focused = self.focused;
+        let cursor = self.model.view.cursor();
+        let armed = self.model.armed();
+        let this = cx.entity().downgrade();
+        let uniform = uniform_list("remotes", rows.len(), move |range, _, cx| {
+            list.rendered.set(range.len());
+            list.accept_scroll(cx);
+            let host = crate::config::host(cx);
+            range
+                .map(|i| {
+                    let this = this.clone();
+                    let row = &rows[i];
+                    let is_armed = armed.as_ref().is_some_and(|name| &row.key == name);
+                    render_row(row, &host, i == cursor, focused, is_armed)
+                        .id(("row", i))
+                        .cursor_pointer()
+                        .when(i != cursor, |r| {
+                            r.hover(|s| s.bg(rgb(host.theme.chrome.fg).alpha(0.03)))
+                        })
+                        .on_mouse_down(MouseButton::Right, {
+                            let this = this.clone();
+                            move |_: &MouseDownEvent, _, cx| {
+                                let Some(this) = this.upgrade() else { return };
+                                let host = crate::config::host(cx);
+                                this.update(cx, |r, cx| {
+                                    r.select_row(i, &host);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+                            let Some(this) = this.upgrade() else { return };
+                            let host = crate::config::host(cx);
+                            this.update(cx, |r, cx| {
+                                r.select_row(i, &host);
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        })
+        .track_scroll(&self.list.scroll)
+        .size_full();
+
+        div()
+            .relative()
+            .size_full()
+            .child(uniform)
+            .when(crate::config::host(cx).view.scrollbar, |d| {
+                d.child(vertical_scrollbar(&DeferredScrollbar::new(
+                    &self.list.scroll,
+                    &self.list.pending_scroll,
+                )))
+            })
+            .into_any_element()
+    }
+}

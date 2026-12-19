@@ -585,6 +585,24 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                         ),
                     );
                     initial_panes.focus(0);
+                    initial_panes.register(
+                        "remotes",
+                        Screen::remotes(
+                            cx.new(|_| views::remotes::Remotes::new(Vec::new())),
+                            Generation::default(),
+                            STARTUP_LOADING,
+                        ),
+                    );
+                    initial_panes.focus(0);
+                    initial_panes.register(
+                        "tags",
+                        Screen::tags(
+                            cx.new(|_| views::tags::Tags::new(Vec::new())),
+                            Generation::default(),
+                            STARTUP_LOADING,
+                        ),
+                    );
+                    initial_panes.focus(0);
                     start::mark("skeleton panes built");
                 } else if let Some((_, handle)) = &repo {
                     start::mark("files status begin");
@@ -597,6 +615,8 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                         // one after another.
                         let files = s.spawn(|| gitten_app::acquire::files(handle.as_ref()));
                         let parked = s.spawn(|| gitten_app::acquire::stashes(handle.as_ref()));
+                        let remotes = s.spawn(|| gitten_app::acquire::remotes(handle.as_ref()));
+                        let tags = s.spawn(|| gitten_app::acquire::tags(handle.as_ref()));
                         let files_prepared = match files
                             .join()
                             .unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -629,10 +649,40 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                                 views::stashes::prepare(&[], &handle.describe())
                             }
                         };
-                        (files_prepared, stashes_prepared)
+                        let remotes_prepared = match remotes
+                            .join()
+                            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+                        {
+                            Ok(loaded) => (
+                                views::remotes::label(&loaded.label, loaded.remotes.len()),
+                                loaded.remotes,
+                            ),
+                            Err(e) => {
+                                eprintln!("gitten: remotes failed, showing an empty pane: {e}");
+                                (views::remotes::label(&handle.describe(), 0), Vec::new())
+                            }
+                        };
+                        let tags_prepared =
+                            match tags.join().unwrap_or_else(|p| std::panic::resume_unwind(p)) {
+                                Ok(loaded) => (
+                                    views::tags::label(&loaded.label, loaded.tags.len()),
+                                    loaded.tags,
+                                ),
+                                Err(e) => {
+                                    eprintln!("gitten: tags failed, showing an empty pane: {e}");
+                                    (views::tags::label(&handle.describe(), 0), Vec::new())
+                                }
+                            };
+                        (
+                            files_prepared,
+                            stashes_prepared,
+                            remotes_prepared,
+                            tags_prepared,
+                        )
                     });
                     start::mark("files status done");
-                    let (files_prepared, stashes_prepared) = described;
+                    let (files_prepared, stashes_prepared, remotes_prepared, tags_prepared) =
+                        described;
                     // Registration order is the *startup* order — commits is
                     // the root tenant, then the three sidebar panes join it.
                     // The number keys and ctrl-j walk the design's order
@@ -708,6 +758,26 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                     );
                     initial_panes.focus(0);
                     start::mark("stashes pane built");
+                    let (remotes_label, remotes) = remotes_prepared;
+                    initial_panes.register(
+                        "remotes",
+                        Screen::remotes(
+                            cx.new(|_| views::remotes::Remotes::new(remotes)),
+                            Generation::default(),
+                            remotes_label,
+                        ),
+                    );
+                    initial_panes.focus(0);
+                    let (tags_label, tags) = tags_prepared;
+                    initial_panes.register(
+                        "tags",
+                        Screen::tags(
+                            cx.new(|_| views::tags::Tags::new(tags)),
+                            Generation::default(),
+                            tags_label,
+                        ),
+                    );
+                    initial_panes.focus(0);
                 }
             }
             start::mark("view built");

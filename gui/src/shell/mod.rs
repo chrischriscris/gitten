@@ -89,6 +89,8 @@ pub(crate) fn question_answers(command: &str) -> &'static [(&'static str, &'stat
         "commits.fixup-up" => &[("Fixup", "commits.fixup-up")],
         "commits.drop-commit" => &[("Drop", "commits.drop-commit")],
         "commits.rebase-onto" => &[("Rebase", "commits.rebase-onto")],
+        "remotes.remove" => &[("Remove", "remotes.remove")],
+        "tags.delete" => &[("Delete", "tags.delete")],
         _ => &[],
     }
 }
@@ -528,6 +530,42 @@ impl gitten_app::act::BranchClient for WindowActs<'_, '_, '_> {
     }
 }
 
+impl gitten_app::act::RemoteClient for WindowActs<'_, '_, '_> {
+    fn remote_target(&self) -> Option<gitten_core::refs::RefName> {
+        match self.shell.active() {
+            Some(Screen::Remotes { view, .. }) => view.read(self.cx).current(),
+            _ => None,
+        }
+    }
+
+    fn confirm_or_arm_remote(&mut self, name: &gitten_core::refs::RefName) -> bool {
+        match self.shell.active() {
+            Some(Screen::Remotes { view, .. }) => {
+                view.update(self.cx, |remotes, _| remotes.confirm_or_arm_remove(name))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl gitten_app::act::TagClient for WindowActs<'_, '_, '_> {
+    fn tag_target(&self) -> Option<gitten_core::refs::RefName> {
+        match self.shell.active() {
+            Some(Screen::Tags { view, .. }) => view.read(self.cx).current(),
+            _ => None,
+        }
+    }
+
+    fn confirm_or_arm_tag(&mut self, name: &gitten_core::refs::RefName) -> bool {
+        match self.shell.active() {
+            Some(Screen::Tags { view, .. }) => {
+                view.update(self.cx, |tags, _| tags.confirm_or_arm_delete(name))
+            }
+            _ => false,
+        }
+    }
+}
+
 impl gitten_app::act::FileClient for WindowActs<'_, '_, '_> {
     fn selected_file(&self) -> Option<gitten_app::act::SelectedFile> {
         let Some(Screen::Files { view, .. }) = self.shell.active() else {
@@ -675,6 +713,14 @@ impl gitten_app::session::Session for WindowActs<'_, '_, '_> {
     fn as_stashes(&mut self) -> Option<&mut dyn gitten_app::act::StashClient> {
         Some(self)
     }
+
+    fn as_remotes(&mut self) -> Option<&mut dyn gitten_app::act::RemoteClient> {
+        Some(self)
+    }
+
+    fn as_tags(&mut self) -> Option<&mut dyn gitten_app::act::TagClient> {
+        Some(self)
+    }
 }
 
 /// A rail-resize gesture in flight: the rail, the x it was grabbed at and
@@ -753,11 +799,11 @@ impl DevShell {
     /// extension panes in registration order. Both pane walking and cycling
     /// read this table.
     pub(crate) fn list_order(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = ["files", "branches", "commits", "stashes"]
+        let mut names: Vec<&str> = ["files", "branches", "commits", "stashes", "remotes", "tags"]
             .into_iter()
             .filter(|name| self.panes.position(name).is_some())
             .collect();
-        let builtins = ["files", "branches", "stashes", "commits"];
+        let builtins = ["files", "branches", "stashes", "commits", "remotes", "tags"];
         names.extend(self.panes.names().filter(|name| !builtins.contains(name)));
         names
     }
@@ -797,6 +843,8 @@ impl DevShell {
                 Screen::Files { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Branches { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Stashes { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
+                Screen::Remotes { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
+                Screen::Tags { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Commits { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Diff { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Custom(_) => {}

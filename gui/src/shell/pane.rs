@@ -188,6 +188,18 @@ pub(crate) enum Screen {
         generation: Rc<Cell<Generation>>,
         label: Rc<RefCell<String>>,
     },
+    /// The repository's remotes. Repository-shaped, like branches.
+    Remotes {
+        view: Entity<views::remotes::Remotes>,
+        generation: Rc<Cell<Generation>>,
+        label: Rc<RefCell<String>>,
+    },
+    /// The repository's tags. Repository-shaped, like branches.
+    Tags {
+        view: Entity<views::tags::Tags>,
+        generation: Rc<Cell<Generation>>,
+        label: Rc<RefCell<String>>,
+    },
     Custom(Rc<dyn Pane>),
 }
 
@@ -256,6 +268,30 @@ impl Screen {
         }
     }
 
+    pub(crate) fn remotes(
+        view: Entity<views::remotes::Remotes>,
+        generation: Generation,
+        label: impl Into<String>,
+    ) -> Self {
+        Self::Remotes {
+            view,
+            generation: Rc::new(Cell::new(generation)),
+            label: Rc::new(RefCell::new(label.into())),
+        }
+    }
+
+    pub(crate) fn tags(
+        view: Entity<views::tags::Tags>,
+        generation: Generation,
+        label: impl Into<String>,
+    ) -> Self {
+        Self::Tags {
+            view,
+            generation: Rc::new(Cell::new(generation)),
+            label: Rc::new(RefCell::new(label.into())),
+        }
+    }
+
     /// Which mode's bindings were live. Test-only since the keymap driving
     /// went away; the workspace destinations name themselves. A verify run
     /// reports it too.
@@ -267,6 +303,8 @@ impl Screen {
             Screen::Files { .. } => "files",
             Screen::Stashes { .. } => "stashes",
             Screen::Branches { .. } => "branches",
+            Screen::Remotes { .. } => "remotes",
+            Screen::Tags { .. } => "tags",
             Screen::Custom(pane) => pane.mode(),
         }
     }
@@ -315,6 +353,20 @@ impl Screen {
                     None => base,
                 }
             }
+            Screen::Remotes { view, label, .. } => {
+                let base = label.borrow().clone();
+                match view.read(cx).filter_note() {
+                    Some(note) => format!("{base} · {note}"),
+                    None => base,
+                }
+            }
+            Screen::Tags { view, label, .. } => {
+                let base = label.borrow().clone();
+                match view.read(cx).filter_note() {
+                    Some(note) => format!("{base} · {note}"),
+                    None => base,
+                }
+            }
             Screen::Custom(pane) => pane.label(cx),
         }
     }
@@ -340,7 +392,11 @@ impl Screen {
                 }
                 _ => false,
             },
-            Screen::Files { .. } | Screen::Stashes { .. } | Screen::Branches { .. } => true,
+            Screen::Files { .. }
+            | Screen::Stashes { .. }
+            | Screen::Branches { .. }
+            | Screen::Remotes { .. }
+            | Screen::Tags { .. } => true,
             Screen::Custom(_) => false,
         }
     }
@@ -529,6 +585,44 @@ impl Screen {
                     },
                 )
             }
+            Screen::Remotes {
+                view,
+                generation,
+                label,
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                move || {
+                    let loaded = gitten_app::acquire::remotes(repo.as_ref())?;
+                    let label = views::remotes::label(&loaded.label, loaded.remotes.len());
+                    Ok((label, loaded.remotes))
+                },
+                |v, remotes, host, cx| {
+                    v.replace(remotes, host);
+                    cx.notify();
+                },
+            ),
+            Screen::Tags {
+                view,
+                generation,
+                label,
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                move || {
+                    let loaded = gitten_app::acquire::tags(repo.as_ref())?;
+                    let label = views::tags::label(&loaded.label, loaded.tags.len());
+                    Ok((label, loaded.tags))
+                },
+                |v, tags, host, cx| {
+                    v.replace(tags, host);
+                    cx.notify();
+                },
+            ),
             Screen::Custom(pane) => pane.refresh(target, host, overrides, repo),
         }
     }
@@ -580,6 +674,20 @@ impl Screen {
                 }
                 known
             }),
+            Screen::Remotes { view, .. } => view.update(cx, |r, c| {
+                let known = r.run_view(command, host);
+                if known {
+                    c.notify();
+                }
+                known
+            }),
+            Screen::Tags { view, .. } => view.update(cx, |t, c| {
+                let known = t.run_view(command, host);
+                if known {
+                    c.notify();
+                }
+                known
+            }),
             Screen::Custom(pane) => pane.run(command, host, writes, cx),
         }
     }
@@ -611,6 +719,14 @@ impl Screen {
             Screen::Branches { view, .. } => view.update(cx, |b, _| match all {
                 true => b.select_all(),
                 false => b.select_none(),
+            }),
+            Screen::Remotes { view, .. } => view.update(cx, |r, _| match all {
+                true => r.select_all(),
+                false => r.select_none(),
+            }),
+            Screen::Tags { view, .. } => view.update(cx, |t, _| match all {
+                true => t.select_all(),
+                false => t.select_none(),
             }),
             Screen::Custom(pane) => pane.select(all, cx),
         }

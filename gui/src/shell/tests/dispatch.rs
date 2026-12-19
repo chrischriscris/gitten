@@ -396,10 +396,9 @@ fn the_palette_lists_only_what_the_window_runs(cx: &mut TestAppContext) {
         shell.run_command("commands.palette", cx);
         let rows = shell.palette_rows(cx);
         let row = |name: &str| rows.iter().find(|r| r.name == name);
-        assert!(
-            row("remotes.fetch").is_none(),
-            "an unanswered name is listed"
-        );
+        let remotes = row("remotes.fetch").expect("a fixture still lists its capability");
+        assert!(remotes.disabled);
+        assert_eq!(remotes.doc, "a fixture has no repository to fetch into");
         assert!(row("patch.menu").is_none(), "an unanswered name is listed");
         let push = row("repo.push").expect("a fixture still lists push");
         assert!(push.disabled);
@@ -420,7 +419,7 @@ fn the_palette_lists_only_what_the_window_runs(cx: &mut TestAppContext) {
     shell.read_with(cx, |shell, _| {
         assert_eq!(
             shell.notice.as_deref(),
-            Some("remotes.fetch is not supported here")
+            Some("a fixture has no repository to fetch into")
         );
     });
     shell.update(cx, |shell, cx| shell.run_command("repo.push", cx));
@@ -498,7 +497,7 @@ fn a_repository_enables_what_a_fixture_turned_away(cx: &mut TestAppContext) {
                 .unwrap_or_else(|| panic!("{name} is missing from the palette"));
             assert!(!row.disabled, "{name}: {:?}", row.doc);
         }
-        assert!(rows.iter().all(|r| r.name != "remotes.fetch"));
+        assert!(rows.iter().all(|r| r.name != "worktrees.remove"));
     });
 }
 
@@ -509,11 +508,11 @@ fn capabilities_the_window_lacks_leave_their_verbs_absent(cx: &mut TestAppContex
         let a = shell.availability();
         assert_eq!(
             a.state("remotes.fetch"),
-            &gitten_core::command::Usable::Unsupported
+            &gitten_core::command::Usable::Available
         );
         assert_eq!(
             a.state("tags.delete"),
-            &gitten_core::command::Usable::Unsupported
+            &gitten_core::command::Usable::Available
         );
         assert_eq!(
             a.state("worktrees.remove"),

@@ -977,6 +977,24 @@ impl DevShell {
                     self.set_notice("copied");
                 }
             }
+            Some(Screen::Remotes { view, .. }) => {
+                let view = view.clone();
+                view.update(cx, |r, _| r.reconcile(&host));
+                let text = view.read(cx).cursor_text();
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.set_notice("copied");
+                }
+            }
+            Some(Screen::Tags { view, .. }) => {
+                let view = view.clone();
+                view.update(cx, |t, _| t.reconcile(&host));
+                let text = view.read(cx).cursor_text();
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.set_notice("copied");
+                }
+            }
             Some(Screen::Custom(pane)) => {
                 let writes = self.writes();
                 pane.run("copy.selection", &host, writes.as_ref(), cx);
