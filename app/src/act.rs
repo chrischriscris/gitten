@@ -151,7 +151,7 @@ pub trait FileClient: Client {
 /// branch deletion it means. The arm is spent only after the repository is
 /// known to exist, so a fixture cannot consume a question it can never
 /// answer.
-pub fn delete_branch(client: &mut impl BranchClient) {
+pub fn delete_branch(client: &mut (impl BranchClient + ?Sized)) {
     let Some(target) = client.branch_target() else {
         client.say("nothing selected to delete".into());
         return;
@@ -187,7 +187,7 @@ pub fn delete_branch(client: &mut impl BranchClient) {
     }
 }
 /// `files.stage`: stage the selected path, or unstage it when it is staged.
-pub fn stage_or_unstage(client: &mut impl FileClient) {
+pub fn stage_or_unstage(client: &mut (impl FileClient + ?Sized)) {
     let Some(file) = client.selected_file() else {
         client.say("nothing selected to stage".into());
         return;
@@ -218,12 +218,12 @@ pub fn stage_or_unstage(client: &mut impl FileClient) {
 /// through twins, and it submits through the same [`Write`] constructors — one
 /// implementation, two doors — so this stays a name for the checkbox's
 /// semantics rather than a second staging path.
-pub fn stage_remainder_or_unstage(client: &mut impl FileClient) {
+pub fn stage_remainder_or_unstage(client: &mut (impl FileClient + ?Sized)) {
     stage_or_unstage(client);
 }
 
 /// `files.stage-all`: act on every path on the cursor's side of the index.
-pub fn stage_all(client: &mut impl FileClient) {
+pub fn stage_all(client: &mut (impl FileClient + ?Sized)) {
     let staging = client.cursor_section() != Some(FileSection::Staged);
     let mut targets = if staging {
         client.paths_in(FileSection::Unstaged)
@@ -263,7 +263,7 @@ pub fn stage_all(client: &mut impl FileClient) {
 }
 
 /// `files.discard`: refuse unsafe sections and ask twice for one file target.
-pub fn discard_file(client: &mut impl FileClient) {
+pub fn discard_file(client: &mut (impl FileClient + ?Sized)) {
     let Some(file) = client.selected_file() else {
         client.say("nothing selected to discard".into());
         return;
@@ -304,7 +304,7 @@ pub fn discard_file(client: &mut impl FileClient) {
 }
 
 /// `files.ignore`: append one selected untracked path to `.gitignore`.
-pub fn ignore_file(client: &mut impl FileClient) {
+pub fn ignore_file(client: &mut (impl FileClient + ?Sized)) {
     let Some(file) = client.selected_file() else {
         client.say("only an untracked file can be ignored".into());
         return;
@@ -324,7 +324,7 @@ pub fn ignore_file(client: &mut impl FileClient) {
 }
 
 /// `files.stash`: park the tracked working tree with git's default message.
-pub fn stash_working_tree(client: &mut impl Client) {
+pub fn stash_working_tree(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no working tree to park".into());
         return;
@@ -337,7 +337,7 @@ pub fn stash_working_tree(client: &mut impl Client) {
 /// `files.stash-menu`: the question, not the write. The choices stay the
 /// client's own mode; this is the sentence, and the one refusal a fixture
 /// earns before a menu of verbs it cannot run goes up.
-pub fn stash_menu(client: &mut impl Client) -> bool {
+pub fn stash_menu(client: &mut (impl Client + ?Sized)) -> bool {
     if client.repo().is_none() {
         client.say("a fixture has no working tree to park".into());
         return false;
@@ -369,7 +369,11 @@ pub fn stash_menu(client: &mut impl Client) -> bool {
 /// index holding unmerged stages. A rebase stopped at an `edit` has a clean
 /// tree until the reader changes something, and parking what they changed is
 /// then the thing they asked for rather than an accident.
-pub fn stash_scoped(client: &mut impl Client, message: Option<String>, scope: StashScope) {
+pub fn stash_scoped(
+    client: &mut (impl Client + ?Sized),
+    message: Option<String>,
+    scope: StashScope,
+) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no working tree to park".into());
         return;
@@ -389,7 +393,7 @@ pub fn stash_scoped(client: &mut impl Client, message: Option<String>, scope: St
 /// attempt is the right one. The text travels whole otherwise, padding
 /// included: a message is free text the way a commit message is, and
 /// trimming it would be this module editing somebody's words.
-pub fn stash_named(client: &mut impl Client, message: String) {
+pub fn stash_named(client: &mut (impl Client + ?Sized), message: String) {
     if message.trim().is_empty() {
         client.say("a stash needs a message — the plain stash key parks without one".into());
         return;
@@ -404,7 +408,7 @@ pub fn stash_named(client: &mut impl Client, message: String) {
 /// entry left it entirely. Nothing confirms: an apply adds work to the
 /// working tree and takes nothing away, and a conflicted one is git's
 /// refusal with everything still standing.
-pub fn apply_stash(client: &mut impl StashClient) {
+pub fn apply_stash(client: &mut (impl StashClient + ?Sized)) {
     let Some((repo, id)) = stash_target(client, "apply") else {
         return;
     };
@@ -417,7 +421,7 @@ pub fn apply_stash(client: &mut impl StashClient) {
 /// No confirmation, and that is deliberate rather than an omission: a pop
 /// whose apply fails keeps the entry, so the destructive half never happens
 /// without the constructive one. See [`Repo::stash_pop`](gitten_git::Repo::stash_pop).
-pub fn pop_stash(client: &mut impl StashClient) {
+pub fn pop_stash(client: &mut (impl StashClient + ?Sized)) {
     let Some((repo, id)) = stash_target(client, "pop") else {
         return;
     };
@@ -431,7 +435,7 @@ pub fn pop_stash(client: &mut impl StashClient) {
 /// spent on whatever `stash@{1}` became. The arm is spent only after the
 /// repository is known to exist, so a fixture cannot consume a question it
 /// can never answer.
-pub fn drop_stash(client: &mut impl StashClient) {
+pub fn drop_stash(client: &mut (impl StashClient + ?Sized)) {
     let Some((repo, id)) = stash_target(client, "drop") else {
         return;
     };
@@ -451,7 +455,7 @@ pub fn drop_stash(client: &mut impl StashClient) {
 /// refused here rather than sent to git, so the sentence names the field
 /// that just closed; the repository refuses whitespace again for the callers
 /// that never came through here.
-pub fn rename_stash(client: &mut impl StashClient, id: StashId, message: String) {
+pub fn rename_stash(client: &mut (impl StashClient + ?Sized), id: StashId, message: String) {
     if message.trim().is_empty() {
         client.say("a stash needs a message".into());
         return;
@@ -470,7 +474,7 @@ pub fn rename_stash(client: &mut impl StashClient, id: StashId, message: String)
 /// git's own first write is never the move. The name is the client's field
 /// again, empty refused here; a dirty tree the checkout would overwrite is
 /// git's refusal, and it leaves the stash exactly where it is.
-pub fn branch_from_stash(client: &mut impl StashClient, id: StashId, name: String) {
+pub fn branch_from_stash(client: &mut (impl StashClient + ?Sized), id: StashId, name: String) {
     if name.trim().is_empty() {
         client.say("a branch needs a name".into());
         return;
@@ -494,7 +498,7 @@ pub fn branch_from_stash(client: &mut impl StashClient, id: StashId, name: Strin
 /// The order is the same one this module keeps everywhere — the repository
 /// first, because "a fixture has no stack" is truer than "nothing selected"
 /// about a pane that has no rows because it has no repository.
-fn stash_target(client: &mut impl StashClient, verb: &str) -> Option<(Handle, StashId)> {
+fn stash_target(client: &mut (impl StashClient + ?Sized), verb: &str) -> Option<(Handle, StashId)> {
     let Some(repo) = client.repo() else {
         client.say(format!("a fixture has no stash to {verb}"));
         return None;
@@ -508,7 +512,7 @@ fn stash_target(client: &mut impl StashClient, verb: &str) -> Option<(Handle, St
 
 /// One submission, one sentence when the queue is gone — said once here
 /// rather than five times above.
-fn submit_stash(client: &mut impl StashClient, job: Write) {
+fn submit_stash(client: &mut (impl StashClient + ?Sized), job: Write) {
     if !client.submit(Box::new(job)) {
         client.say("the job queue is shutting down".into());
     }
@@ -522,7 +526,7 @@ fn submit_stash(client: &mut impl StashClient, job: Write) {
 /// when there is one, `origin` or the sole remote when the branch tracks
 /// nothing — and every refusal it names is surfaced here, once, where an
 /// extension asking the same command reads the same sentence.
-pub fn sync_push(client: &mut impl Client) {
+pub fn sync_push(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to push from".into());
         return;
@@ -538,7 +542,7 @@ pub fn sync_push(client: &mut impl Client) {
 }
 
 /// `repo.pull`: fast-forward the current branch onto its upstream.
-pub fn sync_pull(client: &mut impl Client) {
+pub fn sync_pull(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to pull into".into());
         return;
@@ -549,7 +553,7 @@ pub fn sync_pull(client: &mut impl Client) {
 }
 
 /// `repo.fetch`: update every remote-tracking branch.
-pub fn sync_fetch(client: &mut impl Client) {
+pub fn sync_fetch(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to fetch into".into());
         return;
@@ -565,7 +569,7 @@ pub fn sync_fetch(client: &mut impl Client) {
 /// would answer with name a state rather than the way out. The shared
 /// pre-check names both instead — the same sentence
 /// [`Write::merge`](crate::verbs::Write::merge) arrives at if it ran first.
-fn refuse_while_operating(client: &mut impl Client) -> bool {
+fn refuse_while_operating(client: &mut (impl Client + ?Sized)) -> bool {
     if let Some(operation) = client.operation() {
         client.say(format!(
             "a {} is in progress; finish or abort it before starting another",
@@ -580,7 +584,7 @@ fn refuse_while_operating(client: &mut impl Client) -> bool {
 /// into the branch the reader is on. Nothing confirms — a merge grows
 /// history and nothing existing moves, and a conflicted one stops with its
 /// question standing rather than guessing.
-pub fn merge_selected(client: &mut impl Client, target: Vec<u8>, squash: bool) {
+pub fn merge_selected(client: &mut (impl Client + ?Sized), target: Vec<u8>, squash: bool) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to merge into".into());
         return;
@@ -599,7 +603,7 @@ pub fn merge_selected(client: &mut impl Client, target: Vec<u8>, squash: bool) {
 /// place and are checked against the same standing operation. Availability
 /// gates these with the live operation state, so a mismatched press is
 /// refused before this runs; this arm is the backstop that says so anyway.
-pub fn operation_verb(client: &mut impl Client, command: &str) {
+pub fn operation_verb(client: &mut (impl Client + ?Sized), command: &str) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to operate on".into());
         return;
@@ -691,7 +695,7 @@ pub trait HistoryClient: Client {
 /// operation standing. A reset, revert or cherry-pick aimed into a merge or
 /// rebase in progress is a second write inside git's first, so it waits for
 /// the standing one to be aborted or finished first.
-fn history_repo(client: &mut impl Client, command: &str) -> Option<Handle> {
+fn history_repo(client: &mut (impl Client + ?Sized), command: &str) -> Option<Handle> {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to rewrite in".into());
         return None;
@@ -709,7 +713,7 @@ fn history_repo(client: &mut impl Client, command: &str) -> Option<Handle> {
 /// `commits.reset-menu`: the question, not the write. The strengths stay
 /// separate commands so each arms and spends its own answer — a soft reset
 /// must never spend a hard one's question.
-pub fn reset_menu(client: &mut impl HistoryClient) {
+pub fn reset_menu(client: &mut (impl HistoryClient + ?Sized)) {
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to reset to".into());
         return;
@@ -729,7 +733,7 @@ pub fn reset_menu(client: &mut impl HistoryClient) {
 /// along as the strength says. Hard destroys unstaged work, which is why
 /// every strength asks twice — armed on (command, commit), so the second
 /// press has to name the same strength at the same commit.
-pub fn reset_to(client: &mut impl HistoryClient, command: &str, mode: ResetMode) {
+pub fn reset_to(client: &mut (impl HistoryClient + ?Sized), command: &str, mode: ResetMode) {
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to reset to".into());
         return;
@@ -754,7 +758,7 @@ pub fn reset_to(client: &mut impl HistoryClient, command: &str, mode: ResetMode)
 /// `commits.revert`: lands the commit's inverse as a new commit. Nothing is
 /// destroyed — dropping the result undoes the undo — so no confirmation
 /// precedes it, and a conflict comes back refused in git's own words.
-pub fn revert_commit(client: &mut impl HistoryClient) {
+pub fn revert_commit(client: &mut (impl HistoryClient + ?Sized)) {
     const COMMAND: &str = "commits.revert";
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to revert".into());
@@ -772,7 +776,7 @@ pub fn revert_commit(client: &mut impl HistoryClient) {
 /// `commits.cherry-pick`: replays the commit under the keyboard onto HEAD.
 /// One commit only; the clipboard's ranges are W6's second half. A conflict
 /// stops the pick mid-flight and the lifecycle carries it from there.
-pub fn cherry_pick_single(client: &mut impl HistoryClient) {
+pub fn cherry_pick_single(client: &mut (impl HistoryClient + ?Sized)) {
     const COMMAND: &str = "commits.cherry-pick";
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to cherry-pick".into());
@@ -797,7 +801,7 @@ pub fn cherry_pick_single(client: &mut impl HistoryClient) {
 /// first: starting a second rewrite inside git's first is never the move.
 /// A conflict mid-rewrite comes back refused in git's words with rebase
 /// state left standing for the lifecycle to carry on.
-pub fn rewrite_commit(client: &mut impl HistoryClient, command: &str, kind: Rewrite) {
+pub fn rewrite_commit(client: &mut (impl HistoryClient + ?Sized), command: &str, kind: Rewrite) {
     let verb = match kind {
         Rewrite::SquashUp => "squash",
         Rewrite::FixupUp => "fixup",
@@ -849,7 +853,7 @@ pub fn rewrite_commit(client: &mut impl HistoryClient, command: &str, kind: Rewr
 /// amend!/reword! kind is the other: those spellings open an editor, and
 /// this client has no external-editor door yet — asking for one must say
 /// that, never hang on a prompt nobody can see.
-pub fn create_fixup(client: &mut impl HistoryClient, command: &str, kind: FixupKind) {
+pub fn create_fixup(client: &mut (impl HistoryClient + ?Sized), command: &str, kind: FixupKind) {
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to fix up".into());
         return;
@@ -898,7 +902,7 @@ const FIXUP_SEARCH_DEPTH: usize = 100;
 /// it lands, so a wrong guess costs a move and nothing else. No overlap
 /// with any loaded commit says so and moves nothing. Returns the window
 /// index found, so the client can move its own cursor.
-pub fn find_fixup_base(client: &mut impl HistoryClient, command: &str) -> Option<usize> {
+pub fn find_fixup_base(client: &mut (impl HistoryClient + ?Sized), command: &str) -> Option<usize> {
     let repo = history_repo(client, command)?;
     let (window, _) = plan_window(client, command)?;
     let staged = match repo.status() {
@@ -949,7 +953,7 @@ pub fn find_fixup_base(client: &mut impl HistoryClient, command: &str) -> Option
 /// submit. Markers that name nothing refuse by name instead of riding the
 /// plan as picks: a pick in this run is a fixup that silently stays a
 /// commit, which is the one outcome this key must never produce.
-pub fn apply_fixups(client: &mut impl HistoryClient, command: &str) {
+pub fn apply_fixups(client: &mut (impl HistoryClient + ?Sized), command: &str) {
     // The guard's refusals are the point — a fixture has no history to
     // fold, and a second rewrite must never start inside git's first. The
     // plan machinery re-acquires the handle itself.
@@ -997,7 +1001,10 @@ pub fn apply_fixups(client: &mut impl HistoryClient, command: &str) {
 /// the client mutably — a plan is built from owned commits, so a standing
 /// operation or a missing repository can still refuse in its own words with
 /// the window already in hand.
-fn plan_window(client: &mut impl HistoryClient, command: &str) -> Option<(Vec<Commit>, usize)> {
+fn plan_window(
+    client: &mut (impl HistoryClient + ?Sized),
+    command: &str,
+) -> Option<(Vec<Commit>, usize)> {
     match client.history_window().map(|(w, i)| (w.to_vec(), i)) {
         Some(window) => Some(window),
         None => {
@@ -1020,7 +1027,7 @@ fn plan_window(client: &mut impl HistoryClient, command: &str) -> Option<(Vec<Co
 /// merge in the window, a root beneath it, a filtered list — plus the two
 /// this module makes everywhere: a fixture has no repository, and a standing
 /// operation is git's first write, which a second must not start inside.
-pub fn interactive_plan(client: &mut impl HistoryClient, command: &str) -> Option<Plan> {
+pub fn interactive_plan(client: &mut (impl HistoryClient + ?Sized), command: &str) -> Option<Plan> {
     // The standing operation refuses first, everywhere in this file: a
     // second rewrite inside git's first is never the move, and the sentence
     // that says so must not be pre-empted by one about the window.
@@ -1042,7 +1049,7 @@ pub fn interactive_plan(client: &mut impl HistoryClient, command: &str) -> Optio
 /// asks again, because the second plan is not the one the first press was
 /// about. The count and the base are in the question, because "rewrite 4
 /// commits from a1b2c3d" is the only sentence that says what is at stake.
-pub fn run_plan(client: &mut impl HistoryClient, command: &str, plan: Plan) -> bool {
+pub fn run_plan(client: &mut (impl HistoryClient + ?Sized), command: &str, plan: Plan) -> bool {
     let Some(repo) = history_repo(client, command) else {
         return false;
     };
@@ -1077,7 +1084,7 @@ pub fn run_plan(client: &mut impl HistoryClient, command: &str, plan: Plan) -> b
 /// a finished one — `edit` opens no editor, it stops, and the state it stops
 /// in is the state the lifecycle keys were built for. Confirmed like every
 /// rewrite, because everything above the stop is replayed either way.
-pub fn edit_commit(client: &mut impl HistoryClient) {
+pub fn edit_commit(client: &mut (impl HistoryClient + ?Sized)) {
     const COMMAND: &str = "commits.edit-commit";
     if history_repo(client, COMMAND).is_none() {
         return;
@@ -1112,7 +1119,7 @@ pub fn edit_commit(client: &mut impl HistoryClient) {
 /// window reaches one commit deeper than the pair for a move down, because a
 /// plan that does not replay the commit being swapped past cannot swap past
 /// it.
-pub fn move_commit(client: &mut impl HistoryClient, command: &str, up: bool) {
+pub fn move_commit(client: &mut (impl HistoryClient + ?Sized), command: &str, up: bool) {
     if history_repo(client, command).is_none() {
         return;
     }
@@ -1168,7 +1175,11 @@ pub fn move_commit(client: &mut impl HistoryClient, command: &str, up: bool) {
 /// field, and a repository can move under an open field. A row that is no
 /// longer in the window refuses rather than rewording whatever now sits at
 /// its index.
-pub fn reword_commit(client: &mut impl HistoryClient, target: SelectedCommit, message: String) {
+pub fn reword_commit(
+    client: &mut (impl HistoryClient + ?Sized),
+    target: SelectedCommit,
+    message: String,
+) {
     const COMMAND: &str = "commits.reword";
     if message.trim().is_empty() {
         client.say("a commit needs a message".into());
@@ -1222,7 +1233,7 @@ pub fn reword_commit(client: &mut impl HistoryClient, target: SelectedCommit, me
 /// Pure state, like the cherry-pick clipboard, and said either way: a mark
 /// nothing announces is a mark nobody knows they are carrying into the next
 /// rebase.
-pub fn mark_rebase_base(client: &mut impl HistoryClient) {
+pub fn mark_rebase_base(client: &mut (impl HistoryClient + ?Sized)) {
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to mark".into());
         return;
@@ -1254,7 +1265,7 @@ pub fn mark_rebase_base(client: &mut impl HistoryClient) {
 /// Asked twice, because it rewrites this branch's own history. A dirty tree
 /// and a conflict are git's own sentences, coming back verbatim with
 /// whatever state git left standing.
-pub fn rebase_onto(client: &mut impl BranchClient, onto: Vec<u8>, shown: String) {
+pub fn rebase_onto(client: &mut (impl BranchClient + ?Sized), onto: Vec<u8>, shown: String) {
     const COMMAND: &str = "commits.rebase-onto";
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to rebase in".into());
@@ -1289,7 +1300,7 @@ pub fn rebase_onto(client: &mut impl BranchClient, onto: Vec<u8>, shown: String)
 /// `files.reset-menu`: the question, not the write — which strength, or the
 /// nuke. The answers are separate commands so each arms and spends its own,
 /// exactly as the commit list's reset strengths do.
-pub fn upstream_reset_menu(client: &mut impl FileClient) {
+pub fn upstream_reset_menu(client: &mut (impl FileClient + ?Sized)) {
     if client.repo().is_none() {
         client.say("a fixture has no repository to reset".into());
         return;
@@ -1308,7 +1319,7 @@ pub fn upstream_reset_menu(client: &mut impl FileClient) {
 /// configured upstream — so a detached HEAD and an untracked branch each
 /// refuse with a sentence rather than a revspec error. Asked twice, armed on
 /// the command, because a hard one discards work no reflog holds.
-pub fn reset_to_upstream(client: &mut impl FileClient, command: &str, mode: ResetMode) {
+pub fn reset_to_upstream(client: &mut (impl FileClient + ?Sized), command: &str, mode: ResetMode) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to reset".into());
         return;
@@ -1345,7 +1356,7 @@ pub fn reset_to_upstream(client: &mut impl FileClient, command: &str, mode: Rese
 /// entry for a file that was never committed. Ignored files stay, which the
 /// question says too, because "everything" would be a lie about the build
 /// directory it leaves alone.
-pub fn nuke_worktree(client: &mut impl FileClient) {
+pub fn nuke_worktree(client: &mut (impl FileClient + ?Sized)) {
     const COMMAND: &str = "files.nuke";
     let Some(repo) = client.repo() else {
         client.say("a fixture has no working tree to nuke".into());
@@ -1381,7 +1392,7 @@ fn commits_count(n: usize) -> String {
 /// harmless, and the paste that is not says so itself. A repository is
 /// still required, because a clipboard filled against a fixture could
 /// never be pasted anywhere.
-pub fn copy_commits(client: &mut impl HistoryClient) {
+pub fn copy_commits(client: &mut (impl HistoryClient + ?Sized)) {
     let shas: Vec<Vec<u8>> = match client.commit_range() {
         Some(range) if !range.is_empty() => range.into_iter().map(|c| c.sha).collect(),
         _ => match client.commit_target() {
@@ -1417,7 +1428,7 @@ pub fn copy_commits(client: &mut impl HistoryClient) {
 /// the order copied. Nothing existing moves, so nothing is confirmed; the
 /// clipboard survives the paste, because the same set is often wanted on a
 /// second branch and only an explicit clear takes it away.
-pub fn paste_commits(client: &mut impl HistoryClient) {
+pub fn paste_commits(client: &mut (impl HistoryClient + ?Sized)) {
     const COMMAND: &str = "commits.paste";
     if client.clipboard().is_empty() {
         client.say("nothing copied to cherry-pick — copy commits first".into());
@@ -1436,7 +1447,7 @@ pub fn paste_commits(client: &mut impl HistoryClient) {
 /// `commits.clear-copies`: empties the clipboard. Worth a sentence either
 /// way — a clear that says nothing leaves a reader unsure whether the copy
 /// ever landed.
-pub fn clear_copies(client: &mut impl HistoryClient) {
+pub fn clear_copies(client: &mut (impl HistoryClient + ?Sized)) {
     let held = client.clipboard().len();
     if held == 0 {
         client.say("the cherry-pick clipboard is already empty".into());
@@ -1455,7 +1466,7 @@ pub fn clear_copies(client: &mut impl HistoryClient) {
 /// replays the window with `--reset-author` hung on the one commit, which is
 /// the todo path doing what a bare amend cannot reach. Either way it asks
 /// twice, armed on (command, commit) like every other rewrite here.
-pub fn reset_commit_author(client: &mut impl HistoryClient) {
+pub fn reset_commit_author(client: &mut (impl HistoryClient + ?Sized)) {
     const COMMAND: &str = "commits.reset-author";
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to re-author".into());
@@ -1528,7 +1539,7 @@ fn plural(n: usize) -> &'static str {
 /// `commits.checkout`: moves HEAD onto the commit under the keyboard — a
 /// detached HEAD, said as such, because a checkout that silently stays
 /// attached is a branch moved by accident.
-pub fn checkout_commit(client: &mut impl HistoryClient) {
+pub fn checkout_commit(client: &mut (impl HistoryClient + ?Sized)) {
     const COMMAND: &str = "commits.checkout";
     let Some(target) = client.commit_target() else {
         client.say("nothing selected to check out".into());
@@ -1547,7 +1558,7 @@ pub fn checkout_commit(client: &mut impl HistoryClient) {
 /// selected conflicted path as resolved, taking one side's answer. The
 /// resolution is a job like any other write, so the finish wave re-reads
 /// the operation and the conflicts it has left.
-pub fn resolve_conflict(client: &mut impl Client, side: Side) {
+pub fn resolve_conflict(client: &mut (impl Client + ?Sized), side: Side) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to resolve in".into());
         return;
@@ -1571,7 +1582,7 @@ pub fn resolve_conflict(client: &mut impl Client, side: Side) {
 /// of the same name, tracking, and put HEAD on it. The one verb on this
 /// pane aimed at a remote row that creates something local; a name that is
 /// already taken comes back refused in git's own words, never overwritten.
-pub fn checkout_tracking(client: &mut impl BranchClient) {
+pub fn checkout_tracking(client: &mut (impl BranchClient + ?Sized)) {
     let Some(Target::Remote { remote, branch }) = client.branch_target() else {
         client.say("the keyboard is not on a remote branch".into());
         return;
@@ -1592,7 +1603,7 @@ pub fn checkout_tracking(client: &mut impl BranchClient) {
 
 /// `branches.checkout-previous`: put HEAD back on the branch it sat on
 /// before this one — git's own `-`, resolved from the reflog.
-pub fn checkout_previous(client: &mut impl Client) {
+pub fn checkout_previous(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no repository to check out in".into());
         return;
@@ -1606,7 +1617,7 @@ pub fn checkout_previous(client: &mut impl Client) {
 /// local changes. The destructive spelling of checkout, confirmed on the
 /// keyboard exactly as delete is: first press arms and asks, second press
 /// on the same row discards the changes and goes.
-pub fn force_checkout(client: &mut impl BranchClient) {
+pub fn force_checkout(client: &mut (impl BranchClient + ?Sized)) {
     let Some(target) = client.branch_target() else {
         client.say("nothing selected to check out".into());
         return;
@@ -1650,7 +1661,7 @@ pub fn force_checkout(client: &mut impl BranchClient) {
 /// `branches.checkout-name`: check out whatever the field names, bytes
 /// end to end. Empty refused beside the field that just closed; a name git
 /// does not know comes back in git's words.
-pub fn checkout_by_name(client: &mut impl Client, name: String) {
+pub fn checkout_by_name(client: &mut (impl Client + ?Sized), name: String) {
     if name.trim().is_empty() {
         client.say("a branch needs a name".into());
         return;
@@ -1668,7 +1679,7 @@ pub fn checkout_by_name(client: &mut impl Client, name: String) {
 /// remote-tracking ref of the same name, never sideways. The tracking ref
 /// is read fresh — the pane's row is a moment old — and its absence is
 /// refused with the push spelled out, because that is the door to it.
-pub fn fast_forward(client: &mut impl BranchClient) {
+pub fn fast_forward(client: &mut (impl BranchClient + ?Sized)) {
     let Some(Target::Local(name)) = client.branch_target() else {
         client.say("only a local branch can be fast-forwarded".into());
         return;
@@ -1712,7 +1723,7 @@ pub fn fast_forward(client: &mut impl BranchClient) {
 /// is the answer, and that much is said. Anything else is a question this
 /// one-line answer cannot carry, so it is refused with the candidates
 /// named rather than guessed at.
-pub fn set_upstream(client: &mut impl BranchClient) {
+pub fn set_upstream(client: &mut (impl BranchClient + ?Sized)) {
     let Some(Target::Local(name)) = client.branch_target() else {
         client.say("only a local branch can track a remote branch".into());
         return;
@@ -1774,7 +1785,7 @@ pub fn set_upstream(client: &mut impl BranchClient) {
 /// `branches.unset-upstream`: sever the selected local branch's tracking
 /// link. The link only — nothing is fetched, merged or deleted, which is
 /// why no confirmation precedes it.
-pub fn unset_upstream(client: &mut impl BranchClient) {
+pub fn unset_upstream(client: &mut (impl BranchClient + ?Sized)) {
     let Some(Target::Local(name)) = client.branch_target() else {
         client.say("only a local branch can stop tracking".into());
         return;
@@ -1794,7 +1805,7 @@ pub fn unset_upstream(client: &mut impl BranchClient) {
 /// `commits.new-branch`'s accepted name: create the branch at `at` — a
 /// revspec git resolves, captured when the field opened. Nothing is checked
 /// out; the checkout is the client's own question to offer.
-pub fn create_branch_at(client: &mut impl Client, name: String, at: Vec<u8>) {
+pub fn create_branch_at(client: &mut (impl Client + ?Sized), name: String, at: Vec<u8>) {
     if name.trim().is_empty() {
         client.say("a branch needs a name".into());
         return;
@@ -1815,7 +1826,7 @@ pub fn create_branch_at(client: &mut impl Client, name: String, at: Vec<u8>) {
 // ----------------------------------------------------------------- remotes
 
 /// `remotes.fetch`: update the selected remote's tracking branches.
-pub fn remote_fetch(client: &mut impl RemoteClient) {
+pub fn remote_fetch(client: &mut (impl RemoteClient + ?Sized)) {
     let Some(name) = client.remote_target() else {
         client.say("nothing selected to fetch".into());
         return;
@@ -1835,7 +1846,7 @@ pub fn remote_fetch(client: &mut impl RemoteClient) {
 /// A remote's accepted name and URL, as one job. Both halves are trimmed —
 /// git would hold the padding as part of either — and emptiness is refused
 /// beside the field that just closed, the same answer every prompt gives.
-pub fn remote_add(client: &mut impl Client, name: String, url: String) {
+pub fn remote_add(client: &mut (impl Client + ?Sized), name: String, url: String) {
     let (name, url) = (name.trim(), url.trim());
     if name.is_empty() {
         client.say("a remote needs a name".into());
@@ -1859,7 +1870,7 @@ pub fn remote_add(client: &mut impl Client, name: String, url: String) {
 }
 
 /// `remotes.edit`'s accepted URL, for the remote `name` the pane held onto.
-pub fn remote_edit(client: &mut impl Client, name: Vec<u8>, url: String) {
+pub fn remote_edit(client: &mut (impl Client + ?Sized), name: Vec<u8>, url: String) {
     let url = url.trim();
     if url.is_empty() {
         client.say("a remote needs a URL".into());
@@ -1882,7 +1893,7 @@ pub fn remote_edit(client: &mut impl Client, name: Vec<u8>, url: String) {
 /// remote-tracking branches go with it — and confirmed on the keyboard
 /// exactly as branch deletion is: first press arms and asks, second press
 /// on the same row removes.
-pub fn remote_remove(client: &mut impl RemoteClient) {
+pub fn remote_remove(client: &mut (impl RemoteClient + ?Sized)) {
     let Some(name) = client.remote_target() else {
         client.say("nothing selected to remove".into());
         return;
@@ -1922,7 +1933,7 @@ pub trait TagClient: Client {
 /// commits panes converge here: both hold a revspec in the prompt, so both
 /// reach the same verb and neither learns what a tag is.
 pub fn create_tag(
-    client: &mut impl Client,
+    client: &mut (impl Client + ?Sized),
     name: String,
     target: Vec<u8>,
     message: Option<String>,
@@ -1949,7 +1960,7 @@ pub fn create_tag(
 /// `tags.delete`: forget one tag name. The commits it named survive — a
 /// name and not a home — and the question is asked twice, armed on the
 /// name, like every other destructive key here.
-pub fn delete_tag(client: &mut impl TagClient) {
+pub fn delete_tag(client: &mut (impl TagClient + ?Sized)) {
     let Some(name) = client.tag_target() else {
         client.say("nothing selected to delete".into());
         return;
@@ -1975,7 +1986,7 @@ pub fn delete_tag(client: &mut impl TagClient) {
 /// knows exactly one), because tags track nothing and there is no upstream
 /// to default to — guessing `origin` in a two-remote repository would aim
 /// a publishable name at the wrong room.
-pub fn push_tag(client: &mut impl TagClient, name: Vec<u8>, remote: String) {
+pub fn push_tag(client: &mut (impl TagClient + ?Sized), name: Vec<u8>, remote: String) {
     let remote = remote.trim();
     if remote.is_empty() {
         client.say("a push needs a remote".into());
@@ -1998,7 +2009,7 @@ pub fn push_tag(client: &mut impl TagClient, name: Vec<u8>, remote: String) {
 /// name for a commit, so this is the commits pane's detached checkout with
 /// a different row under the keyboard — same verb, same refusal when the
 /// tree cannot move.
-pub fn checkout_tag(client: &mut impl TagClient) {
+pub fn checkout_tag(client: &mut (impl TagClient + ?Sized)) {
     let Some(name) = client.tag_target() else {
         client.say("nothing selected to check out".into());
         return;
@@ -2016,7 +2027,7 @@ pub fn checkout_tag(client: &mut impl TagClient) {
 /// remote. The local branch of the same name survives — this is the remote
 /// half of branch deletion, and the question says so twice: first press
 /// arms and names both halves, second press on the same row deletes.
-pub fn delete_remote_branch(client: &mut impl BranchClient) {
+pub fn delete_remote_branch(client: &mut (impl BranchClient + ?Sized)) {
     let Some(Target::Remote { remote, branch }) = client.branch_target() else {
         client.say("only a remote-tracking row has a remote branch to delete".into());
         return;
@@ -2072,7 +2083,7 @@ pub trait WorktreeClient: Client {
 /// checkout. An empty path is refused beside the field that just closed;
 /// a base the repository does not hold is git's refusal, in git's words.
 pub fn create_worktree(
-    client: &mut impl Client,
+    client: &mut (impl Client + ?Sized),
     base: Vec<u8>,
     path: String,
     branch: Option<String>,
@@ -2104,7 +2115,7 @@ pub fn create_worktree(
 /// second press runs the plain removal and stands the force upgrade — and
 /// when that comes back refused for dirt, the third press is the confirmed
 /// force rather than a second surprise: the refusal sentence offers it.
-pub fn remove_worktree(client: &mut impl WorktreeClient, force: bool) {
+pub fn remove_worktree(client: &mut (impl WorktreeClient + ?Sized), force: bool) {
     let Some(path) = client.worktree_target() else {
         client.say("nothing selected on the worktree list".into());
         return;
@@ -2139,7 +2150,7 @@ pub fn remove_worktree(client: &mut impl WorktreeClient, force: bool) {
 /// not. A standing bisection refuses before any process runs — one
 /// question at a time — and so does a standing merge, rebase, pick or
 /// revert: bisecting checks commits out, and an operation owns the tree.
-pub fn bisect_start(client: &mut impl Client, bad: Vec<u8>, good: String) {
+pub fn bisect_start(client: &mut (impl Client + ?Sized), bad: Vec<u8>, good: String) {
     if bad.is_empty() {
         client.say("nothing selected to bisect from".into());
         return;
@@ -2173,7 +2184,7 @@ pub fn bisect_start(client: &mut impl Client, bad: Vec<u8>, good: String) {
 /// bisection is asking about. Outside a bisection this is git's refusal,
 /// said by the verb; the shared action only checks there is a repository
 /// to ask in.
-pub fn bisect_mark(client: &mut impl Client, verb: BisectMark) {
+pub fn bisect_mark(client: &mut (impl Client + ?Sized), verb: BisectMark) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no bisection to judge".into());
         return;
@@ -2201,7 +2212,7 @@ pub enum BisectMark {
 
 /// `commits.bisect-reset`: end the bisection, back where it started.
 /// Outside one this is the quiet no-op, so it takes no confirmation.
-pub fn bisect_reset(client: &mut impl Client) {
+pub fn bisect_reset(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no bisection to end".into());
         return;
@@ -2234,7 +2245,7 @@ pub trait ReflogClient: Client {
 /// move in both directions: what the ref leaves and what it lands on, and
 /// what stays (everything uncommitted). A standing operation refuses
 /// first: moving HEAD under a merge in flight corrupts it.
-pub fn recover_reflog(client: &mut impl ReflogClient) {
+pub fn recover_reflog(client: &mut (impl ReflogClient + ?Sized)) {
     let Some(entry) = client.reflog_target() else {
         client.say("nothing selected to recover".into());
         return;
@@ -2301,7 +2312,7 @@ pub fn recover_reflog(client: &mut impl ReflogClient) {
 /// a reset flag — so uncommitted work is exactly where it was. Refuses
 /// behind a fixture, a standing operation, an unreadable reflog, and a
 /// move that went nowhere.
-pub fn undo_last(client: &mut impl Client) {
+pub fn undo_last(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no history to undo".into());
         return;
@@ -2353,7 +2364,7 @@ pub fn undo_last(client: &mut impl Client) {
 /// to redo" rather than a guess about which forward step was meant. The
 /// check is the reflog's, not the session's, so reopening the client does
 /// not disarm a redo that is still honestly armed.
-pub fn redo_last(client: &mut impl Client) {
+pub fn redo_last(client: &mut (impl Client + ?Sized)) {
     let Some(repo) = client.repo() else {
         client.say("a fixture has no history to redo".into());
         return;
@@ -2398,7 +2409,7 @@ pub fn redo_last(client: &mut impl Client) {
 }
 
 /// Turn accepted commit text into its write job./// Turn accepted commit text into its write job.
-pub fn commit_message(client: &mut impl Client, message: String) {
+pub fn commit_message(client: &mut (impl Client + ?Sized), message: String) {
     if message.trim().is_empty() {
         client.say("a commit needs a message".into());
         return;
@@ -2413,7 +2424,7 @@ pub fn commit_message(client: &mut impl Client, message: String) {
 }
 
 /// Turn accepted amend text into its write job.
-pub fn amend_message(client: &mut impl Client, message: String) {
+pub fn amend_message(client: &mut (impl Client + ?Sized), message: String) {
     if message.trim().is_empty() {
         client.say("a commit needs a message".into());
         return;
