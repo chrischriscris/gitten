@@ -22,7 +22,8 @@ pub struct Host {
 }
 ```
 
-Built once in `main.rs` before any view exists and held in a GPUI global.
+Built once in the launch path (`gui/src/shell/launch.rs`) before any view
+exists and held in a GPUI global.
 **If a feature needs a knob that is not on `Host` or one of its fields, that
 feature is not extensible yet** — that is the check, and it is cheap to run
 against a diff.
@@ -58,8 +59,8 @@ were.
 every one since — the view owns a focus handle, the binding lives in the shared
 map, the handler is a method — which is why dispatch cost them nothing when it
 arrived. It has arrived: the window translates its keystrokes in
-`dispatch.rs`, resolves through this same map, and hands each pane its commands
-by name. The title-bar pickers remain for registries nothing is bound to yet;
+`gui/src/shell/dispatch.rs`, resolves through this same map, and hands each
+pane its commands by name. The title-bar pickers remain for registries nothing is bound to yet;
 they read the same names `gitten.toml` does, and should collapse into a
 settings panel when there is one.
 
@@ -226,7 +227,7 @@ groups under, so `JetBrainsMono Nerd Font Mono` rather than the `NFM` in its nam
 table.
 
 Two fields are not decoration, and this is the reason the font is on `Host` rather
-than a `const` in `main.rs`, where it was:
+than a `const` in the window's startup code, where it was:
 
 - **`monospaced`** decides whether Markdown tables get padded into a grid.
   Setting it true for a proportional face misaligns every table by a fraction of a
@@ -625,7 +626,7 @@ not have:
 
 What a client writes is a translation from its own platform's event to
 `command::Key` — `gitten-tui`'s is `term.rs`, the only file in that crate
-that imports `crossterm`; the window's is `gui/src/dispatch.rs`, over GPUI
+that imports `crossterm`; the window's is `gui/src/shell/keys.rs`, over GPUI
 keystrokes. See [clients.md](clients.md).
 
 **A name is also how a command reaches the repository.** The window's dispatch

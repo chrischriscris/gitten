@@ -8,16 +8,16 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `quit` | `global: q`, `global: ctrl-c` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | leave |
-| `help` | `global: ?`, `help: ?`, `todo: ?`, `builder: ?`, `settings: ?` |  | [chrome.rs](../gui/src/chrome.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the keys |
-| `settings` | `global: ,`, `settings: ,` |  | [main.rs](../gui/src/main.rs) | — | — | change the settings |
-| `back` | `global: esc`, `help: esc`, `picker: esc`, `todo: esc`, `builder: esc`, `settings: esc` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | leave the innermost mode |
+| `quit` | `global: q`, `global: ctrl-c` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | leave |
+| `help` | `global: ?`, `help: ?`, `todo: ?`, `builder: ?`, `settings: ?` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the keys |
+| `settings` | `global: ,`, `settings: ,` |  | [settings_window.rs](../gui/src/settings_window.rs) | — | — | change the settings |
+| `back` | `global: esc`, `help: esc`, `picker: esc`, `todo: esc`, `builder: esc`, `settings: esc` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | — | leave the innermost mode |
 
 ## commands
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `commands.palette` | `global: ctrl-k` |  | [main.rs](../gui/src/main.rs) | — | — | list every command, by mouse or by key |
+| `commands.palette` | `global: ctrl-k` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | list every command, by mouse or by key |
 
 ## settings
 
@@ -29,16 +29,16 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `view.down` | `global: j`, `global: down`, `picker: j`, `picker: down`, `todo: j`, `todo: down`, `builder: j`, `builder: down`, `settings: j`, `settings: down` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [api.rs](../web/src/api.rs) | one row down |
-| `view.up` | `global: k`, `global: up`, `picker: k`, `picker: up`, `todo: k`, `todo: up`, `builder: k`, `builder: up`, `settings: k`, `settings: up` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row up |
-| `view.page-down` | `global: ctrl-d`, `global: pagedown` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful down |
-| `view.page-up` | `global: ctrl-u`, `global: pageup` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful up |
-| `view.scroll-down` | `global: ctrl-e`, `global: wheeldown`, `help: j`, `help: down` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view down, not the cursor |
-| `view.scroll-up` | `global: ctrl-y`, `global: wheelup`, `help: k`, `help: up` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view up, not the cursor |
-| `view.top` | `global: g`, `global: home`, `help: g`, `help: home`, `picker: g`, `picker: home`, `todo: g`, `todo: home`, `builder: g`, `builder: home`, `settings: g`, `settings: home` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the first row |
-| `view.bottom` | `global: G`, `global: end`, `help: G`, `help: end`, `picker: G`, `picker: end`, `todo: G`, `todo: end`, `builder: G`, `builder: end`, `settings: G`, `settings: end` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the last row |
-| `view.left` | `global: <`, `global: H`, `settings: h`, `settings: left` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text left |
-| `view.right` | `global: >`, `global: L`, `settings: l`, `settings: right` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text right |
+| `view.down` | `global: j`, `global: down`, `picker: j`, `picker: down`, `todo: j`, `todo: down`, `builder: j`, `builder: down`, `settings: j`, `settings: down` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row down |
+| `view.up` | `global: k`, `global: up`, `picker: k`, `picker: up`, `todo: k`, `todo: up`, `builder: k`, `builder: up`, `settings: k`, `settings: up` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row up |
+| `view.page-down` | `global: ctrl-d`, `global: pagedown` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful down |
+| `view.page-up` | `global: ctrl-u`, `global: pageup` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful up |
+| `view.scroll-down` | `global: ctrl-e`, `global: wheeldown`, `help: j`, `help: down` |  | [shell/keys.rs](../gui/src/shell/keys.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view down, not the cursor |
+| `view.scroll-up` | `global: ctrl-y`, `global: wheelup`, `help: k`, `help: up` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view up, not the cursor |
+| `view.top` | `global: g`, `global: home`, `help: g`, `help: home`, `picker: g`, `picker: home`, `todo: g`, `todo: home`, `builder: g`, `builder: home`, `settings: g`, `settings: home` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the first row |
+| `view.bottom` | `global: G`, `global: end`, `help: G`, `help: end`, `picker: G`, `picker: end`, `todo: G`, `todo: end`, `builder: G`, `builder: end`, `settings: G`, `settings: end` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the last row |
+| `view.left` | `global: <`, `global: H`, `settings: h`, `settings: left` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text left |
+| `view.right` | `global: >`, `global: L`, `settings: l`, `settings: right` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text right |
 
 ## search
 
@@ -53,45 +53,45 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
 | `select.mark` | `diff: v`, `commits: v` |  | — | [commits.rs](../tui/src/commits.rs) | — | mark or release a range of rows for the next action |
-| `select.all` | `global: ctrl-a` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | select the whole view |
-| `select.none` |  |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | drop the selection |
+| `select.all` | `global: ctrl-a` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | select the whole view |
+| `select.none` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | drop the selection |
 
 ## input
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
 | `input.newline` | `input: alt-enter` |  | — | [main.rs](../tui/src/main.rs) | — | a line break |
-| `input.accept` | `input: enter`, `picker: enter` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | accept the text |
-| `input.cancel` | `input: esc` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | discard the text |
+| `input.accept` | `input: enter`, `picker: enter` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | — | accept the text |
+| `input.cancel` | `input: esc` |  | [settings_window.rs](../gui/src/settings_window.rs) | [main.rs](../tui/src/main.rs) | — | discard the text |
 
 ## diff
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `diff.next-file` | `diff: ]`, `diff: tab` |  | [main.rs](../gui/src/main.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next file's header |
-| `diff.prev-file` | `diff: [`, `diff: backtab` |  | [main.rs](../gui/src/main.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the previous file's header |
+| `diff.next-file` | `diff: ]`, `diff: tab` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next file's header |
+| `diff.prev-file` | `diff: [`, `diff: backtab` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the previous file's header |
 | `diff.next-hunk` | `diff: alt-down` |  | — | [diff.rs](../tui/src/diff.rs) | — | the next hunk's first row |
 | `diff.prev-hunk` | `diff: alt-up` |  | — | [diff.rs](../tui/src/diff.rs) | — | the previous hunk's first row |
-| `diff.cycle-layout` | `diff: s` |  | [main.rs](../gui/src/main.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
-| `diff.cycle-wrap` | `diff: w` |  | [main.rs](../gui/src/main.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next wrap |
-| `diff.stage-hunk` | `diff: space` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | stage the hunk under the keyboard into the index |
-| `diff.unstage-hunk` | `diff: u` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | take the hunk under the keyboard back out of the index |
-| `diff.discard-hunk` | `diff: D` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | discard the hunk under the keyboard from the working tree, asked twice |
+| `diff.cycle-layout` | `diff: s` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
+| `diff.cycle-wrap` | `diff: w` |  | [views/diff.rs](../gui/src/views/diff.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next wrap |
+| `diff.stage-hunk` | `diff: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | stage the hunk under the keyboard into the index |
+| `diff.unstage-hunk` | `diff: u` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | take the hunk under the keyboard back out of the index |
+| `diff.discard-hunk` | `diff: D` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | discard the hunk under the keyboard from the working tree, asked twice |
 | `diff.toggle-line-selection` | `diff: a` |  | — | [diff.rs](../tui/src/diff.rs) | — | act on marked lines instead of the whole hunk |
 | `diff.search` | `diff: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the diff |
-| `diff.focus` | `global: 0` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | focus the diff view |
+| `diff.focus` | `global: 0` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the diff view |
 
 ## blob
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `blob.flip` | `diff: b` |  | [main.rs](../gui/src/main.rs) | — | — | the other side of a picture or a document — before, or after |
+| `blob.flip` | `diff: b` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | the other side of a picture or a document — before, or after |
 
 ## document
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `document.flip` | `diff: m` |  | [main.rs](../gui/src/main.rs) | — | — | the rendered document, for a markdown file |
+| `document.flip` | `diff: m` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | the rendered document, for a markdown file |
 
 ## patch
 
@@ -118,22 +118,22 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `theme.picker` |  |  | [main.rs](../gui/src/main.rs) | — | — | choose a theme from every registered palette |
-| `theme.cycle` | `global: T` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the next theme |
+| `theme.picker` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | choose a theme from every registered palette |
+| `theme.cycle` | `global: T` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the next theme |
 
 ## commits
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `commits.open-diff` | `commits: enter` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the diff pane, loaded with this commit |
-| `commits.search` | `commits: /` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | search the commits |
-| `commits.reset-soft` | `reset: s` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here, keeping every change staged |
-| `commits.reset-mixed` | `reset: m` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here, unstaging what it holds |
-| `commits.reset-hard` | `reset: h` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here and discard the changes, asked twice |
-| `commits.revert` | `commits: t` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | undo this commit with a new inverse commit |
-| `commits.squash-up` | `commits: s` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | fold this commit into the one beneath it, keeping both messages, asked twice |
-| `commits.fixup-up` | `commits: f` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | fold this commit into the one beneath it, discarding this message, asked twice |
-| `commits.drop-commit` | `commits: d` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | remove this commit from the branch, asked twice |
+| `commits.open-diff` | `commits: enter` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the diff pane, loaded with this commit |
+| `commits.search` | `commits: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the commits |
+| `commits.reset-soft` | `reset: s` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here, keeping every change staged |
+| `commits.reset-mixed` | `reset: m` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here, unstaging what it holds |
+| `commits.reset-hard` | `reset: h` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here and discard the changes, asked twice |
+| `commits.revert` | `commits: t` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | undo this commit with a new inverse commit |
+| `commits.squash-up` | `commits: s` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fold this commit into the one beneath it, keeping both messages, asked twice |
+| `commits.fixup-up` | `commits: f` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fold this commit into the one beneath it, discarding this message, asked twice |
+| `commits.drop-commit` | `commits: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | remove this commit from the branch, asked twice |
 | `commits.create-fixup` | `commits: F` | yes | — | [main.rs](../tui/src/main.rs) | — | commit the staged changes as a fixup for this commit |
 | `commits.find-fixup-base` | `commits: ctrl-f` |  | — | [main.rs](../tui/src/main.rs) | — | move to the commit the staged changes build on |
 | `commits.apply-fixups` | `commits: U` | yes | — | [main.rs](../tui/src/main.rs) | — | fold every fixup into the commit it names (`U`), asked twice |
@@ -144,25 +144,25 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `commits.mark-base` | `commits: B` |  | — | [main.rs](../tui/src/main.rs) | — | mark this commit as the base a rebase counts from |
 | `commits.move-up` | `commits: alt-up` | yes | — | [main.rs](../tui/src/main.rs) | — | move this commit one closer to HEAD |
 | `commits.move-down` | `commits: alt-down` | yes | — | [main.rs](../tui/src/main.rs) | — | move this commit one further from HEAD |
-| `commits.rebase-onto` | `branches: r` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | move the current branch onto the selected branch, asked twice |
-| `commits.cherry-pick` | `commits: Y` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | apply this commit onto the current branch as a new commit |
+| `commits.rebase-onto` | `branches: r` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move the current branch onto the selected branch, asked twice |
+| `commits.cherry-pick` | `commits: Y` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | apply this commit onto the current branch as a new commit |
 | `commits.copy` | `commits: c` |  | — | [main.rs](../tui/src/main.rs) | — | copy this commit — or the marked range — onto the cherry-pick clipboard |
 | `commits.paste` | `commits: V` | yes | — | [main.rs](../tui/src/main.rs) | — | cherry-pick every copied commit, in the order copied |
 | `commits.clear-copies` | `commits: ctrl-r` |  | — | [main.rs](../tui/src/main.rs) | — | empty the cherry-pick clipboard |
 | `commits.reset-author` | `commits: a` | yes | — | [main.rs](../tui/src/main.rs) | — | reset HEAD's author to the current user, asked twice |
-| `commits.new-tag` | `commits: T` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | name this commit with a new tag |
-| `commits.reset-menu` | `commits: g` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | choose a strength to reset to this commit |
-| `commits.new-branch` | `commits: n` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | grow a new branch from this commit |
-| `commits.checkout` | `commits: space` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | check out this commit, detaching HEAD |
-| `commits.cherry-pick-abort` | `commits: Z` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | give up the cherry-pick in progress and put everything back where it was |
-| `commits.cherry-pick-continue` | `commits: X` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | carry on the cherry-pick in progress once conflicts are resolved |
+| `commits.new-tag` | `commits: T` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | name this commit with a new tag |
+| `commits.reset-menu` | `commits: g` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | choose a strength to reset to this commit |
+| `commits.new-branch` | `commits: n` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | grow a new branch from this commit |
+| `commits.checkout` | `commits: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | check out this commit, detaching HEAD |
+| `commits.cherry-pick-abort` | `commits: Z` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up the cherry-pick in progress and put everything back where it was |
+| `commits.cherry-pick-continue` | `commits: X` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on the cherry-pick in progress once conflicts are resolved |
 | `commits.new-worktree` | `commits: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected commit out into a new worktree |
 | `commits.bisect-menu` | `commits: b` |  | — | [main.rs](../tui/src/main.rs) | — | judge the bisect, or start one at the selected commit |
 | `commits.bisect-good` | `bisect: g` | yes | — | [main.rs](../tui/src/main.rs) | — | mark the bisect checkout good |
 | `commits.bisect-bad` | `bisect: b` | yes | — | [main.rs](../tui/src/main.rs) | — | mark the bisect checkout bad |
 | `commits.bisect-skip` | `bisect: s` | yes | — | [main.rs](../tui/src/main.rs) | — | skip the bisect checkout as untestable |
 | `commits.bisect-reset` | `bisect: r` | yes | — | [main.rs](../tui/src/main.rs) | — | end the bisect, back where it started |
-| `commits.focus` | `global: 4` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | focus the commit list |
+| `commits.focus` | `global: 4` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the commit list |
 
 ## todo
 
@@ -189,21 +189,21 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `files.reset-upstream-mixed` | `upstream: m` | yes | — | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream, unstaging what it holds |
 | `files.reset-upstream-hard` | `upstream: h` | yes | — | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream and discard the changes, asked twice |
 | `files.nuke` | `upstream: D` | yes | — | [main.rs](../tui/src/main.rs) | — | throw every uncommitted change away, asked twice |
-| `files.focus` | `global: 2` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | focus the working-tree pane |
-| `files.stage` | `files: space` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | stage or unstage the selected file |
-| `files.commit` | `files: c` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | commit the staged changes |
-| `files.amend` | `files: A` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | rewrite HEAD to hold the staged changes under a new message |
-| `files.discard` | `files: D` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | discard the selected file's changes, asked twice |
-| `files.stage-all` | `files: a` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | stage everything unstaged, or unstage everything staged |
-| `files.ignore` | `files: i` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | add the selected untracked file to .gitignore |
-| `files.search` | `files: /` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | search the working tree |
+| `files.focus` | `global: 2` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the working-tree pane |
+| `files.stage` | `files: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | stage or unstage the selected file |
+| `files.commit` | `files: c` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | commit the staged changes |
+| `files.amend` | `files: A` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | rewrite HEAD to hold the staged changes under a new message |
+| `files.discard` | `files: D` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | discard the selected file's changes, asked twice |
+| `files.stage-all` | `files: a` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | stage everything unstaged, or unstage everything staged |
+| `files.ignore` | `files: i` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | add the selected untracked file to .gitignore |
+| `files.search` | `files: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the working tree |
 | `files.open-diff` | `files: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this file's side |
 | `files.toggle-side` | `files: tab` |  | — | [main.rs](../tui/src/main.rs) | — | switch the previewed file between its staged and unstaged side |
 | `files.resolve-ours` | `files: o` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking this side's version |
 | `files.resolve-theirs` | `files: t` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking the other side's version |
 | `files.resolve-both` | `files: b` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with both versions, this side first |
 | `files.resolve-keep` | `files: k` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with the file as it stands |
-| `files.stash` | `files: s` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
+| `files.stash` | `files: s` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
 | `files.stash-menu` | `files: S` |  | — | [main.rs](../tui/src/main.rs) | — | choose which part of the working tree to park |
 | `files.stash-named` | `stash: m` | yes | — | [main.rs](../tui/src/main.rs) | — | park the working tree's changes under a message you type |
 | `files.stash-staged` | `stash: s` | yes | — | [main.rs](../tui/src/main.rs) | — | park what the index holds, leaving the unstaged work standing |
@@ -215,8 +215,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `rebase.abort` | `commits: A` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | give up the rebase in progress and put everything back where it was |
-| `rebase.continue` | `commits: C` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | carry on the rebase in progress once conflicts are resolved |
+| `rebase.abort` | `commits: A` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up the rebase in progress and put everything back where it was |
+| `rebase.continue` | `commits: C` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on the rebase in progress once conflicts are resolved |
 
 ## operation
 
@@ -230,15 +230,15 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `branches.focus` | `global: 3` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | focus the branches pane |
-| `branches.checkout` | `branches: space` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | check out the selected branch |
-| `branches.new` | `branches: n` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | create a branch |
-| `branches.rename` | `branches: R` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | rename the selected branch |
-| `branches.delete` | `branches: d` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
-| `branches.new-tag` | `branches: T` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | name the selected branch's commit with a new tag |
+| `branches.focus` | `global: 3` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the branches pane |
+| `branches.checkout` | `branches: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | check out the selected branch |
+| `branches.new` | `branches: n` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | create a branch |
+| `branches.rename` | `branches: R` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | rename the selected branch |
+| `branches.delete` | `branches: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
+| `branches.new-tag` | `branches: T` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | name the selected branch's commit with a new tag |
 | `branches.merge` | `branches: m` | yes | — | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
 | `branches.merge-squash` | `branches: M` | yes | — | [main.rs](../tui/src/main.rs) | — | squash the selected branch into the branch you are on, staged and uncommitted |
-| `branches.search` | `branches: /` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | search the branches |
+| `branches.search` | `branches: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the branches |
 | `branches.checkout-name` | `branches: c` | yes | — | [main.rs](../tui/src/main.rs) | — | check out a branch by typing its name |
 | `branches.checkout-previous` | `branches: -` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the branch HEAD was on before this one |
 | `branches.force-checkout` | `branches: F` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the selected branch, discarding local changes, asked twice |
@@ -259,8 +259,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `merge.take-both` | `merge: b` | yes | — | [main.rs](../tui/src/main.rs) | — | keep both halves of the conflict the keyboard is on, this side first |
 | `merge.undo` | `merge: z` | yes | — | [main.rs](../tui/src/main.rs) | — | put the file back the way the last answer found it — this session only |
 | `merge.options` | `merge: M` |  | — | [main.rs](../tui/src/main.rs) | — | whole-file answers: hand the keyboard back to the conflict row |
-| `merge.next-conflict` | `merge: right` |  | — | [main.rs](../tui/src/main.rs) | — | the next conflict in the file |
-| `merge.prev-conflict` | `merge: left` |  | — | [main.rs](../tui/src/main.rs) | — | the previous conflict in the file |
+| `merge.next-conflict` | `merge: right` |  | — | [merging.rs](../tui/src/merging.rs) | — | the next conflict in the file |
+| `merge.prev-conflict` | `merge: left` |  | — | [merging.rs](../tui/src/merging.rs) | — | the previous conflict in the file |
 
 ## remotes
 
@@ -300,11 +300,11 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
 | `stashes.new-worktree` | `stashes: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected entry's commit out into a new worktree |
-| `stashes.focus` | `global: 5` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | focus the stash list |
-| `stashes.apply` | `stashes: space` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
-| `stashes.pop` | `stashes: g` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
-| `stashes.drop` | `stashes: d` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
-| `stashes.search` | `stashes: /` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | search the stash stack |
+| `stashes.focus` | `global: 5` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the stash list |
+| `stashes.apply` | `stashes: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
+| `stashes.pop` | `stashes: g` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
+| `stashes.drop` | `stashes: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
+| `stashes.search` | `stashes: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the stash stack |
 | `stashes.open-diff` | `stashes: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this stash's changes |
 | `stashes.rename` | `stashes: r` | yes | — | [main.rs](../tui/src/main.rs) | — | give this stash a new message — it moves to the top of the stack |
 | `stashes.new-branch` | `stashes: n` | yes | — | [main.rs](../tui/src/main.rs) | — | start a branch where this stash was made and apply it there |
@@ -328,40 +328,40 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `repo.push` | `global: P` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | send the current branch to its remote, setting the upstream if needed |
-| `repo.pull` | `global: p` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | fast-forward the current branch onto its upstream |
-| `repo.fetch` | `global: f` | yes | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | update the remote-tracking branches |
-| `repo.refresh` | `global: R` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | re-run every pane's reads from the repository |
+| `repo.push` | `global: P` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | send the current branch to its remote, setting the upstream if needed |
+| `repo.pull` | `global: p` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fast-forward the current branch onto its upstream |
+| `repo.fetch` | `global: f` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | update the remote-tracking branches |
+| `repo.refresh` | `global: R` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | re-run every pane's reads from the repository |
 
 ## project
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `project.switch` | `global: o` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | switch to another recent repository |
-| `project.next` |  |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | switch to the next recent repository |
-| `project.prev` |  |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | switch to the previous recent repository |
-| `project.open` | `global: O` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | open a repository by typing its path |
-| `project.browse` |  |  | [main.rs](../gui/src/main.rs) | — | — | choose a repository in the file manager |
+| `project.switch` | `global: o` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | switch to another recent repository |
+| `project.next` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | switch to the next recent repository |
+| `project.prev` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | switch to the previous recent repository |
+| `project.open` | `global: O` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | open a repository by typing its path |
+| `project.browse` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | choose a repository in the file manager |
 
 ## workspace
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `workspace.changes` |  |  | [main.rs](../gui/src/main.rs) | — | — | enter the workspace's Changes destination |
-| `workspace.history` |  |  | [main.rs](../gui/src/main.rs) | — | — | enter the workspace's History destination |
-| `workspace.preview` |  |  | [main.rs](../gui/src/main.rs) | — | — | re-aim the workspace diff at the selected file |
-| `workspace.toggle-sidebar` |  |  | [main.rs](../gui/src/main.rs) | — | — | show or hide the workspace's left sidebar |
-| `workspace.toggle-inspector` |  |  | [main.rs](../gui/src/main.rs) | — | — | show or hide the Changes inspector |
-| `workspace.toggle-timeline` |  |  | [main.rs](../gui/src/main.rs) | — | — | show or hide the History timeline |
+| `workspace.changes` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | enter the workspace's Changes destination |
+| `workspace.history` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | enter the workspace's History destination |
+| `workspace.preview` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | re-aim the workspace diff at the selected file |
+| `workspace.toggle-sidebar` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | show or hide the workspace's left sidebar |
+| `workspace.toggle-inspector` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | show or hide the Changes inspector |
+| `workspace.toggle-timeline` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | show or hide the History timeline |
 
 ## pane
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `pane.next` | `panes: ctrl-j` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | the next list in the column |
-| `pane.prev` | `panes: ctrl-k` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | the previous list in the column |
-| `pane.left` | `global: h`, `global: left` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | the previous pane, wrapping |
-| `pane.right` | `global: l`, `global: right` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | the next pane, wrapping |
+| `pane.next` | `panes: ctrl-j` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | the next list in the column |
+| `pane.prev` | `panes: ctrl-k` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | the previous list in the column |
+| `pane.left` | `global: h`, `global: left` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | the previous pane, wrapping |
+| `pane.right` | `global: l`, `global: right` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | the next pane, wrapping |
 
 ## tab
 
@@ -374,10 +374,10 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `copy.selection` | `global: y` |  | [main.rs](../gui/src/main.rs) | [main.rs](../tui/src/main.rs) | — | copy the selection, or the row the cursor is on |
+| `copy.selection` | `global: y` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | copy the selection, or the row the cursor is on |
 
 ## message
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `message.show` | `` global: ` `` |  | [main.rs](../gui/src/main.rs) | — | — | show the full text of the last message |
+| `message.show` | `` global: ` `` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | show the full text of the last message |

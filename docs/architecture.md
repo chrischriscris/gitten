@@ -206,7 +206,8 @@ GPUI. Drawing and input, and as little else as possible.
 
 | file | what lives there |
 |---|---|
-| `main.rs` | the window, its `Launch` seam (`Skeleton` opens before acquiring), named command dispatch, pane assembly and job-event draining |
+| `lib.rs` | the library root: the module tree, `run`, and the public seams — `DevShell`, `Pane`, `Rows` |
+| `shell/` | the window: its `Launch` seam (`Skeleton` opens before acquiring) and startup in `launch.rs`, named command dispatch in `dispatch.rs`, job-event draining and the refresh wave in `refresh.rs`, prompts, project switching, keys, rendering |
 | `input.rs` | native GPUI text input: IME composition, UTF-16 selection and grapheme editing |
 | `panes.rs` | stable pane registration, replacement and logical focus |
 | `views/diff.rs` | the `Rows` seam, `TextRows`, run-list merging, the shared row furniture |
@@ -217,7 +218,8 @@ GPUI. Drawing and input, and as little else as possible.
 | `views/files.rs` | the working tree: staged/unstaged/untracked/conflicted sections over `core::status` |
 | `views/branches.rs` | local and remote-tracking branches, ahead/behind counts, detached HEAD named |
 | `views/stashes.rs` | the stash stack, newest first, `stash@{n}` beside its message |
-| `dispatch.rs` | GPUI keystroke → `command::Key`: the window's half of input, and how it reads `[keys]` |
+| `shell/keys.rs`, `shell/dispatch.rs` | GPUI keystrokes and named command dispatch: `on_key`, `run_command_from` and the command arms |
+| `shell/refresh.rs` | `drain_jobs`, `refresh_stale` and the generation wave |
 | `input.rs` | native text input: IME composition, UTF-16 selection, grapheme editing; feeds the prompt slot |
 | `panes.rs` | tenants registered under stable names, replaced in place; logical focus — no GPUI in it |
 | `graph.rs` | lane geometry and painting: quads, paths, one canvas per row |

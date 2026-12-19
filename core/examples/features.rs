@@ -11,7 +11,9 @@
 //! so a command that exists is in the map and one that does not is not.
 //!
 //! "Answered" means the name appears as a string literal in that client's
-//! source, outside its test module. A client that routes a whole namespace
+//! source, outside its tests. A file that matches it as a dispatch arm
+//! (`"name" =>`) wins over one that only lists it, so the link lands on the
+//! code that runs, not on an availability table. A client that routes a whole namespace
 //! through a prefix match, or builds a name with `format!`, shows as `—` even
 //! though it answers; the map is a place to start reading, not a contract.
 use gitten_core::command::{chord_string, Commands, Keymap};
@@ -89,7 +91,9 @@ fn main() {
 }
 
 /// Each `.rs` file under `dir`, relative to the repo root, cut at its test
-/// module: a test that spells a name is not the client answering it.
+/// module, and none of the files that are only tests (`tests.rs`,
+/// `*_tests.rs`, anything under a `tests/` directory): a test that spells a
+/// name is not the client answering it.
 fn read_sources(root: &Path, dir: &str) -> Vec<(String, String)> {
     let mut files = Vec::new();
     let mut stack = vec![root.join(dir)];
@@ -102,7 +106,7 @@ fn read_sources(root: &Path, dir: &str) -> Vec<(String, String)> {
         for p in paths {
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().is_some_and(|e| e == "rs") {
+            } else if p.extension().is_some_and(|e| e == "rs") && !is_test_file(&p) {
                 let bytes = std::fs::read(&p).unwrap_or_default();
                 let text = String::from_utf8_lossy(&bytes);
                 let body = match text.find("\n#[cfg(test)]") {
@@ -118,13 +122,24 @@ fn read_sources(root: &Path, dir: &str) -> Vec<(String, String)> {
     files
 }
 
+fn is_test_file(p: &Path) -> bool {
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    stem == "tests" || stem.ends_with("_tests") || p.components().any(|c| c.as_os_str() == "tests")
+}
+
+/// The file that dispatches the name if one does, else the first that spells it.
 fn first_hit(files: &[(String, String)], needle: &str) -> Option<String> {
-    files.iter().find_map(|(path, body)| {
-        body.contains(needle).then(|| {
+    let arm = |body: &str| {
+        body.contains(&format!("{needle} =>")) || body.contains(&format!("{needle} |"))
+    };
+    files
+        .iter()
+        .find(|(_, body)| arm(body))
+        .or_else(|| files.iter().find(|(_, body)| body.contains(needle)))
+        .map(|(path, _)| {
             let name = path.split_once("/src/").map_or(path.as_str(), |(_, n)| n);
             format!("[{name}](../{path})")
         })
-    })
 }
 
 /// A code span, wide enough for a key that is itself a backtick.

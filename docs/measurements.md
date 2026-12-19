@@ -727,7 +727,7 @@ column is half the width so more of them wrap.
 ### The desktop opens its window before it acquires
 
 Startup used to acquire, then open the window; an explicit repository launch
-(`gitten commits .`, `gitten diff .`) now opens it first. `gui/src/main.rs`
+(`gitten commits .`, `gitten diff .`) now opens it first. `gui/src/shell/launch.rs`
 takes `Startup::configure` — everything `go()` does but the acquisition, which
 lives in `app/src/lib.rs` — and registers empty screens one generation below the
 shell's, the sidebar panes in a loading shape (header label `STARTUP_LOADING`,

@@ -130,8 +130,9 @@ So a client writes exactly two input-shaped things:
 
 1. **A translation** from its platform's event to `command::Key`. In `gitten-tui`
    that is `term.rs`, forty lines, and it is the only file in the crate that
-   imports `crossterm`; in the window it is `dispatch.rs`, whose whole job is
-   GPUI's keystroke spelling.
+   imports `crossterm`; in the window it is `gui/src/shell/keys.rs`, whose
+   whole job is GPUI's keystroke spelling, with `gui/src/shell/dispatch.rs`
+   running the named commands.
 2. **A `match` on command names.** `"view.down" => self.down()`. A name it does
    not handle is a key that does nothing, which is what an unbound key does too —
    so an API client ignoring `quit` is not a hole.

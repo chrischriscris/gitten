@@ -189,10 +189,10 @@ mod tests {
     /// or the guard. Read off the source because the `match` is the thing
     /// being held to account and nothing else spells it.
     fn dispatched() -> BTreeSet<String> {
-        let src = include_str!("main.rs");
+        let src = include_str!("shell/dispatch.rs");
         let start = src
             .find("    fn run_command_from(")
-            .expect("main.rs still has run_command_from");
+            .expect("shell/dispatch.rs still has run_command_from");
         let body = &src[start..];
         let end = body
             .find("\n            _ => {")
