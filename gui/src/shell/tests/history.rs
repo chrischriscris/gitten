@@ -398,6 +398,11 @@ fn abort_and_continue_reach_the_queue_by_their_own_names(cx: &mut TestAppContext
     // only mean something while git holds a state, and git's own answer
     // says so when there is none.
     let (shell, repo) = history_shell(cx);
+    repo.set_operation(Some(gitten_core::operation::Operation {
+        kind: gitten_core::operation::Kind::Rebase,
+        conflicts: 0,
+    }));
+    shell.update(cx, |shell, _| shell.sync_operation());
 
     shell.update(cx, |shell, cx| shell.run_command("rebase.abort", cx));
     pump_write(&shell, cx);
@@ -653,6 +658,11 @@ fn a_stranded_pick_is_walked_out_by_its_own_commands_not_rebases(cx: &mut TestAp
         vec![format!("cherry-pick {}", "0".repeat(40))]
     );
     let generation = shell.read_with(cx, |shell, _| shell.generation.get());
+    repo.set_operation(Some(gitten_core::operation::Operation {
+        kind: gitten_core::operation::Kind::CherryPick,
+        conflicts: 1,
+    }));
+    shell.update(cx, |shell, _| shell.sync_operation());
     shell.update(cx, |shell, cx| {
         shell.run_command("commits.cherry-pick-abort", cx)
     });
@@ -753,4 +763,39 @@ fn an_empty_amend_refuses_at_accept_without_submitting_anything(cx: &mut TestApp
     });
     std::thread::sleep(Duration::from_millis(100));
     assert!(repo.wrote().is_empty());
+}
+
+#[gpui::test]
+fn a_standing_rebase_refuses_history_verbs_with_the_shared_sentence(cx: &mut TestAppContext) {
+    let (shell, repo) = history_shell(cx);
+    repo.set_operation(Some(gitten_core::operation::Operation {
+        kind: gitten_core::operation::Kind::Rebase,
+        conflicts: 0,
+    }));
+    shell.update(cx, |shell, _| shell.sync_operation());
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-menu", cx));
+
+    for command in [
+        "commits.reset-soft",
+        "commits.reset-mixed",
+        "commits.reset-hard",
+        "commits.revert",
+        "commits.cherry-pick",
+    ] {
+        shell.update(cx, |shell, cx| shell.run_command(command, cx));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.notice.as_ref().map(Notice::text),
+                Some(
+                    format!(
+                        "{command} waits for the standing rebase — abort it or finish it first"
+                    )
+                    .as_str()
+                ),
+                "{command} did not wait for the rebase"
+            );
+        });
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(repo.wrote().is_empty(), "{:?}", repo.wrote());
 }

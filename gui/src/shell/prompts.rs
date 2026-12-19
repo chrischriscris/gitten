@@ -163,9 +163,9 @@ impl DevShell {
             // opened over still exists — the registration name in the slot
             // is the promise about where the answer belongs.
             (true, Some(Prompt::BranchName { target, what })) => {
-                self.branch_named(&target, what, text)
+                self.branch_named(&target, what, text, cx)
             }
-            (true, Some(Prompt::TagName { target, at })) => self.tag_named(&target, at, text),
+            (true, Some(Prompt::TagName { target, at })) => self.tag_named(&target, at, text, cx),
             // A repository path is spent only on accept. The switch validates
             // before it moves anything, so a typo costs a sentence, never the
             // window's contents.
@@ -460,7 +460,13 @@ impl DevShell {
     /// The accepted branch name, as a job. Empty refused again here — the
     /// trait refuses it too, but saying so beside the field that just closed
     /// beats making the reader find out twice.
-    pub(crate) fn branch_named(&mut self, target: &str, what: BranchPrompt, text: String) {
+    pub(crate) fn branch_named(
+        &mut self,
+        target: &str,
+        what: BranchPrompt,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         if text.trim().is_empty() {
             self.set_notice("a branch needs a name");
             return;
@@ -474,14 +480,14 @@ impl DevShell {
             return;
         };
         let job = match what {
+            BranchPrompt::NewAt { start } => {
+                let mut client = WindowActs { shell: self, cx };
+                gitten_app::act::create_branch_at(&mut client, text, start.into_bytes());
+                return;
+            }
             BranchPrompt::New => {
                 gitten_app::verbs::Write::create_branch(&writes.repo, text.into_bytes(), None)
             }
-            BranchPrompt::NewAt { start } => gitten_app::verbs::Write::create_branch(
-                &writes.repo,
-                text.into_bytes(),
-                Some(start.into_bytes()),
-            ),
             BranchPrompt::Rename { from } => {
                 gitten_app::verbs::Write::rename_branch(&writes.repo, from, text.into_bytes())
             }
@@ -530,9 +536,14 @@ impl DevShell {
     /// text, because git would hold the padding as part of the name. A
     /// duplicate rides on to git and comes back in its words ("tag 'v1'
     /// already exists"), which says more than a client-side veto would.
-    pub(crate) fn tag_named(&mut self, target: &str, at: String, text: String) {
-        let name = text.trim();
-        if name.is_empty() {
+    pub(crate) fn tag_named(
+        &mut self,
+        target: &str,
+        at: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() {
             self.set_notice("a tag needs a name");
             return;
         }
@@ -540,19 +551,12 @@ impl DevShell {
             self.set_notice("the pane the tag was asked over is gone");
             return;
         }
-        let Some(writes) = self.writes() else {
+        if self.writes().is_none() {
             self.set_notice("a fixture has no repository to tag in");
             return;
-        };
-        let job = gitten_app::verbs::Write::create_tag(
-            &writes.repo,
-            name.as_bytes().to_vec(),
-            at.into_bytes(),
-            None,
-        );
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
         }
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::create_tag(&mut client, text, at.into_bytes(), None);
     }
 
     /// `*.search`: gather a query over the focused list pane — commits,

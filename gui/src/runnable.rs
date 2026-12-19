@@ -77,33 +77,16 @@ const ANSWERED: &[&str] = &[
 
 const NO_COMMIT: &str = "a fixture has no repository to commit in";
 const NO_HUNK: &str = "a fixture has no repository behind it";
-const NO_RESET: &str = "a fixture has no repository to reset in";
-const NO_REWRITE: &str = "a fixture has no repository to rewrite";
 const NO_BRANCH: &str = "a fixture has no repository to create branches in";
 const NO_TAG: &str = "a fixture has no repository to tag in";
 const NO_CHECKOUT: &str = "a fixture has no repository to check out in";
-const NO_ABORT: &str = "a fixture has no repository to abort in";
-const NO_CONTINUE: &str = "a fixture has no repository to continue in";
-const NO_STASH: &str = "a fixture has no stash stack to act on";
-const NO_SYNC: &str = "a fixture has no repository to sync";
 
 /// Names the dispatch answers only with a repository behind the window,
 /// each with the sentence a fixture launch says instead — the same one the
 /// verb itself would have reached, so the palette's row and the band agree.
 const NEEDS_REPO: &[(&str, &str)] = &[
     ("repo.refresh", "a fixture has nothing to refresh"),
-    ("repo.push", NO_SYNC),
-    ("repo.pull", NO_SYNC),
-    ("repo.fetch", NO_SYNC),
     // The shared acts' own sentences, for the verbs that reach one.
-    ("files.stage", "a fixture has no working tree to stage in"),
-    ("files.stage-all", "a fixture has no working tree to act on"),
-    (
-        "files.discard",
-        "a fixture has no working tree to discard from",
-    ),
-    ("files.ignore", "a fixture has no repository to ignore in"),
-    ("files.stash", "a fixture has no working tree to park"),
     ("files.commit", NO_COMMIT),
     ("files.amend", "a fixture has no repository to amend in"),
     ("workspace.commit", NO_COMMIT),
@@ -111,45 +94,32 @@ const NEEDS_REPO: &[(&str, &str)] = &[
     ("diff.stage-hunk", NO_HUNK),
     ("diff.unstage-hunk", NO_HUNK),
     ("diff.discard-hunk", NO_HUNK),
-    ("commits.reset-menu", NO_RESET),
-    ("commits.reset-soft", NO_RESET),
-    ("commits.reset-mixed", NO_RESET),
-    ("commits.reset-hard", NO_RESET),
-    ("commits.revert", "a fixture has no repository to revert in"),
-    (
-        "commits.cherry-pick",
-        "a fixture has no repository to cherry-pick in",
-    ),
     ("commits.new-tag", NO_TAG),
     ("commits.new-branch", NO_BRANCH),
-    ("commits.checkout", NO_CHECKOUT),
-    ("commits.squash-up", NO_REWRITE),
-    ("commits.fixup-up", NO_REWRITE),
-    ("commits.drop-commit", NO_REWRITE),
-    (
-        "commits.rebase-onto",
-        "a fixture has no repository to rebase in",
-    ),
-    ("rebase.abort", NO_ABORT),
-    ("rebase.continue", NO_CONTINUE),
-    ("commits.cherry-pick-abort", NO_ABORT),
-    ("commits.cherry-pick-continue", NO_CONTINUE),
-    ("stashes.apply", NO_STASH),
-    ("stashes.pop", NO_STASH),
-    ("stashes.drop", NO_STASH),
     ("branches.checkout", NO_CHECKOUT),
     ("branches.new", NO_BRANCH),
     ("branches.rename", "a fixture has no branches to rename"),
     ("branches.new-tag", NO_TAG),
-    ("branches.delete", "a fixture has no branches to delete"),
 ];
 
 /// The window's availability: `repo` is whether a repository stands behind
 /// it, and `extensions` the names its registered extension panes answer —
 /// a compiled-in pane is as runnable as a built-in, which is rule 1.
+#[cfg(test)]
 pub(crate) fn window<'a>(
     repo: bool,
     extensions: impl IntoIterator<Item = &'a str>,
+) -> Availability {
+    window_with(repo, extensions, None, None)
+}
+
+/// [`window`] with the standing operation and bisection the shared table
+/// gates its lifecycle and bisect verbs on.
+pub(crate) fn window_with<'a>(
+    repo: bool,
+    extensions: impl IntoIterator<Item = &'a str>,
+    operation: Option<gitten_core::operation::Operation>,
+    bisect: Option<&gitten_core::bisect::BisectState>,
 ) -> Availability {
     let mut a = Availability::strict();
     a.available(ANSWERED.iter().copied());
@@ -160,7 +130,104 @@ pub(crate) fn window<'a>(
         };
     }
     a.available(extensions);
+    let mut probe = CapabilityProbe {
+        operation,
+        bisect: bisect.cloned(),
+    };
+    let table = gitten_app::dispatch::available(&mut probe, repo);
+    gitten_app::dispatch::merge(&mut a, &table);
     a
+}
+
+/// The read-only capabilities the window answers, for building availability
+/// when no `&mut DevShell` is at hand (the palette reads it through `&self`).
+struct CapabilityProbe {
+    operation: Option<gitten_core::operation::Operation>,
+    bisect: Option<gitten_core::bisect::BisectState>,
+}
+
+impl gitten_app::act::Client for CapabilityProbe {
+    fn say(&mut self, _: String) {}
+    fn ask(&mut self, _: String) {}
+    fn repo(&self) -> Option<gitten_git::Handle> {
+        None
+    }
+    fn submit(&mut self, _: Box<dyn gitten_app::jobs::Job>) -> bool {
+        false
+    }
+    fn operation(&self) -> Option<gitten_core::operation::Operation> {
+        self.operation
+    }
+    fn bisect(&self) -> Option<gitten_core::bisect::BisectState> {
+        self.bisect.clone()
+    }
+}
+
+impl gitten_app::act::BranchClient for CapabilityProbe {
+    fn branch_target(&self) -> Option<gitten_core::refs::Target> {
+        None
+    }
+    fn confirm_or_arm_branch(&mut self, _: &gitten_core::refs::Target) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::FileClient for CapabilityProbe {
+    fn selected_file(&self) -> Option<gitten_app::act::SelectedFile> {
+        None
+    }
+    fn cursor_section(&self) -> Option<gitten_app::act::FileSection> {
+        None
+    }
+    fn paths_in(&self, _: gitten_app::act::FileSection) -> Vec<gitten_core::status::PathBytes> {
+        Vec::new()
+    }
+    fn confirm_or_arm_file(&mut self, _: &gitten_app::act::SelectedFile) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::HistoryClient for CapabilityProbe {
+    fn commit_target(&self) -> Option<gitten_app::act::SelectedCommit> {
+        None
+    }
+    fn confirm_or_arm_commit(&mut self, _: &str, _: &gitten_app::act::SelectedCommit) -> bool {
+        false
+    }
+    fn history_window(&self) -> Option<(&[gitten_core::Commit], usize)> {
+        None
+    }
+    fn clipboard(&mut self) -> &mut gitten_core::clipboard::CherryClipboard {
+        unimplemented!("availability never touches the clipboard")
+    }
+    fn head_sha(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn mark_rebase_base(&mut self, _: Option<gitten_app::act::SelectedCommit>) {}
+}
+
+impl gitten_app::act::StashClient for CapabilityProbe {
+    fn selected_stash(&self) -> Option<gitten_core::refs::StashId> {
+        None
+    }
+    fn confirm_or_arm_stash(&mut self, _: &gitten_core::refs::StashId) -> bool {
+        false
+    }
+}
+
+impl gitten_app::session::Session for CapabilityProbe {
+    fn as_files(&mut self) -> Option<&mut dyn gitten_app::act::FileClient> {
+        Some(self)
+    }
+    fn as_branches(&mut self) -> Option<&mut dyn gitten_app::act::BranchClient> {
+        Some(self)
+    }
+    fn as_history(&mut self) -> Option<&mut dyn gitten_app::act::HistoryClient> {
+        Some(self)
+    }
+    fn as_stashes(&mut self) -> Option<&mut dyn gitten_app::act::StashClient> {
+        Some(self)
+    }
 }
 
 /// The one spelling of "nothing here answers that".
@@ -224,7 +291,7 @@ mod tests {
         for name in ["quit", "commands.palette", "view.right", "diff.cycle-wrap"] {
             assert!(names.contains(name), "{name} not parsed from {names:?}");
         }
-        assert!(names.len() > 80, "suspiciously few arms: {}", names.len());
+        assert!(names.len() > 60, "suspiciously few arms: {}", names.len());
     }
 
     /// Both directions: what the `match` answers is runnable with a

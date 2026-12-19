@@ -223,6 +223,19 @@ pub struct DevShell {
     /// every acquisition. `None` for a fixture, which has no repository behind
     /// it — and the key then says so, which is what an unbound key does too.
     pub(crate) repo: Option<(std::path::PathBuf, gitten_git::Handle)>,
+    /// The standing operation as of the last refresh wave — read on the wave,
+    /// never render, and spent by the shared history guards and lifecycle
+    /// gates.
+    pub(crate) operation: Option<gitten_core::operation::Operation>,
+    /// The standing bisection as of the last refresh wave.
+    pub(crate) bisect: Option<gitten_core::bisect::BisectState>,
+    /// The window's cherry-pick clipboard, held across keys like the pane's
+    /// own selection.
+    pub(crate) clipboard: gitten_core::clipboard::CherryClipboard,
+    /// The commit marked as the base of an `--onto` rebase, if any.
+    pub(crate) rebase_base: Option<gitten_app::act::SelectedCommit>,
+    /// The last non-pane confirmation armed through `Client::confirm_or_arm`.
+    pub(crate) history_arm: Option<(String, Vec<u8>)>,
     pub(crate) jobs: Runner,
     pub(crate) submitter: Submitter,
     pub(crate) generation: Generation,
@@ -465,6 +478,39 @@ impl gitten_app::act::Client for WindowActs<'_, '_, '_> {
         };
         self.shell.queue_write(&writes, job)
     }
+
+    fn operation(&self) -> Option<gitten_core::operation::Operation> {
+        self.shell.operation
+    }
+
+    fn bisect(&self) -> Option<gitten_core::bisect::BisectState> {
+        self.shell.bisect.clone()
+    }
+
+    fn selected_conflict(&self) -> Option<gitten_core::status::PathBytes> {
+        let Some(Screen::Files { view, .. }) = self.shell.active() else {
+            return None;
+        };
+        view.read(self.cx)
+            .current_file()
+            .filter(|file| file.section == views::files::Section::Conflicts)
+            .map(|file| file.path.clone())
+    }
+
+    fn confirm_or_arm(&mut self, command: &str, target: &[u8]) -> bool {
+        let armed = (command.to_string(), target.to_vec());
+        if self.shell.history_arm.as_ref() == Some(&armed) {
+            self.shell.history_arm = None;
+            true
+        } else {
+            self.shell.history_arm = Some(armed);
+            false
+        }
+    }
+
+    fn rebase_base(&self) -> Option<gitten_app::act::SelectedCommit> {
+        self.shell.rebase_base.clone()
+    }
 }
 
 impl gitten_app::act::BranchClient for WindowActs<'_, '_, '_> {
@@ -520,6 +566,114 @@ impl gitten_app::act::FileClient for WindowActs<'_, '_, '_> {
             }),
             _ => false,
         }
+    }
+}
+
+impl gitten_app::act::HistoryClient for WindowActs<'_, '_, '_> {
+    fn commit_target(&self) -> Option<gitten_app::act::SelectedCommit> {
+        let Some(Screen::Commits { view, .. }) = self.shell.active() else {
+            return None;
+        };
+        view.read(self.cx)
+            .current()
+            .map(|commit| gitten_app::act::SelectedCommit {
+                sha: commit.sha.as_bytes().to_vec(),
+                short: commit.short.clone(),
+            })
+    }
+
+    fn confirm_or_arm_commit(
+        &mut self,
+        command: &str,
+        target: &gitten_app::act::SelectedCommit,
+    ) -> bool {
+        let sha = String::from_utf8_lossy(&target.sha).into_owned();
+        match command {
+            "commits.reset-soft" | "commits.reset-mixed" | "commits.reset-hard" => {
+                match self.shell.active() {
+                    Some(Screen::Commits { view, .. }) => {
+                        view.update(self.cx, |view, _| view.confirm_or_arm_reset(&sha))
+                    }
+                    _ => false,
+                }
+            }
+            "commits.squash-up" | "commits.fixup-up" | "commits.drop-commit" => {
+                match self.shell.active() {
+                    Some(Screen::Commits { view, .. }) => {
+                        view.update(self.cx, |view, _| view.confirm_or_arm_rewrite(&sha))
+                    }
+                    _ => false,
+                }
+            }
+            _ => gitten_app::act::Client::confirm_or_arm(self, command, &target.sha),
+        }
+    }
+
+    fn history_window(&self) -> Option<(&[Commit], usize)> {
+        let Some(Screen::Commits { view, .. }) = self.shell.active() else {
+            return None;
+        };
+        view.read(self.cx).history_window()
+    }
+
+    fn clipboard(&mut self) -> &mut gitten_core::clipboard::CherryClipboard {
+        &mut self.shell.clipboard
+    }
+
+    fn head_sha(&self) -> Option<Vec<u8>> {
+        let (_, repo) = self.shell.repo.as_ref()?;
+        match repo.as_ref().head() {
+            Ok(gitten_core::refs::HeadState::Branch {
+                commit: Some(sha), ..
+            })
+            | Ok(gitten_core::refs::HeadState::Detached { commit: sha }) => Some(sha.into_bytes()),
+            _ => None,
+        }
+    }
+
+    fn mark_rebase_base(&mut self, base: Option<gitten_app::act::SelectedCommit>) {
+        self.shell.rebase_base = base;
+    }
+}
+
+impl gitten_app::act::StashClient for WindowActs<'_, '_, '_> {
+    fn selected_stash(&self) -> Option<gitten_core::refs::StashId> {
+        let Some(Screen::Stashes { view, .. }) = self.shell.active() else {
+            return None;
+        };
+        view.read(self.cx)
+            .current()
+            .map(|row| gitten_core::refs::StashId {
+                index: row.index,
+                commit: row.commit.clone(),
+            })
+    }
+
+    fn confirm_or_arm_stash(&mut self, id: &gitten_core::refs::StashId) -> bool {
+        match self.shell.active() {
+            Some(Screen::Stashes { view, .. }) => {
+                view.update(self.cx, |stashes, _| stashes.confirm_or_arm_drop(id.index))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl gitten_app::session::Session for WindowActs<'_, '_, '_> {
+    fn as_files(&mut self) -> Option<&mut dyn gitten_app::act::FileClient> {
+        Some(self)
+    }
+
+    fn as_branches(&mut self) -> Option<&mut dyn gitten_app::act::BranchClient> {
+        Some(self)
+    }
+
+    fn as_history(&mut self) -> Option<&mut dyn gitten_app::act::HistoryClient> {
+        Some(self)
+    }
+
+    fn as_stashes(&mut self) -> Option<&mut dyn gitten_app::act::StashClient> {
+        Some(self)
     }
 }
 
@@ -706,7 +860,12 @@ impl DevShell {
             }
         }
         let declared: Vec<&'static str> = declared().collect();
-        let built = Rc::new(runnable::window(repo, declared.iter().copied()));
+        let built = Rc::new(runnable::window_with(
+            repo,
+            declared.iter().copied(),
+            self.operation,
+            self.bisect.as_ref(),
+        ));
         *self.availability.borrow_mut() = Some(AvailabilityCache {
             repo,
             declared,

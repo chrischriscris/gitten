@@ -476,11 +476,56 @@ fn a_repository_enables_what_a_fixture_turned_away(cx: &mut TestAppContext) {
     shell.update(cx, |shell, cx| {
         shell.run_command("commands.palette", cx);
         let rows = shell.palette_rows(cx);
-        assert!(
-            rows.iter().all(|r| !r.disabled),
-            "a repo-backed row is disabled"
-        );
-        assert!(rows.iter().any(|r| r.name == "repo.push"));
+        for row in &rows {
+            if row.disabled {
+                assert!(
+                    row.doc.contains("is in progress") || row.doc.starts_with("skip belongs"),
+                    "{}: a repo-backed row is disabled for a non-gate reason: {:?}",
+                    row.name,
+                    row.doc
+                );
+            }
+        }
+        for name in [
+            "repo.push",
+            "files.stage",
+            "commits.revert",
+            "stashes.apply",
+        ] {
+            let row = rows
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("{name} is missing from the palette"));
+            assert!(!row.disabled, "{name}: {:?}", row.doc);
+        }
         assert!(rows.iter().all(|r| r.name != "remotes.fetch"));
+    });
+}
+
+#[gpui::test]
+fn capabilities_the_window_lacks_leave_their_verbs_absent(cx: &mut TestAppContext) {
+    let (shell, _repo, _handle) = files_shell(cx);
+    shell.read_with(cx, |shell, _| {
+        let a = shell.availability();
+        assert_eq!(
+            a.state("remotes.fetch"),
+            &gitten_core::command::Usable::Unsupported
+        );
+        assert_eq!(
+            a.state("tags.delete"),
+            &gitten_core::command::Usable::Unsupported
+        );
+        assert_eq!(
+            a.state("worktrees.remove"),
+            &gitten_core::command::Usable::Unsupported
+        );
+        assert_eq!(
+            a.state("reflog.recover"),
+            &gitten_core::command::Usable::Unsupported
+        );
+        assert_eq!(
+            a.state("files.stage"),
+            &gitten_core::command::Usable::Available
+        );
     });
 }

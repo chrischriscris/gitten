@@ -22,6 +22,59 @@ use std::path::{Path, PathBuf};
 
 const CLIENTS: [(&str, &str); 3] = [("gui", "gui/src"), ("tui", "tui/src"), ("web", "web/src")];
 
+/// The shared verb table: name, capability, and its link in the map.
+///
+/// The table lives in `app/src/dispatch.rs`; a client that implements the
+/// capability answers the verb through it, so its cell points there.
+fn dispatch_table(root: &Path) -> Vec<(String, String, String)> {
+    const FILE: &str = "app/src/dispatch.rs";
+    let Ok(bytes) = std::fs::read(root.join(FILE)) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let body = match text.find("const VERBS:") {
+        Some(at) => &text[at..],
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    for line in body.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("name: \"") {
+            if let Some(name) = rest.strip_suffix("\",") {
+                current = Some(name.to_string());
+            }
+        }
+        if let Some(rest) = line.strip_prefix("needs: Capability::") {
+            if let Some(capability) = rest.strip_suffix(',') {
+                if let Some(name) = current.take() {
+                    out.push((
+                        name,
+                        capability.to_string(),
+                        format!("[dispatch.rs](../{FILE})"),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `client` implements the capability a table verb needs.
+fn answers(client: &str, capability: &str) -> bool {
+    match client {
+        // The window implements Client, files, branches, history and stashes;
+        // remotes, tags, worktrees, reflog and patch have no pane there yet.
+        "gui" => matches!(
+            capability,
+            "Repo" | "Files" | "Branches" | "History" | "Stashes"
+        ),
+        // The terminal implements every act trait, patch included.
+        "tui" => true,
+        _ => false,
+    }
+}
+
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let commands = Commands::builtin();
@@ -30,6 +83,7 @@ fn main() {
         .iter()
         .map(|&(name, dir)| (name, read_sources(&root, dir)))
         .collect();
+    let table = dispatch_table(&root);
 
     let mut out = String::new();
     out.push_str(
@@ -67,7 +121,16 @@ fn main() {
         let needle = format!("\"{}\"", c.name);
         let found: Vec<String> = sources
             .iter()
-            .map(|(_, files)| first_hit(files, &needle).unwrap_or_else(|| "—".into()))
+            .map(|&(client, ref files)| {
+                first_hit(files, &needle).unwrap_or_else(|| {
+                    table
+                        .iter()
+                        .find(|(name, _, _)| name == &c.name)
+                        .filter(|(_, capability, _)| answers(client, capability))
+                        .map(|(_, _, link)| link.clone())
+                        .unwrap_or_else(|| "—".into())
+                })
+            })
             .collect();
         let _ = writeln!(
             groups[at].1,

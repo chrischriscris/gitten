@@ -785,6 +785,17 @@ pub fn cherry_pick_single(client: &mut (impl HistoryClient + ?Sized)) {
     let Some(repo) = history_repo(client, COMMAND) else {
         return;
     };
+    match repo.head() {
+        Ok(HeadState::Detached { .. }) => {
+            client.say("HEAD is detached here; a cherry-pick needs a branch to land on".into());
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            client.say(e);
+            return;
+        }
+    }
     let job = Write::cherry_pick(&repo, target.sha.clone());
     if !client.submit(Box::new(job)) {
         client.say("the job queue is shutting down".into());
@@ -2642,9 +2653,9 @@ pub fn verb_refusal(command: &str, side: HunkSide) -> Option<String> {
         (Verb::Unstage, HunkSide::Unstaged) => Some(
             "this side is the index→worktree change — nothing here is staged; tab opens the staged side",
         ),
-        (Verb::Unstage, HunkSide::Untracked) => {
-            Some("an untracked file has nothing in the index to take out")
-        }
+        (Verb::Unstage, HunkSide::Untracked) => Some(
+            "an untracked file has nothing in the index to take out — stage it whole from the files pane",
+        ),
         (Verb::Stage, HunkSide::Untracked) => Some(
             "an untracked file stages whole — a creation patch needs the mode git only knows from `git add`; stage it from the files pane",
         ),

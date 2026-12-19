@@ -181,6 +181,19 @@ impl Commits {
             .get(*self.visible.get(self.view.get().cursor())?)
     }
 
+    /// The whole loaded window, newest first, and the source index of the
+    /// cursor — what a history rewrite composes its plan over. `None` under
+    /// a query or past the list's end: a filtered list is not a straight
+    /// window, and a plan built from one would not cover what the rebase
+    /// touches.
+    pub(crate) fn history_window(&self) -> Option<(&[Commit], usize)> {
+        if self.query.is_some() {
+            return None;
+        }
+        let cursor = *self.visible.get(self.view.get().cursor())?;
+        (cursor < self.data.commits.len()).then_some((self.data.commits.as_slice(), cursor))
+    }
+
     /// The commit at a *visible* row — the History timeline's read. Through
     /// the indirection like [`Commits::current`], so a filter cannot make the
     /// timeline name a different commit than the keyboard is on.
@@ -373,7 +386,6 @@ impl Commits {
         self.armed.disarm();
     }
 
-    #[cfg(test)]
     pub(crate) fn armed_sha(&self) -> Option<String> {
         self.armed.get().cloned()
     }

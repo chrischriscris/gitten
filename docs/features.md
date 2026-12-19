@@ -130,38 +130,38 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `commits.reset-soft` | `reset: s` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here, keeping every change staged |
 | `commits.reset-mixed` | `reset: m` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here, unstaging what it holds |
 | `commits.reset-hard` | `reset: h` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch here and discard the changes, asked twice |
-| `commits.revert` | `commits: t` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | undo this commit with a new inverse commit |
+| `commits.revert` | `commits: t` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | undo this commit with a new inverse commit |
 | `commits.squash-up` | `commits: s` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fold this commit into the one beneath it, keeping both messages, asked twice |
 | `commits.fixup-up` | `commits: f` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fold this commit into the one beneath it, discarding this message, asked twice |
 | `commits.drop-commit` | `commits: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | remove this commit from the branch, asked twice |
 | `commits.create-fixup` | `commits: F` | yes | — | [main.rs](../tui/src/main.rs) | — | commit the staged changes as a fixup for this commit |
 | `commits.find-fixup-base` | `commits: ctrl-f` |  | — | [main.rs](../tui/src/main.rs) | — | move to the commit the staged changes build on |
-| `commits.apply-fixups` | `commits: U` | yes | — | [main.rs](../tui/src/main.rs) | — | fold every fixup into the commit it names (`U`), asked twice |
+| `commits.apply-fixups` | `commits: U` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fold every fixup into the commit it names (`U`), asked twice |
 | `commits.fixup-message` | `commits: K` |  | — | [main.rs](../tui/src/main.rs) | — | choose what a fixup creation writes: fixup, amend, reword |
 | `commits.interactive-rebase` | `commits: i` |  | — | [main.rs](../tui/src/main.rs) | — | open this branch's rebase plan, from this commit up |
-| `commits.edit-commit` | `commits: e` | yes | — | [main.rs](../tui/src/main.rs) | — | replay up to this commit and stop, so it can be amended |
+| `commits.edit-commit` | `commits: e` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | replay up to this commit and stop, so it can be amended |
 | `commits.reword` | `commits: r` | yes | — | [main.rs](../tui/src/main.rs) | — | give this commit a new message |
-| `commits.mark-base` | `commits: B` |  | — | [main.rs](../tui/src/main.rs) | — | mark this commit as the base a rebase counts from |
-| `commits.move-up` | `commits: alt-up` | yes | — | [main.rs](../tui/src/main.rs) | — | move this commit one closer to HEAD |
-| `commits.move-down` | `commits: alt-down` | yes | — | [main.rs](../tui/src/main.rs) | — | move this commit one further from HEAD |
+| `commits.mark-base` | `commits: B` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | mark this commit as the base a rebase counts from |
+| `commits.move-up` | `commits: alt-up` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this commit one closer to HEAD |
+| `commits.move-down` | `commits: alt-down` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this commit one further from HEAD |
 | `commits.rebase-onto` | `branches: r` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move the current branch onto the selected branch, asked twice |
-| `commits.cherry-pick` | `commits: Y` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | apply this commit onto the current branch as a new commit |
-| `commits.copy` | `commits: c` |  | — | [main.rs](../tui/src/main.rs) | — | copy this commit — or the marked range — onto the cherry-pick clipboard |
-| `commits.paste` | `commits: V` | yes | — | [main.rs](../tui/src/main.rs) | — | cherry-pick every copied commit, in the order copied |
-| `commits.clear-copies` | `commits: ctrl-r` |  | — | [main.rs](../tui/src/main.rs) | — | empty the cherry-pick clipboard |
-| `commits.reset-author` | `commits: a` | yes | — | [main.rs](../tui/src/main.rs) | — | reset HEAD's author to the current user, asked twice |
+| `commits.cherry-pick` | `commits: Y` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | apply this commit onto the current branch as a new commit |
+| `commits.copy` | `commits: c` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | copy this commit — or the marked range — onto the cherry-pick clipboard |
+| `commits.paste` | `commits: V` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | cherry-pick every copied commit, in the order copied |
+| `commits.clear-copies` | `commits: ctrl-r` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | empty the cherry-pick clipboard |
+| `commits.reset-author` | `commits: a` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | reset HEAD's author to the current user, asked twice |
 | `commits.new-tag` | `commits: T` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | name this commit with a new tag |
 | `commits.reset-menu` | `commits: g` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | choose a strength to reset to this commit |
 | `commits.new-branch` | `commits: n` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | grow a new branch from this commit |
-| `commits.checkout` | `commits: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | check out this commit, detaching HEAD |
-| `commits.cherry-pick-abort` | `commits: Z` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up the cherry-pick in progress and put everything back where it was |
-| `commits.cherry-pick-continue` | `commits: X` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on the cherry-pick in progress once conflicts are resolved |
+| `commits.checkout` | `commits: space` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | check out this commit, detaching HEAD |
+| `commits.cherry-pick-abort` | `commits: Z` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up the cherry-pick in progress and put everything back where it was |
+| `commits.cherry-pick-continue` | `commits: X` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on the cherry-pick in progress once conflicts are resolved |
 | `commits.new-worktree` | `commits: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected commit out into a new worktree |
 | `commits.bisect-menu` | `commits: b` |  | — | [main.rs](../tui/src/main.rs) | — | judge the bisect, or start one at the selected commit |
-| `commits.bisect-good` | `bisect: g` | yes | — | [main.rs](../tui/src/main.rs) | — | mark the bisect checkout good |
-| `commits.bisect-bad` | `bisect: b` | yes | — | [main.rs](../tui/src/main.rs) | — | mark the bisect checkout bad |
-| `commits.bisect-skip` | `bisect: s` | yes | — | [main.rs](../tui/src/main.rs) | — | skip the bisect checkout as untestable |
-| `commits.bisect-reset` | `bisect: r` | yes | — | [main.rs](../tui/src/main.rs) | — | end the bisect, back where it started |
+| `commits.bisect-good` | `bisect: g` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | mark the bisect checkout good |
+| `commits.bisect-bad` | `bisect: b` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | mark the bisect checkout bad |
+| `commits.bisect-skip` | `bisect: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | skip the bisect checkout as untestable |
+| `commits.bisect-reset` | `bisect: r` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | end the bisect, back where it started |
 | `commits.focus` | `global: 4` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the commit list |
 
 ## todo
@@ -184,47 +184,47 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `files.reset-menu` | `files: g` |  | — | [main.rs](../tui/src/main.rs) | — | choose a strength to reset toward the upstream |
-| `files.reset-upstream-soft` | `upstream: s` | yes | — | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream, keeping every change staged |
-| `files.reset-upstream-mixed` | `upstream: m` | yes | — | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream, unstaging what it holds |
-| `files.reset-upstream-hard` | `upstream: h` | yes | — | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream and discard the changes, asked twice |
-| `files.nuke` | `upstream: D` | yes | — | [main.rs](../tui/src/main.rs) | — | throw every uncommitted change away, asked twice |
+| `files.reset-menu` | `files: g` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | choose a strength to reset toward the upstream |
+| `files.reset-upstream-soft` | `upstream: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream, keeping every change staged |
+| `files.reset-upstream-mixed` | `upstream: m` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream, unstaging what it holds |
+| `files.reset-upstream-hard` | `upstream: h` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | move this branch onto its upstream and discard the changes, asked twice |
+| `files.nuke` | `upstream: D` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | throw every uncommitted change away, asked twice |
 | `files.focus` | `global: 2` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the working-tree pane |
-| `files.stage` | `files: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | stage or unstage the selected file |
+| `files.stage` | `files: space` | yes | [views/sidebar.rs](../gui/src/views/sidebar.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | stage or unstage the selected file |
 | `files.commit` | `files: c` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | commit the staged changes |
 | `files.amend` | `files: A` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | rewrite HEAD to hold the staged changes under a new message |
-| `files.discard` | `files: D` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | discard the selected file's changes, asked twice |
-| `files.stage-all` | `files: a` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | stage everything unstaged, or unstage everything staged |
-| `files.ignore` | `files: i` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | add the selected untracked file to .gitignore |
+| `files.discard` | `files: D` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | discard the selected file's changes, asked twice |
+| `files.stage-all` | `files: a` | yes | [views/sidebar.rs](../gui/src/views/sidebar.rs) | [main.rs](../tui/src/main.rs) | — | stage everything unstaged, or unstage everything staged |
+| `files.ignore` | `files: i` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | add the selected untracked file to .gitignore |
 | `files.search` | `files: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the working tree |
 | `files.open-diff` | `files: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this file's side |
 | `files.toggle-side` | `files: tab` |  | — | [main.rs](../tui/src/main.rs) | — | switch the previewed file between its staged and unstaged side |
-| `files.resolve-ours` | `files: o` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking this side's version |
-| `files.resolve-theirs` | `files: t` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking the other side's version |
-| `files.resolve-both` | `files: b` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with both versions, this side first |
-| `files.resolve-keep` | `files: k` | yes | — | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with the file as it stands |
-| `files.stash` | `files: s` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
-| `files.stash-menu` | `files: S` |  | — | [main.rs](../tui/src/main.rs) | — | choose which part of the working tree to park |
+| `files.resolve-ours` | `files: o` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking this side's version |
+| `files.resolve-theirs` | `files: t` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking the other side's version |
+| `files.resolve-both` | `files: b` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with both versions, this side first |
+| `files.resolve-keep` | `files: k` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with the file as it stands |
+| `files.stash` | `files: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
+| `files.stash-menu` | `files: S` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | choose which part of the working tree to park |
 | `files.stash-named` | `stash: m` | yes | — | [main.rs](../tui/src/main.rs) | — | park the working tree's changes under a message you type |
-| `files.stash-staged` | `stash: s` | yes | — | [main.rs](../tui/src/main.rs) | — | park what the index holds, leaving the unstaged work standing |
-| `files.stash-unstaged` | `stash: u` | yes | — | [main.rs](../tui/src/main.rs) | — | park the unstaged work, leaving the index as it is |
-| `files.stash-untracked` | `stash: U` | yes | — | [main.rs](../tui/src/main.rs) | — | park the working tree's changes and its new files too |
-| `files.stash-file` | `stash: f` | yes | — | [main.rs](../tui/src/main.rs) | — | park the selected file alone, leaving every other path |
+| `files.stash-staged` | `stash: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | park what the index holds, leaving the unstaged work standing |
+| `files.stash-unstaged` | `stash: u` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | park the unstaged work, leaving the index as it is |
+| `files.stash-untracked` | `stash: U` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | park the working tree's changes and its new files too |
+| `files.stash-file` | `stash: f` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | park the selected file alone, leaving every other path |
 
 ## rebase
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `rebase.abort` | `commits: A` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up the rebase in progress and put everything back where it was |
-| `rebase.continue` | `commits: C` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on the rebase in progress once conflicts are resolved |
+| `rebase.abort` | `commits: A` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up the rebase in progress and put everything back where it was |
+| `rebase.continue` | `commits: C` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on the rebase in progress once conflicts are resolved |
 
 ## operation
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `operation.abort` | `commits: m` | yes | — | [main.rs](../tui/src/main.rs) | — | give up whichever operation is standing — merge, rebase, cherry-pick or revert — and put everything back where it started |
-| `operation.continue` | `commits: M` | yes | — | [main.rs](../tui/src/main.rs) | — | carry on whichever operation is standing once its conflicts are resolved |
-| `operation.skip` | `commits: S` | yes | — | [main.rs](../tui/src/main.rs) | — | step over the commit the rebase stopped on — its changes leave the branch |
+| `operation.abort` | `commits: m` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up whichever operation is standing — merge, rebase, cherry-pick or revert — and put everything back where it started |
+| `operation.continue` | `commits: M` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on whichever operation is standing once its conflicts are resolved |
+| `operation.skip` | `commits: S` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | step over the commit the rebase stopped on — its changes leave the branch |
 
 ## branches
 
@@ -236,17 +236,17 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `branches.rename` | `branches: R` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | rename the selected branch |
 | `branches.delete` | `branches: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
 | `branches.new-tag` | `branches: T` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | name the selected branch's commit with a new tag |
-| `branches.merge` | `branches: m` | yes | — | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
-| `branches.merge-squash` | `branches: M` | yes | — | [main.rs](../tui/src/main.rs) | — | squash the selected branch into the branch you are on, staged and uncommitted |
+| `branches.merge` | `branches: m` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
+| `branches.merge-squash` | `branches: M` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | squash the selected branch into the branch you are on, staged and uncommitted |
 | `branches.search` | `branches: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the branches |
 | `branches.checkout-name` | `branches: c` | yes | — | [main.rs](../tui/src/main.rs) | — | check out a branch by typing its name |
-| `branches.checkout-previous` | `branches: -` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the branch HEAD was on before this one |
-| `branches.force-checkout` | `branches: F` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the selected branch, discarding local changes, asked twice |
-| `branches.fast-forward` | `branches: f` | yes | — | [main.rs](../tui/src/main.rs) | — | fast-forward the selected branch onto its upstream |
-| `branches.set-upstream` | `branches: u` | yes | — | [main.rs](../tui/src/main.rs) | — | make the selected branch track the remote branch of the same name |
-| `branches.unset-upstream` | `branches: U` | yes | — | [main.rs](../tui/src/main.rs) | — | stop the selected branch tracking its upstream |
+| `branches.checkout-previous` | `branches: -` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | check out the branch HEAD was on before this one |
+| `branches.force-checkout` | `branches: F` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | check out the selected branch, discarding local changes, asked twice |
+| `branches.fast-forward` | `branches: f` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fast-forward the selected branch onto its upstream |
+| `branches.set-upstream` | `branches: u` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | make the selected branch track the remote branch of the same name |
+| `branches.unset-upstream` | `branches: U` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | stop the selected branch tracking its upstream |
 | `branches.new-worktree` | `branches: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected branch out into a new worktree |
-| `branches.delete-remote` |  | yes | — | [main.rs](../tui/src/main.rs) | — | delete the remote-tracking row's branch on its remote, asked twice |
+| `branches.delete-remote` |  | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | delete the remote-tracking row's branch on its remote, asked twice |
 | `branches.open-log` | `branches: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show this branch's history in the main pane |
 
 ## merge
@@ -301,9 +301,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 |---|---|---|---|---|---|---|
 | `stashes.new-worktree` | `stashes: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected entry's commit out into a new worktree |
 | `stashes.focus` | `global: 5` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the stash list |
-| `stashes.apply` | `stashes: space` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
-| `stashes.pop` | `stashes: g` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
-| `stashes.drop` | `stashes: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
+| `stashes.apply` | `stashes: space` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
+| `stashes.pop` | `stashes: g` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
+| `stashes.drop` | `stashes: d` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
 | `stashes.search` | `stashes: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the stash stack |
 | `stashes.open-diff` | `stashes: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this stash's changes |
 | `stashes.rename` | `stashes: r` | yes | — | [main.rs](../tui/src/main.rs) | — | give this stash a new message — it moves to the top of the stack |
@@ -321,16 +321,16 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `history.undo` | `global: z` | yes | — | [main.rs](../tui/src/main.rs) | — | walk the last HEAD move back, keeping index and worktree |
-| `history.redo` | `global: Z` | yes | — | [main.rs](../tui/src/main.rs) | — | walk forward again, behind our own undo only |
+| `history.undo` | `global: z` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | walk the last HEAD move back, keeping index and worktree |
+| `history.redo` | `global: Z` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | walk forward again, behind our own undo only |
 
 ## repo
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `repo.push` | `global: P` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | send the current branch to its remote, setting the upstream if needed |
-| `repo.pull` | `global: p` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fast-forward the current branch onto its upstream |
-| `repo.fetch` | `global: f` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | update the remote-tracking branches |
+| `repo.push` | `global: P` | yes | [shell/render.rs](../gui/src/shell/render.rs) | [main.rs](../tui/src/main.rs) | — | send the current branch to its remote, setting the upstream if needed |
+| `repo.pull` | `global: p` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | fast-forward the current branch onto its upstream |
+| `repo.fetch` | `global: f` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | update the remote-tracking branches |
 | `repo.refresh` | `global: R` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | re-run every pane's reads from the repository |
 
 ## project

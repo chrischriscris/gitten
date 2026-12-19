@@ -1,6 +1,22 @@
 use super::*;
 
 impl DevShell {
+    /// Whether the keyboard is on the pane whose capability a table verb
+    /// needs. `Repo` verbs have no pane of their own and are always held.
+    fn holds_capability(&self, needs: gitten_app::dispatch::Capability) -> bool {
+        use gitten_app::dispatch::Capability;
+        match needs {
+            Capability::Repo | Capability::Patch => true,
+            Capability::Files => matches!(self.active(), Some(Screen::Files { .. })),
+            Capability::Branches => matches!(self.active(), Some(Screen::Branches { .. })),
+            Capability::History => matches!(self.active(), Some(Screen::Commits { .. })),
+            Capability::Stashes => matches!(self.active(), Some(Screen::Stashes { .. })),
+            Capability::Remotes | Capability::Tags | Capability::Worktrees | Capability::Reflog => {
+                false
+            }
+        }
+    }
+
     /// One of the platform's menu actions: named dispatch through
     /// [`DevShell::run_command`], with the pending chord cleared first — a menu
     /// item is an intervening event, and a chord is a promise about what is on
@@ -123,13 +139,8 @@ impl DevShell {
             "commits.reset-soft" | "commits.reset-mixed" | "commits.reset-hard" => {
                 self.reset_selected(command, cx)
             }
-            "commits.revert" => self.revert_selected(cx),
-            "commits.cherry-pick" => self.cherry_pick_selected(cx),
             "commits.new-tag" => self.begin_tag_prompt(cx),
             "commits.new-branch" => self.begin_commit_branch_prompt(cx),
-            // lazygit's space on a commit: detached checkout. HEAD's old
-            // branch keeps its name, so the branches pane walks you back.
-            "commits.checkout" => self.checkout_commit(cx),
             // History's rewrites, composed over the pane's own window of
             // log and run through the queue. All three ask twice.
             "commits.squash-up" | "commits.fixup-up" | "commits.drop-commit" => {
@@ -162,19 +173,12 @@ impl DevShell {
             // diff. A sentence in the band when the file has no document to
             // draw, which is what keeps this from being a mode.
             "document.flip" => self.flip_document(cx),
-            "files.stage" => self.stage_or_unstage(cx),
             "files.commit" => self.begin_commit_message(cx),
             "files.amend" => self.begin_amend_message(cx),
-            "files.discard" => self.discard_selected(cx),
-            "files.stage-all" => self.stage_all(cx),
-            "files.ignore" => self.ignore_selected(cx),
-            "files.stash" => self.stash_working_tree(cx),
             // The diff pane's verbs, aimed at the hunk under its keyboard.
             "diff.stage-hunk" | "diff.unstage-hunk" | "diff.discard-hunk" => {
                 self.hunk_verb(command, cx)
             }
-            // The stash stack's verbs.
-            "stashes.apply" | "stashes.pop" | "stashes.drop" => self.stash_selected(command, cx),
             // The branches panel's verbs, over the same two rails.
             "branches.checkout" => self.checkout_branch(cx),
             "branches.new" => self.begin_branch_new(cx),
@@ -186,21 +190,6 @@ impl DevShell {
             // commits family — the name says what happens to history; the
             // pane says where the aim comes from.
             "commits.rebase-onto" => self.rebase_branch_selected(cx),
-            // The way out of a stranded rebase. Repository-level like the
-            // sync verbs: whichever pane the keyboard sits over, they act
-            // on the rebase state git is holding, never on a row.
-            "rebase.abort" => self.rebase_abort_command(cx),
-            "rebase.continue" => self.rebase_continue_command(cx),
-            // The way out of a stranded cherry-pick — the same repository-
-            // level shape, on its own names: rebase's answer to a pick state
-            // is git's "no rebase in progress".
-            "commits.cherry-pick-abort" => self.cherry_pick_abort_command(cx),
-            "commits.cherry-pick-continue" => self.cherry_pick_continue_command(cx),
-
-            // The repository-level sync verbs: whatever pane the keyboard
-            // sits over, they act on the branch HEAD is on — which is why
-            // their keys are globals.
-            "repo.push" | "repo.pull" | "repo.fetch" => self.sync_remote(command, cx),
             // The inspector's commit door: the button, the key and the
             // dialog confirm all arrive here or below, and the write is
             // always `act::commit_message`'s — never a second
@@ -243,19 +232,28 @@ impl DevShell {
                 }
             }
             _ => {
-                let known = match over.or_else(|| self.active()) {
-                    Some(screen) => {
-                        let host = config::host(cx);
-                        let writes = self.writes();
-                        screen.run(command, &host, writes.as_ref(), cx)
+                if let Some(needs) = gitten_app::dispatch::capability(command) {
+                    if !self.holds_capability(needs) {
+                        self.set_notice(format!("{command} is not supported here"));
+                    } else {
+                        let mut acts = WindowActs { shell: self, cx };
+                        gitten_app::dispatch::dispatch(&mut acts, command);
                     }
-                    None => false,
-                };
-                if !known {
-                    // Runnable by the availability — an extension pane's
-                    // declared name — but the pane asked is not the one that
-                    // answers it. Said, not swallowed.
-                    self.set_notice(runnable::unsupported(command));
+                } else {
+                    let known = match over.or_else(|| self.active()) {
+                        Some(screen) => {
+                            let host = config::host(cx);
+                            let writes = self.writes();
+                            screen.run(command, &host, writes.as_ref(), cx)
+                        }
+                        None => false,
+                    };
+                    if !known {
+                        // Runnable by the availability — an extension pane's
+                        // declared name — but the pane asked is not the one that
+                        // answers it. Said, not swallowed.
+                        self.set_notice(runnable::unsupported(command));
+                    }
                 }
             }
         }

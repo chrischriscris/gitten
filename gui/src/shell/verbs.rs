@@ -1,84 +1,6 @@
 use super::*;
 
 impl DevShell {
-    /// `files.stage`: act on the row the keyboard is on, by the side of the
-    /// index it sits on. Staged means unstage; everything else — unstaged,
-    /// untracked, a conflict whose resolution is being recorded — means stage.
-    /// That is lazygit's rule and git's own asymmetry: `add` is the one word
-    /// for "the index should hold this". Read through the workspace's twins,
-    /// the same verb stages a partial row's remainder — see
-    /// [`gitten_app::act::stage_remainder_or_unstage`], which this calls —
-    /// because a whole-file stage of a twin lands exactly the remainder.
-    ///
-    /// Like every verb's I/O, this reads its context from the focused view and
-    /// then leaves the screen alone: the write runs on the job thread, and a
-    /// successful finish bumps the generation so all repository panes
-    /// re-acquire at once.
-    pub(crate) fn stage_or_unstage(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.active(), Some(Screen::Files { .. })) {
-            self.set_notice("files.stage is not supported here");
-            return;
-        }
-        let mut client = WindowActs { shell: self, cx };
-        gitten_app::act::stage_remainder_or_unstage(&mut client);
-    }
-
-    /// `files.discard`: the one destructive verb, and it confirms on the
-    /// keyboard because no dialog exists to confirm anywhere else. First
-    /// press arms the row the keyboard is on and asks once, here in the
-    /// band; second press on the same row builds the job; any cursor move,
-    /// wheel or refresh disarms before it can lie (`Files` owns that state;
-    /// this side only asks whether the press was the second one).
-    ///
-    /// Two refusals said up front rather than answered badly: a staged row,
-    /// whose unstaged side may be empty and whose undo is unstage; and a
-    /// conflict, whose working-tree side is the merge's open question.
-    pub(crate) fn discard_selected(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.active(), Some(Screen::Files { .. })) {
-            self.set_notice("files.discard is not supported here");
-            return;
-        }
-        let mut client = WindowActs { shell: self, cx };
-        gitten_app::act::discard_file(&mut client);
-    }
-
-    /// `files.stage-all`: every row, on the side of the index the keyboard
-    /// sits in — the one rule `space` keeps for a single row, at scale.
-    /// Staged row or staged heading: unstage everything staged. Anything
-    /// else — unstaged, untracked, their headings, an empty tree: stage
-    /// everything unstaged and untracked. Deterministic and visible (you
-    /// can see where the cursor is), which is why it wins over a toggle:
-    /// pressed twice in one place, it answers the same both times.
-    ///
-    /// Conflicts belong to neither direction — staging one records a
-    /// resolution, which is its own decision. One job either way, so one
-    /// generation bump and one re-acquire wave per keypress.
-    pub(crate) fn stage_all(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.active(), Some(Screen::Files { .. })) {
-            self.set_notice("files.stage-all is not supported here");
-            return;
-        }
-        let mut client = WindowActs { shell: self, cx };
-        gitten_app::act::stage_all(&mut client);
-    }
-
-    /// `files.ignore`: append the untracked file to the root `.gitignore`,
-    /// creating that file when it is absent, and let the refresh do the
-    /// rest — git stops listing ignored files on its own, so the entry
-    /// leaves the pane without anything being deleted or moved.
-    ///
-    /// Only an untracked row answers. `.gitignore` governs files git does
-    /// not yet track, so answering over a tracked change would be a no-op
-    /// wearing a success badge.
-    pub(crate) fn ignore_selected(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.active(), Some(Screen::Files { .. })) {
-            self.set_notice("files.ignore is not supported here");
-            return;
-        }
-        let mut client = WindowActs { shell: self, cx };
-        gitten_app::act::ignore_file(&mut client);
-    }
-
     /// `diff.stage-hunk` / `diff.unstage-hunk` / `diff.discard-hunk`: act on
     /// the hunk the keyboard sits on, wherever in it the cursor is — header,
     /// context, changed line, all one address.
@@ -135,26 +57,98 @@ impl DevShell {
             self.set_notice("the keyboard is not on a hunk");
             return;
         };
-        // The two-press arm lives in the shared tail, after the creation
-        // refusal: arming first would set a live question on a hunk no verb
-        // can serve (an untracked file's), and a standing question that can
-        // never be spent is worse than a refusal.
-        self.submit_hunk_patch(command, &path, &hunk, cx, Some((view, row)));
+        let Some(writes) = self.writes() else {
+            self.set_notice("no repository is open");
+            return;
+        };
+        let side = self.hunk_side(command, &path, &writes.repo, cx);
+        // The two-press arm lives in the shared tail, after the shared
+        // verb refusal: arming first would set a live question on a hunk no
+        // verb can serve, and a standing question that can never be spent is
+        // worse than a refusal.
+        if let Some(refusal) = gitten_app::act::verb_refusal(command, side) {
+            self.set_notice(refusal);
+            return;
+        }
+        self.submit_hunk_patch(command, &path, &hunk, side, cx, Some((view, row)));
+    }
+
+    /// The side of the index a hunk verb on `path` aims at, from the status
+    /// the files pane already holds. Not a fresh `git status`: this runs on
+    /// the UI thread on every keypress, and `act::hunk_job` re-reads the
+    /// side itself before it writes. A path the pane does not list falls
+    /// back by the command's own meaning: stage and discard aim at the
+    /// working tree, unstage at the index. A launch with no files pane has
+    /// no status to consult and reads one, once per verb.
+    fn hunk_side(
+        &self,
+        command: &str,
+        path: &str,
+        repo: &gitten_git::Handle,
+        cx: &App,
+    ) -> gitten_app::act::HunkSide {
+        use views::files::Section;
+        let files = self.panes.iter().find_map(|screen| match screen {
+            Screen::Files { view, .. } => Some(view.read(cx)),
+            _ => None,
+        });
+        let listed: Box<dyn Fn(Section) -> bool> = match files {
+            Some(files) => Box::new(move |section| {
+                files
+                    .paths_in(section)
+                    .iter()
+                    .any(|p| p.as_bytes() == path.as_bytes())
+            }),
+            None => {
+                let status = repo.status().ok();
+                Box::new(move |section| {
+                    let Some(s) = &status else { return false };
+                    let hit = |p: &[u8]| p == path.as_bytes();
+                    match section {
+                        Section::Untracked => s.untracked.iter().any(|e| hit(e.path.as_bytes())),
+                        Section::Staged => s.staged.iter().any(|e| hit(e.path.as_bytes())),
+                        Section::Unstaged => s.unstaged.iter().any(|e| hit(e.path.as_bytes())),
+                        Section::Conflicts => false,
+                    }
+                })
+            }
+        };
+        if listed(Section::Untracked) {
+            return gitten_app::act::HunkSide::Untracked;
+        }
+        let staged = listed(Section::Staged);
+        let unstaged = listed(Section::Unstaged);
+        match command {
+            "diff.unstage-hunk" => {
+                if staged || !unstaged {
+                    gitten_app::act::HunkSide::Staged
+                } else {
+                    gitten_app::act::HunkSide::Unstaged
+                }
+            }
+            _ => {
+                if unstaged || !staged {
+                    gitten_app::act::HunkSide::Unstaged
+                } else {
+                    gitten_app::act::HunkSide::Staged
+                }
+            }
+        }
     }
 
     /// The shared tail of every hunk write — the keyboard's verb and the
-    /// workspace strip's button alike: the creation refusal, the discard
-    /// two-press, patch synthesis, and the one `Write` constructor per verb.
-    /// Gates about *where* (which screen, which side) stay with the callers;
-    /// everything about *what* (the patch, the job) is here, once, so a
-    /// button and a keypress cannot stage different bytes. The optional armer
-    /// carries the keyboard's row for the discard ask-twice; `None` (the
-    /// strip never discards) counts as already armed and runs.
+    /// workspace strip's button alike: the shared verb refusal, the discard
+    /// two-press, and [`gitten_app::act::hunk_job`]'s fresh re-read and
+    /// checked patch. Gates about *where* (which screen, which side) stay
+    /// with the callers. The optional armer carries the keyboard's row for
+    /// the discard ask-twice; `None` (the strip never discards) counts as
+    /// already armed and runs.
     pub(crate) fn submit_hunk_patch(
         &mut self,
         command: &str,
         path: &str,
         hunk: &gitten_core::Hunk,
+        side: gitten_app::act::HunkSide,
         cx: &mut Context<Self>,
         arm: Option<(Entity<views::diff::Diff>, (u16, u32))>,
     ) {
@@ -162,35 +156,8 @@ impl DevShell {
             self.set_notice("no repository is open");
             return;
         };
-        // A hunk whose every line is an addition *looks* like a creation —
-        // but only status knows whether it is one. Absence of old line
-        // numbers is not evidence: at `[diff] context = 0` a mid-file
-        // addition to a tracked modified file carries no old numbers either,
-        // and refusing it here would claim "adds a new file" over work that
-        // is merely new rows. So ask the same read the files pane draws from,
-        // and only for hunks that could be creations — every other shape
-        // pays nothing. An untracked path keeps the refusal that names the
-        // pane serving whole-file verbs; anything else synthesizes normally,
-        // and if the patch still cannot land, git's own refusal says why.
-        let creation = !hunk.lines.iter().any(|l| l.old_no.is_some())
-            && writes
-                .repo
-                .status()
-                .map(|s| {
-                    s.untracked
-                        .iter()
-                        .any(|e| e.path.as_bytes() == path.as_bytes())
-                })
-                // A status that cannot be read is not evidence of a
-                // creation: send the patch and let git answer it.
-                .unwrap_or(false);
-        if creation {
-            self.set_notice(match command {
-                "diff.stage-hunk" | "diff.unstage-hunk" => {
-                    "that hunk adds a new file — stage or unstage it whole from the files pane"
-                }
-                _ => "that hunk creates the file — discard it whole from the files pane",
-            });
+        if let Some(refusal) = gitten_app::act::verb_refusal(command, side) {
+            self.set_notice(refusal);
             return;
         }
         // DESTRUCTIVE asks twice, on the same spot — after the refusal
@@ -208,15 +175,21 @@ impl DevShell {
             }
             self.notice = None; // the question is spent; the running band speaks next
         }
-        let patch = gitten_core::patch::emit(path, &[hunk]);
-        let built = match command {
-            "diff.stage-hunk" => gitten_app::verbs::Write::stage_patch(&writes.repo, patch),
-            "diff.unstage-hunk" => gitten_app::verbs::Write::unstage_patch(&writes.repo, patch),
-            _ => gitten_app::verbs::Write::discard_patch(&writes.repo, patch),
+        let host = config::host(cx);
+        let ask = gitten_app::act::HunkAsk {
+            path: path.to_string(),
+            side,
+            selection: gitten_app::act::HunkSelection::Whole(hunk.clone()),
         };
-        match built {
+        match gitten_app::act::hunk_job(
+            command,
+            ask,
+            &writes.repo,
+            &host.differ,
+            &Overrides::default(),
+        ) {
             Ok(job) => {
-                if !self.queue_write(&writes, Box::new(job)) {
+                if !self.queue_write(&writes, job) {
                     self.set_notice("the job queue is shutting down");
                 }
             }
@@ -242,10 +215,8 @@ impl DevShell {
         };
         // The strip and the preview must agree: a button for a file the
         // center has since left would stage bytes nobody is looking at.
-        let staged_side = match &self.workspace.last {
-            Some((section, previewed, _)) if previewed.as_bytes() == path.as_bytes() => {
-                matches!(section, views::files::Section::Staged)
-            }
+        let section = match &self.workspace.last {
+            Some((section, previewed, _)) if previewed.as_bytes() == path.as_bytes() => *section,
             _ => {
                 self.set_notice("the preview moved under the hunk strip");
                 return;
@@ -255,29 +226,19 @@ impl DevShell {
             self.set_notice("that hunk is gone — the file changed under the strip");
             return;
         };
+        let (command, side) = match section {
+            views::files::Section::Staged => {
+                ("diff.unstage-hunk", gitten_app::act::HunkSide::Staged)
+            }
+            views::files::Section::Untracked => {
+                ("diff.stage-hunk", gitten_app::act::HunkSide::Untracked)
+            }
+            _ => ("diff.stage-hunk", gitten_app::act::HunkSide::Unstaged),
+        };
         // Staging moves the sides, so the preview re-aims the way the
         // dispatch tail re-aims it after every keyboard verb.
-        self.submit_hunk_patch(
-            match staged_side {
-                true => "diff.unstage-hunk",
-                false => "diff.stage-hunk",
-            },
-            &path,
-            &hunk,
-            cx,
-            None,
-        );
+        self.submit_hunk_patch(command, &path, &hunk, side, cx, None);
         self.sync_workspace_preview(cx);
-    }
-
-    /// `files.stash`: park what the tracked working tree holds on the stash
-    /// stack and start again from HEAD. No message tonight — the entry gets
-    /// git's own `WIP on …`, which is honest about what it was; a prompt for
-    /// one is future work. Nothing here reads the pane: parking addresses the
-    /// repository, whatever pane the key was pressed over.
-    pub(crate) fn stash_working_tree(&mut self, cx: &mut Context<Self>) {
-        let mut client = WindowActs { shell: self, cx };
-        gitten_app::act::stash_working_tree(&mut client);
     }
 
     // ---------------------------------------------------- the branch verbs
@@ -344,7 +305,7 @@ impl DevShell {
             self.set_notice("nothing selected to reset to");
             return;
         };
-        let Some(writes) = self.writes() else {
+        let Some(_writes) = self.writes() else {
             self.set_notice("a fixture has no repository to reset in");
             return;
         };
@@ -353,6 +314,13 @@ impl DevShell {
             "commits.reset-mixed" => ResetMode::Mixed,
             _ => ResetMode::Hard,
         };
+        // A standing operation answers ahead of the question: the shared
+        // history guard names what is standing and what to do about it.
+        if self.operation.is_some() {
+            let mut client = WindowActs { shell: self, cx };
+            gitten_app::act::reset_to(&mut client, command, mode);
+            return;
+        }
         // An answering command spends a standing question and does nothing
         // else. The check is *before* any arming — the arm is the menu
         // command's to set, and an answer that opened a question by itself
@@ -361,92 +329,19 @@ impl DevShell {
             self.set_notice("no reset is being asked — run commits.reset-menu from Commands");
             return;
         }
-        if !view.update(cx, |v, _| v.confirm_or_arm_reset(&commit.sha)) {
+        if view.read(cx).armed_sha().as_deref() != Some(commit.sha.as_str()) {
             // Armed on a different commit — the cursor moved since `g`
             // without a command running to drop the arm. The row moved; the
             // question asks again rather than landing on the wrong sha.
+            view.update(cx, |v, _| {
+                v.confirm_or_arm_reset(&commit.sha);
+            });
             self.set_question(Self::reset_question(&commit));
             return;
         }
         self.notice = None; // the question is spent; the running band speaks next
-        let job =
-            gitten_app::verbs::Write::reset(&writes.repo, mode, commit.sha.clone().into_bytes());
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `commits.revert`: land the inverse of the commit the keyboard is on
-    /// as a new commit. Nothing existing moves or is destroyed — dropping
-    /// the result undoes the undo — so there is no confirmation dance; a
-    /// conflicted revert refuses with git's own words and leaves its
-    /// question in the working tree.
-    pub(crate) fn revert_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(Screen::Commits { view, .. }) = self.active() else {
-            self.set_notice("commits.revert is not supported here");
-            return;
-        };
-        let view = view.clone();
-        let host = config::host(cx);
-        view.update(cx, |v, _| v.reconcile(&host));
-        let Some(commit) = view.read(cx).current().cloned() else {
-            self.set_notice("nothing selected to revert");
-            return;
-        };
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to revert in");
-            return;
-        };
-        let job = gitten_app::verbs::Write::revert(&writes.repo, commit.sha.into_bytes());
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `commits.cherry-pick`: apply the commit under the keyboard onto the
-    /// current branch as a new commit. Nothing existing moves and the
-    /// original stays where it is — dropping the copy undoes the pick — so
-    /// there is no confirmation dance; a conflicted pick refuses with git's
-    /// own words and leaves its question in the working tree, found by the
-    /// re-acquire every finish schedules.
-    ///
-    /// Detached HEAD refuses here rather than in git's sentence: a pick
-    /// lands on *the current branch*, and the reader aimed at a row of
-    /// history, so the honest answer names where the result would have gone.
-    pub(crate) fn cherry_pick_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(Screen::Commits { view, .. }) = self.active() else {
-            self.set_notice("commits.cherry-pick is not supported here");
-            return;
-        };
-        let view = view.clone();
-        let host = config::host(cx);
-        // Meet the list where it actually is, like every verb above: a
-        // scrollbar drag moved the offset without moving the cursor.
-        view.update(cx, |v, _| v.reconcile(&host));
-        let Some(commit) = view.read(cx).current().cloned() else {
-            self.set_notice("nothing selected to cherry-pick");
-            return;
-        };
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to cherry-pick in");
-            return;
-        };
-        use gitten_core::refs::HeadState;
-        match writes.repo.head() {
-            Ok(HeadState::Branch { .. }) => {}
-            Ok(HeadState::Detached { .. }) => {
-                self.set_notice("HEAD is detached here; a cherry-pick needs a branch to land on");
-                return;
-            }
-            Err(e) => {
-                self.set_notice(e);
-                return;
-            }
-        }
-        let job = gitten_app::verbs::Write::cherry_pick(&writes.repo, commit.sha.into_bytes());
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::reset_to(&mut client, command, mode);
     }
 
     /// `commits.squash-up` / `commits.fixup-up` / `commits.drop-commit`:
@@ -465,7 +360,7 @@ impl DevShell {
     /// does: first press arms the row and says so, any cursor move, wheel
     /// or refresh disarms, second press on the same commit builds the job.
     pub(crate) fn rewrite_selected(&mut self, command: &str, cx: &mut Context<Self>) {
-        use gitten_core::rebase::{compose, Rewrite};
+        use gitten_core::rebase::Rewrite;
         let kind = match command {
             "commits.squash-up" => Rewrite::SquashUp,
             "commits.fixup-up" => Rewrite::FixupUp,
@@ -484,11 +379,20 @@ impl DevShell {
             self.set_notice("nothing selected to rewrite");
             return;
         };
-        let Some(writes) = self.writes() else {
+        if self.writes().is_none() {
             self.set_notice("a fixture has no repository to rewrite");
             return;
-        };
-        if !view.update(cx, |v, _| v.confirm_or_arm_rewrite(&commit.sha)) {
+        }
+        if self.operation.is_some() {
+            let mut client = WindowActs { shell: self, cx };
+            gitten_app::act::rewrite_commit(&mut client, command, kind);
+            return;
+        }
+        let armed = view.read(cx).armed_sha().as_deref() == Some(commit.sha.as_str());
+        if !armed {
+            view.update(cx, |v, _| {
+                v.confirm_or_arm_rewrite(&commit.sha);
+            });
             let asked = match kind {
                 Rewrite::SquashUp => {
                     gitten_core::list::question(&format!("squash {} into its parent", commit.short))
@@ -502,105 +406,8 @@ impl DevShell {
             return;
         }
         self.notice = None; // the question is spent; the running band speaks next
-
-        // The same window acquisition loaded the pane from; composing over
-        // less would be composing over a lie.
-        const LOG_WINDOW: usize = 5000;
-        let history = match writes.repo.log(LOG_WINDOW) {
-            Ok(history) => history,
-            Err(e) => {
-                self.set_notice(e);
-                return;
-            }
-        };
-        let index = history.iter().position(|c| c.sha == commit.sha);
-        let (upstream, script) = match index.map(|i| compose(kind, &history, i)) {
-            Some(Ok(composed)) => composed,
-            Some(Err(reason)) => {
-                self.set_notice(reason);
-                return;
-            }
-            None => {
-                self.set_notice(format!(
-                    "{} is older than the {} commits loaded, so a plan built \
-                     from this window could not be complete",
-                    commit.short, LOG_WINDOW
-                ));
-                return;
-            }
-        };
-        let job = gitten_app::verbs::Write::rebase_todo(&writes.repo, upstream, script);
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `rebase.abort` / `rebase.continue`: drive the rebase git is holding
-    /// mid-flight. Abort puts branch, index and working tree back where the
-    /// rewrite started; continue carries it onward once a human has
-    /// resolved whatever stopped it — and a further conflict comes back
-    /// refused in git's words with the state standing, ready to drive again.
-    /// Neither reads a pane and neither asks twice: both only ever mean
-    /// something while a stranded state exists, and git answers "no rebase
-    /// in progress" verbatim when there is none.
-    pub(crate) fn rebase_abort_command(&mut self, _cx: &mut Context<Self>) {
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to abort in");
-            return;
-        };
-        if !self.queue_write(
-            &writes,
-            Box::new(gitten_app::verbs::Write::rebase_abort(&writes.repo)),
-        ) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    pub(crate) fn rebase_continue_command(&mut self, _cx: &mut Context<Self>) {
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to continue in");
-            return;
-        };
-        if !self.queue_write(
-            &writes,
-            Box::new(gitten_app::verbs::Write::rebase_continue(&writes.repo)),
-        ) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `commits.cherry-pick-abort` / `commits.cherry-pick-continue`: drive
-    /// the cherry-pick git is holding mid-flight — the same door as
-    /// rebase.abort / rebase.continue, on its own names. Rebase's capitals
-    /// answer a *rebase* state; run over `CHERRY_PICK_HEAD` they come back
-    /// "no rebase in progress", true and useless. Abort puts branch, index
-    /// and working tree back where the pick started; continue carries it
-    /// onward once conflicts are resolved, a further conflict refused in
-    /// git's words with the state standing.
-    pub(crate) fn cherry_pick_abort_command(&mut self, _cx: &mut Context<Self>) {
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to abort in");
-            return;
-        };
-        if !self.queue_write(
-            &writes,
-            Box::new(gitten_app::verbs::Write::cherry_pick_abort(&writes.repo)),
-        ) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    pub(crate) fn cherry_pick_continue_command(&mut self, _cx: &mut Context<Self>) {
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to continue in");
-            return;
-        };
-        if !self.queue_write(
-            &writes,
-            Box::new(gitten_app::verbs::Write::cherry_pick_continue(&writes.repo)),
-        ) {
-            self.set_notice("the job queue is shutting down");
-        }
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::rewrite_commit(&mut client, command, kind);
     }
 
     /// `commits.rebase-onto`: move the branch HEAD is on onto the row the
@@ -634,18 +441,11 @@ impl DevShell {
             self.set_notice("HEAD is detached here; check out a branch first");
             return;
         }
-        let Some(writes) = self.writes() else {
+        if self.writes().is_none() {
             self.set_notice("a fixture has no repository to rebase in");
             return;
-        };
-        if !view.update(cx, |b, _| b.confirm_or_arm_rebase(&target)) {
-            self.set_question(gitten_core::list::question(&format!(
-                "rebase this branch onto {shown}"
-            )));
-            return;
         }
-        self.notice = None; // the question is spent; the running band speaks next
-        let upstream = match target {
+        let upstream = match &target {
             views::branches::Target::Local(name) => name.as_bytes().to_vec(),
             views::branches::Target::Remote { remote, branch } => {
                 // The full refname git resolves, joined from the halves the
@@ -657,10 +457,21 @@ impl DevShell {
             }
             views::branches::Target::Detached => unreachable!("refused above"),
         };
-        let job = gitten_app::verbs::Write::rebase_onto(&writes.repo, upstream);
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
+        if self.operation.is_some() {
+            let mut client = WindowActs { shell: self, cx };
+            gitten_app::act::rebase_onto(&mut client, upstream, shown);
+            return;
         }
+        if !view.update(cx, |b, _| b.confirm_or_arm_rebase(&target)) {
+            self.set_question(gitten_core::list::question(&format!(
+                "rebase this branch onto {shown}"
+            )));
+            return;
+        }
+        self.notice = None; // the question is spent; the running band speaks next
+        self.history_arm = Some(("commits.rebase-onto".into(), upstream.clone()));
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::rebase_onto(&mut client, upstream, shown);
     }
 
     // ---------------------------------------------------- the branch verbs
@@ -713,99 +524,6 @@ impl DevShell {
             views::branches::Target::Detached => unreachable!("refused above"),
         };
         let job = gitten_app::verbs::Write::checkout(&writes.repo, name.as_bytes().to_vec());
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `repo.push` / `repo.pull` / `repo.fetch`: the repository's sync verbs.
-    /// No row is read and none is needed — pull lets git resolve the current
-    /// branch's own upstream, fetch takes every remote, and push's aiming is
-    /// [`Write::push_current`](gitten_app::verbs::Write::push_current)'s,
-    /// whose refusals arrive here as sentences instead of jobs.
-    pub(crate) fn sync_remote(&mut self, command: &str, _cx: &mut Context<Self>) {
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to sync");
-            return;
-        };
-        let job = match command {
-            "repo.pull" => gitten_app::verbs::Write::pull(&writes.repo),
-            "repo.fetch" => gitten_app::verbs::Write::fetch(&writes.repo, None),
-            _ => match gitten_app::verbs::Write::push_current(&writes.repo) {
-                Ok(job) => job,
-                Err(reason) => {
-                    self.set_notice(reason);
-                    return;
-                }
-            },
-        };
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `stashes.apply` / `stashes.pop` / `stashes.drop`: act on the row the
-    /// keyboard is on, addressed by its index — which is also why only the
-    /// drop asks twice. Apply and pop are recoverable in every direction that
-    /// matters (a kept entry, an apply that refused); a drop is final, so it
-    /// arms like a discard and any cursor move, wheel or refresh disarms it —
-    /// after a drop the numbers shift, and a yes aimed at yesterday's
-    /// numbering is exactly the accident the double press exists to prevent.
-    pub(crate) fn stash_selected(&mut self, command: &str, cx: &mut Context<Self>) {
-        let Some(Screen::Stashes { view, .. }) = self.active() else {
-            self.set_notice(format!("{command} is not supported here"));
-            return;
-        };
-        let under = view
-            .read(cx)
-            .current()
-            .map(|r| (r.index, r.title.to_string()));
-        let Some((index, shown)) = under else {
-            self.set_notice("nothing selected on the stash stack");
-            return;
-        };
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no stash stack to act on");
-            return;
-        };
-        if command == "stashes.drop" && !view.update(cx, |s, _| s.confirm_or_arm_drop(index)) {
-            // First press on this row: asked, not acted.
-            self.set_question(views::stashes::drop_question(&shown));
-            return;
-        }
-        if command == "stashes.drop" {
-            self.notice = None; // the question is spent; the running band speaks next
-        }
-        let job = match command {
-            "stashes.apply" => gitten_app::verbs::Write::stash_apply(&writes.repo, index),
-            "stashes.pop" => gitten_app::verbs::Write::stash_pop(&writes.repo, index),
-            _ => gitten_app::verbs::Write::stash_drop(&writes.repo, index),
-        };
-        if !self.queue_write(&writes, Box::new(job)) {
-            self.set_notice("the job queue is shutting down");
-        }
-    }
-
-    /// `commits.checkout`: detach onto the commit under the keyboard,
-    /// lazygit's space. Not asked twice — nothing is destroyed, HEAD's old
-    /// branch keeps its name and the branches pane's space walks back — and
-    /// refused over a fixture like every write, by the absence of rails.
-    pub(crate) fn checkout_commit(&mut self, cx: &mut Context<Self>) {
-        let Some(Screen::Commits { view, .. }) = self.active() else {
-            self.set_notice("commits.checkout is not supported here");
-            return;
-        };
-        let host = config::host(cx);
-        view.update(cx, |v, _| v.reconcile(&host));
-        let Some(commit) = view.read(cx).current().cloned() else {
-            self.set_notice("nothing selected to check out");
-            return;
-        };
-        let Some(writes) = self.writes() else {
-            self.set_notice("a fixture has no repository to check out in");
-            return;
-        };
-        let job = gitten_app::verbs::Write::checkout(&writes.repo, commit.sha.clone().into_bytes());
         if !self.queue_write(&writes, Box::new(job)) {
             self.set_notice("the job queue is shutting down");
         }

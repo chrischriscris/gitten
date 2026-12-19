@@ -292,3 +292,23 @@ fn ignore_answers_for_an_untracked_file_and_nowhere_else(cx: &mut TestAppContext
     pump_write(&shell, cx);
     assert_eq!(repo.wrote(), vec!["ignore loose.txt"]);
 }
+
+#[gpui::test]
+fn a_stale_hunk_is_refused_before_any_write(cx: &mut TestAppContext) {
+    let (shell, repo) = diff_shell(cx, "");
+    wire_runner(&shell, cx);
+    // The repository moved under the drawn hunk: the shared verb re-reads
+    // and refuses rather than applying bytes nobody is looking at.
+    {
+        let mut unstaged = repo.unstaged.lock().unwrap();
+        unstaged[0].new[1] = Arc::from("MOVED ON");
+    }
+    shell.update(cx, |shell, cx| shell.run_command("diff.stage-hunk", cx));
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.notice.as_ref().map(Notice::text),
+            Some("one.txt changed since this diff was drawn — refresh (R) and try again")
+        );
+    });
+    assert!(repo.wrote().is_empty(), "{:?}", repo.wrote());
+}

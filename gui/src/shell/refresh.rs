@@ -198,6 +198,7 @@ impl DevShell {
         let Some((_, repo)) = self.repo.as_ref().cloned() else {
             return;
         };
+        self.sync_operation();
         self.invalidate_refresh();
         self.refresh_since = self.repo_changed.load(Ordering::Relaxed);
         let refresh_id = self.refresh_id;
@@ -319,6 +320,25 @@ impl DevShell {
         self.refresh_id = self.refresh_id.saturating_add(1);
         self.refresh_pending = 0;
         self.refresh_error = None;
+    }
+
+    /// Re-reads the operation and bisection standing in the repository — and
+    /// the availability that gates on them. Called where the panes re-read
+    /// (the wave entry), never a render: it runs git.
+    pub(crate) fn sync_operation(&mut self) {
+        let operation = self
+            .repo
+            .as_ref()
+            .and_then(|(_, repo)| repo.as_ref().operation());
+        let bisect = self
+            .repo
+            .as_ref()
+            .and_then(|(_, repo)| repo.as_ref().bisect_state());
+        if self.operation != operation || self.bisect != bisect {
+            self.operation = operation;
+            self.bisect = bisect;
+            *self.availability.borrow_mut() = None;
+        }
     }
 
     /// The watcher pump's tick: keep the watch pointed at the repository the

@@ -88,6 +88,7 @@ pub(crate) fn prepare(stashes: &[Stash], describe: &str) -> Prepared {
 /// What an armed drop asks, once, in the notice band. The address is the
 /// honest name here: dropping `stash@{0}` means *the top*, whatever it says
 /// about itself.
+#[cfg(test)]
 pub(crate) fn drop_question(shown: &str) -> String {
     list::question(&format!("drop {shown}"))
 }

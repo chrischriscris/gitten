@@ -198,6 +198,11 @@ fn shell(which: Option<Open>, cx: &mut TestAppContext) -> gpui::Entity<DevShell>
             stats: None,
             rediff: None,
             repo: None,
+            operation: None,
+            bisect: None,
+            clipboard: Default::default(),
+            rebase_base: None,
+            history_arm: None,
             submitter: jobs.submitter(),
             jobs,
             generation: Generation::default(),
@@ -477,6 +482,8 @@ struct RecordingRepo {
     /// preview makes. Empty by default, which is "nothing unstaged" and
     /// therefore no preview at all.
     unstaged: std::sync::Mutex<Vec<Pair>>,
+    /// What the staged side answers — the hunk verbs' fresh re-read.
+    staged: std::sync::Mutex<Vec<Pair>>,
     /// What `blob_pair` answers. Empty by default: a repository whose
     /// files have no bytes to show, which is every test that is not about
     /// one.
@@ -485,6 +492,9 @@ struct RecordingRepo {
     /// test that asks for a rendered document. Empty until a test serves
     /// it, which is a file with no lines rather than an unserved read.
     lines: std::sync::Mutex<Vec<Arc<str>>>,
+    /// The standing operation the repository reports — a merge or rebase a
+    /// lifecycle test wants the window to see.
+    operation: std::sync::Mutex<Option<gitten_core::operation::Operation>>,
 }
 
 impl RecordingRepo {
@@ -501,9 +511,15 @@ impl RecordingRepo {
             log_answer: std::sync::Mutex::new(Vec::new()),
             diffs: std::sync::Mutex::new(Vec::new()),
             unstaged: std::sync::Mutex::new(Vec::new()),
+            staged: std::sync::Mutex::new(Vec::new()),
             blob: std::sync::Mutex::new(gitten_core::blob::Pair::default()),
             lines: std::sync::Mutex::new(Vec::new()),
+            operation: std::sync::Mutex::new(None),
         }
+    }
+
+    fn set_operation(&self, operation: Option<gitten_core::operation::Operation>) {
+        *self.operation.lock().unwrap() = operation;
     }
 
     fn wrote(&self) -> Vec<String> {
@@ -578,6 +594,43 @@ impl Repo for RecordingRepo {
 
     fn pairs_unstaged(&self, _: Option<&[u8]>) -> gitten_git::Result<Vec<Pair>> {
         Ok(self.unstaged.lock().unwrap().clone())
+    }
+
+    fn pairs_staged(&self, _: Option<&[u8]>) -> gitten_git::Result<Vec<Pair>> {
+        Ok(self.staged.lock().unwrap().clone())
+    }
+
+    fn pair_untracked(&self, path: &[u8]) -> gitten_git::Result<Option<Pair>> {
+        Ok(self
+            .untracked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_bytes() == path)
+            .then(|| Pair {
+                path: String::from_utf8_lossy(path).into_owned(),
+                old_path: None,
+                status: 'A',
+                old: Vec::new(),
+                new: vec![Arc::from("first"), Arc::from("second")],
+                old_oid: None,
+                new_oid: None,
+                old_final_newline: true,
+                new_final_newline: true,
+                binary: false,
+            }))
+    }
+
+    fn index_blob_oid(&self, _: &[u8]) -> gitten_git::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn head_blob_oid(&self, _: &[u8]) -> gitten_git::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn operation(&self) -> Option<gitten_core::operation::Operation> {
+        *self.operation.lock().unwrap()
     }
 
     fn log(&self, _: usize) -> gitten_git::Result<Vec<Commit>> {
@@ -828,6 +881,30 @@ impl Repo for RecordingRepo {
             .push(format!("stash drop stash@{index}"));
         Ok(())
     }
+
+    fn stash_apply_id(&self, id: &gitten_core::refs::StashId) -> gitten_git::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("stash apply stash@{}", id.index));
+        Ok(())
+    }
+
+    fn stash_pop_id(&self, id: &gitten_core::refs::StashId) -> gitten_git::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("stash pop stash@{}", id.index));
+        Ok(())
+    }
+
+    fn stash_drop_id(&self, id: &gitten_core::refs::StashId) -> gitten_git::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("stash drop stash@{}", id.index));
+        Ok(())
+    }
     fn checkout(&self, name: &[u8]) -> gitten_git::Result<()> {
         self.calls
             .lock()
@@ -1058,8 +1135,10 @@ fn stashes_shell(cx: &mut TestAppContext) -> (gpui::Entity<DevShell>, Arc<Record
         log_answer: std::sync::Mutex::new(Vec::new()),
         diffs: std::sync::Mutex::new(Vec::new()),
         unstaged: std::sync::Mutex::new(Vec::new()),
+        staged: std::sync::Mutex::new(Vec::new()),
         blob: std::sync::Mutex::new(gitten_core::blob::Pair::default()),
         lines: std::sync::Mutex::new(Vec::new()),
+        operation: std::sync::Mutex::new(None),
     });
     let handle: gitten_git::Handle = repo.clone();
     let shell = shell(None, cx);
@@ -1141,6 +1220,33 @@ diff --git a/one.txt b/one.txt
         shell.repo = Some((PathBuf::from("/recorded"), handle));
         cx.set_global(config::Active(Rc::new(Host::new())));
     });
+    if arg.is_empty() {
+        let pair = Pair {
+            path: "one.txt".into(),
+            old_path: None,
+            status: 'M',
+            old: vec![Arc::from("alpha"), Arc::from("beta"), Arc::from("gamma")],
+            new: vec![Arc::from("alpha"), Arc::from("BETA"), Arc::from("gamma")],
+            old_oid: None,
+            new_oid: None,
+            old_final_newline: true,
+            new_final_newline: true,
+            binary: false,
+        };
+        *repo.unstaged.lock().unwrap() = vec![pair];
+        *repo.staged.lock().unwrap() = vec![Pair {
+            path: "one.txt".into(),
+            old_path: None,
+            status: 'M',
+            old: vec![Arc::from("alpha"), Arc::from("beta"), Arc::from("gamma")],
+            new: vec![Arc::from("alpha"), Arc::from("BETA"), Arc::from("gamma")],
+            old_oid: None,
+            new_oid: None,
+            old_final_newline: true,
+            new_final_newline: true,
+            binary: false,
+        }];
+    }
     (shell, repo)
 }
 
@@ -1179,7 +1285,9 @@ fn addition_diff_shell(
     let handle: gitten_git::Handle = repo.clone();
     let shell = shell(None, cx);
     shell.update(cx, |shell, cx| {
-        let host = Rc::new(Host::new());
+        let mut host = Host::new();
+        host.differ.context = 0;
+        let host = Rc::new(host);
         let view = cx.new(|cx| {
             crate::views::diff::Diff::new(gitten_core::parse_unified_diff(raw), host.clone(), cx)
         });
@@ -1197,8 +1305,27 @@ fn addition_diff_shell(
         );
         shell.set_spot(super::Spot::Main, cx);
         shell.repo = Some((PathBuf::from("/recorded"), handle));
-        cx.set_global(config::Active(Rc::new(Host::new())));
+        cx.set_global(config::Active(host));
     });
+    let pair = Pair {
+        path: "added.txt".into(),
+        old_path: None,
+        status: 'M',
+        old: vec![Arc::from("one"), Arc::from("two"), Arc::from("three")],
+        new: vec![
+            Arc::from("one"),
+            Arc::from("two"),
+            Arc::from("three"),
+            Arc::from("added one"),
+            Arc::from("added two"),
+        ],
+        old_oid: None,
+        new_oid: None,
+        old_final_newline: true,
+        new_final_newline: true,
+        binary: false,
+    };
+    *repo.unstaged.lock().unwrap() = vec![pair];
     (shell, repo)
 }
 

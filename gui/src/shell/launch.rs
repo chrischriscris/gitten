@@ -764,6 +764,11 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                 stats,
                 rediff,
                 repo,
+                operation: None,
+                bisect: None,
+                clipboard: Default::default(),
+                rebase_base: None,
+                history_arm: None,
                 jobs,
                 submitter,
                 // The skeleton's screens register one generation below this,
@@ -893,6 +898,7 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                     if skeleton {
                         shell.refresh_stale(cx);
                     } else {
+                        shell.sync_operation();
                         shell.sync_main_diff(cx);
                     }
                     // The QA doors, last and once — see `qa`. After the
