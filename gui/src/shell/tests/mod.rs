@@ -1192,7 +1192,7 @@ fn tree_shell(
         let host = Rc::new(Host::new());
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                tree,
+                &tree,
                 "r",
                 Default::default(),
             ))
@@ -1265,7 +1265,7 @@ fn stashes_shell(cx: &mut TestAppContext) -> (gpui::Entity<DevShell>, Arc<Record
         });
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "r",
                 Default::default(),
             ))

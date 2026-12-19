@@ -179,7 +179,7 @@ fn the_pane_moves_walk_every_pane_in_reading_order(cx: &mut TestAppContext) {
             Screen::files(
                 cx.new(|_| {
                     crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                        Default::default(),
+                        &Default::default(),
                         "t",
                         std::collections::HashMap::new(),
                     ))
@@ -345,7 +345,7 @@ fn files_focus_reaches_the_registered_pane_and_says_so_when_there_is_none(cx: &m
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "gitten (main)",
                 Default::default(),
             ))

@@ -20,7 +20,7 @@
 //! hunk fractions, stage-remainder semantics on partial rows, staged summary
 //! counts in the footer.
 
-use super::files::{Entry, Files, GroupedRow};
+use super::files::{Files, GroupedRow, RenderRow, SectionInk};
 use super::workspace::Destination;
 use super::{vertical_scrollbar, DeferredScrollbar};
 use crate::chrome::{self, empty_line};
@@ -86,11 +86,10 @@ pub(crate) struct SidebarDeps {
 pub(crate) fn render_sidebar(deps: &SidebarDeps, cx: &mut App) -> AnyElement {
     let host = crate::config::host(cx);
     // One borrow, owned clones out: everything below reads refcounts.
-    let (data, visible, grouped, cursor, focused, query) = {
+    let (rows, grouped, cursor, focused, query) = {
         let f = deps.files.read(cx);
         (
-            f.data().clone(),
-            f.visible().clone(),
+            f.rows().clone(),
             f.grouped().clone(),
             f.cursor_visible(),
             f.focused(),
@@ -99,15 +98,9 @@ pub(crate) fn render_sidebar(deps: &SidebarDeps, cx: &mut App) -> AnyElement {
     };
     let row_h = ws_row_h(&host.font);
     let face = host.chrome_family.clone();
-    // The staged/total hunk sentence for the rail's footer, summed from
-    // the refresh's own per-path map — the same numbers the inspector
-    // spells, read here as refcounts and never recomputed.
-    let (hunks_staged, hunks_total) = {
-        let f = deps.files.read(cx);
-        f.counts()
-            .values()
-            .fold((0u32, 0u32), |(s, t), (a, b)| (s + a, t + b))
-    };
+    // The staged/total hunk sentence for the rail's footer — the same
+    // cached numbers the inspector spells, read here without folding.
+    let (hunks_staged, hunks_total) = deps.files.read(cx).hunk_totals();
 
     // One file row: leading stage checkbox, selectable filename, trailing
     // status. The checkbox and the filename are separate hit targets sharing
@@ -171,8 +164,7 @@ pub(crate) fn render_sidebar(deps: &SidebarDeps, cx: &mut App) -> AnyElement {
                         // must be 'static, and a borrow of the outer closure's
                         // grouped rows cannot travel with them.
                         let vp: usize = *at;
-                        let d = visible[vp];
-                        let Entry::File(f) = &data[d] else {
+                        let RenderRow::File(f) = &rows[vp] else {
                             return empty_line(&host, SharedString::from(""));
                         };
                         let current = vp == cursor;

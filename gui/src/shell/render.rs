@@ -323,18 +323,7 @@ impl DevShell {
 
         let (changed, filter_note, cursor_file) = {
             let v = files_view.read(cx);
-            (
-                v.changed(),
-                v.filter_note(),
-                v.current_file().map(|f| {
-                    (
-                        f.section,
-                        f.path_text.clone(),
-                        f.dir.clone(),
-                        f.name.clone(),
-                    )
-                }),
-            )
+            (v.changed(), v.filter_note(), v.cursor_parts())
         };
         let mut status_line = format!("{changed} files changed");
         if let Some(note) = &filter_note {

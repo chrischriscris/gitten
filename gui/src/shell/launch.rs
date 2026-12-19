@@ -544,7 +544,7 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                         Screen::files(
                             cx.new(|_| {
                                 views::files::Files::from_prepared(views::files::prepare(
-                                    Default::default(),
+                                    &Default::default(),
                                     "",
                                     // No side reads before the first refresh:
                                     // file-level boxes until the wave lands.
@@ -647,7 +647,7 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                             .unwrap_or_else(|p| std::panic::resume_unwind(p))
                         {
                             Ok(loaded) => views::files::prepare(
-                                loaded.status,
+                                &loaded.status,
                                 &loaded.label,
                                 std::collections::HashMap::new(),
                             ),
@@ -656,7 +656,7 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                             Err(e) => {
                                 eprintln!("gitten: status failed, showing an empty pane: {e}");
                                 views::files::prepare(
-                                    Default::default(),
+                                    &Default::default(),
                                     &handle.describe(),
                                     std::collections::HashMap::new(),
                                 )

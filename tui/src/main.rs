@@ -1087,10 +1087,13 @@ impl Screens {
                     Ok(loaded) => loaded,
                     Err(e) => return Some(Err(e)),
                 };
-                let files::Prepared { rows, label: next } =
-                    files::prepare(&loaded.status, &loaded.label);
-                view.replace(rows);
-                *label = next;
+                let prepared = files::prepare(
+                    &loaded.status,
+                    &loaded.label,
+                    std::collections::HashMap::new(),
+                );
+                *label = prepared.label.clone();
+                view.replace(prepared);
                 *generation = target;
                 Some(Ok(()))
             }
@@ -1998,10 +2001,13 @@ impl App {
         if let Some(Screens::Files { view, label, .. }) = self.panes.get_mut("files") {
             match &files_read {
                 Ok(loaded) => {
-                    let files::Prepared { rows, label: next } =
-                        files::prepare(&loaded.status, &loaded.label);
-                    view.replace(rows);
-                    *label = next;
+                    let prepared = files::prepare(
+                        &loaded.status,
+                        &loaded.label,
+                        std::collections::HashMap::new(),
+                    );
+                    *label = prepared.label.clone();
+                    view.replace(prepared);
                 }
                 // The pane keeps its unavailable shape and only the sentence
                 // changes: the exact error goes to the status line below,
@@ -7075,7 +7081,7 @@ impl gitten_app::act::FileClient for App {
             .map(|file| gitten_app::act::SelectedFile {
                 section: action_file_section(file.section),
                 path: file.path.clone(),
-                shown: file.text.clone(),
+                shown: file.path_text.clone(),
             })
     }
 
@@ -11410,12 +11416,13 @@ diff --git a/tracked.txt b/tracked.txt
     /// its own — a fixture's, with no repository behind it — so a test can
     /// reach the refusals that live behind a focused files pane.
     fn with_hand_registered_status(app: &mut App, status: Status) {
-        let files::Prepared { rows, label } = files::prepare(&status, "fake");
+        let prepared = files::prepare(&status, "fake", std::collections::HashMap::new());
+        let label = prepared.label.clone();
         app.panes.register(
             "files",
             panes::Placement::sidebar("files"),
             Screens::Files {
-                view: Files::new(rows),
+                view: Files::new(prepared),
                 label,
                 generation: Generation::default(),
             },
@@ -16379,13 +16386,13 @@ diff --git a/tracked.txt b/tracked.txt
         eprintln!(
             "DBG cursor={} rows={:?}",
             files_of(&app).cursor(),
-            files_of(&app).current_file().map(|f| f.text.clone())
+            files_of(&app).current_file().map(|f| f.path_text.clone())
         );
         app.draw();
         eprintln!(
             "DBG after draw cursor={} cur={:?}",
             files_of(&app).cursor(),
-            files_of(&app).current_file().map(|f| f.text.clone())
+            files_of(&app).current_file().map(|f| f.path_text.clone())
         );
 
         // Files: `/` opens over the files pane, and every keystroke narrows
@@ -16396,12 +16403,12 @@ diff --git a/tracked.txt b/tracked.txt
         type_(&mut app, "readme");
         eprintln!(
             "DBG after type cur={:?} q={:?} vis={}",
-            files_of(&app).current_file().map(|f| f.text.clone()),
+            files_of(&app).current_file().map(|f| f.path_text.clone()),
             files_of(&app).query(),
             files_of(&app).filter_note().unwrap_or_default()
         );
         assert_eq!(
-            files_of(&app).current_file().map(|f| f.text.as_str()),
+            files_of(&app).current_file().map(|f| f.path_text.as_str()),
             Some("docs/readme.md"),
             "the filter did not move the keyboard onto the surviving file"
         );
@@ -16413,7 +16420,7 @@ diff --git a/tracked.txt b/tracked.txt
         assert!(app.prompt.is_none());
         app.press(Key::char('n'));
         assert_eq!(
-            files_of(&app).current_file().map(|f| f.text.as_str()),
+            files_of(&app).current_file().map(|f| f.path_text.as_str()),
             Some("docs/readme.md"),
             "the one match did not wrap onto itself"
         );
@@ -16430,7 +16437,7 @@ diff --git a/tracked.txt b/tracked.txt
         // the keyboard back on the file it filtered to.
         assert!(files_of(&app).query().is_none(), "esc left the filter on");
         assert_eq!(
-            files_of(&app).current_file().map(|f| f.text.as_str()),
+            files_of(&app).current_file().map(|f| f.path_text.as_str()),
             Some("docs/readme.md"),
             "clearing the filter lost the file"
         );

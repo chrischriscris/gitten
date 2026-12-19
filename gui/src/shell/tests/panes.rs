@@ -45,7 +45,7 @@ fn the_history_destination_draws_a_timeline_beside_the_commit_diff(cx: &mut Test
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                gitten_core::status::Status::default(),
+                &gitten_core::status::Status::default(),
                 "gitten",
                 Default::default(),
             ))
@@ -102,7 +102,7 @@ fn the_branch_timeline_takes_the_wheel_over_its_own_rows(cx: &mut TestAppContext
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "gitten (main)",
                 Default::default(),
             ))
@@ -430,7 +430,7 @@ fn the_history_destination_collapses_its_own_rails(cx: &mut TestAppContext) {
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "gitten (main)",
                 Default::default(),
             ))
@@ -530,7 +530,7 @@ fn a_collapsed_timeline_cannot_take_the_wheel(cx: &mut TestAppContext) {
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "gitten (main)",
                 Default::default(),
             ))
@@ -832,7 +832,7 @@ fn the_timeline_resizes_the_same_way(cx: &mut TestAppContext) {
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "gitten (main)",
                 Default::default(),
             ))

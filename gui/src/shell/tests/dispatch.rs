@@ -27,7 +27,7 @@ fn swapping_lists_preserves_each_list_cursor(cx: &mut TestAppContext) {
     shell.update(cx, |shell, cx| {
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                tree,
+                &tree,
                 "r",
                 Default::default(),
             ))
@@ -341,7 +341,7 @@ fn the_file_verbs_say_so_where_they_cannot_act(cx: &mut TestAppContext) {
         let host = Rc::new(Host::new());
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                tree,
+                &tree,
                 "",
                 Default::default(),
             ))

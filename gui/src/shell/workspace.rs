@@ -117,12 +117,7 @@ impl DevShell {
     /// otherwise the frame clones three refcounts.
     pub(crate) fn status_leading(&self, cx: &mut Context<Self>) -> Vec<SharedString> {
         let staged: u32 = match self.panes.get("files") {
-            Some(Screen::Files { view, .. }) => view
-                .read(cx)
-                .counts()
-                .values()
-                .map(|(staged, _)| staged)
-                .sum(),
+            Some(Screen::Files { view, .. }) => view.read(cx).staged_hunks(),
             _ => 0,
         };
         let head = self.panes.get("branches").and_then(|screen| {
@@ -168,12 +163,12 @@ impl DevShell {
     pub(crate) fn files_staged(
         &self,
         cx: &mut Context<Self>,
-    ) -> (Vec<views::files::StagedFile>, u32) {
+    ) -> (std::rc::Rc<Vec<views::files::StagedFile>>, u32) {
         let Some(screen) = self.panes.get("files").cloned() else {
-            return (Vec::new(), 0);
+            return (std::rc::Rc::new(Vec::new()), 0);
         };
         let Screen::Files { view, .. } = screen else {
-            return (Vec::new(), 0);
+            return (std::rc::Rc::new(Vec::new()), 0);
         };
         let view = view.read(cx);
         (view.staged_summary(), view.staged_hunks())

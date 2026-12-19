@@ -242,7 +242,7 @@ fn staging_everything_when_there_is_nothing_says_so_and_queues_nothing(cx: &mut 
         };
         view.update(cx, |f, cx| {
             f.replace_prepared(
-                crate::views::files::prepare(Status::default(), "r", Default::default()),
+                crate::views::files::prepare(&Status::default(), "r", Default::default()),
                 &config::host(cx),
             );
         });

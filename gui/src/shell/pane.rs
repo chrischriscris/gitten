@@ -571,7 +571,7 @@ impl Screen {
                             &over,
                             &loaded.status,
                         );
-                        let prepared = views::files::prepare(loaded.status, &loaded.label, counts);
+                        let prepared = views::files::prepare(&loaded.status, &loaded.label, counts);
                         Ok((prepared.label.clone(), prepared))
                     },
                     |v, prepared, host, cx| {

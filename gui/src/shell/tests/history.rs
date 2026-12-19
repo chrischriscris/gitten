@@ -540,7 +540,7 @@ fn a_conflicted_revert_says_what_git_said_and_shows_what_it_left(cx: &mut TestAp
         cx.set_global(config::Active(Rc::new(Host::new())));
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "r",
                 Default::default(),
             ))
@@ -598,7 +598,7 @@ fn a_conflicted_cherry_pick_says_what_git_said_and_shows_what_it_left(cx: &mut T
         cx.set_global(config::Active(Rc::new(Host::new())));
         let files = cx.new(|_| {
             crate::views::files::Files::from_prepared(crate::views::files::prepare(
-                Status::default(),
+                &Status::default(),
                 "r",
                 Default::default(),
             ))

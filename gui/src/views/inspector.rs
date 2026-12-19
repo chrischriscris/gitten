@@ -36,7 +36,7 @@ pub(crate) type Dispatch = Rc<dyn Fn(&str, &mut App)>;
 pub(crate) struct InspectorDeps {
     pub summary: Option<Entity<Input>>,
     pub description: Option<Entity<Input>>,
-    pub staged: Vec<StagedFile>,
+    pub staged: Rc<Vec<StagedFile>>,
     pub staged_hunks: u32,
     /// Whether the Commit button may fire: staged content *and* a
     /// non-whitespace summary. `None` also carries the reason, said aloud
