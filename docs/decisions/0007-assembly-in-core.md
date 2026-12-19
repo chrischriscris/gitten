@@ -6,12 +6,12 @@
 ## Context
 
 Clipping, the intraline pass and the syntax pass were written inside
-`views/diff.rs`. Within the same sitting the loop had been copy-pasted into
-`examples/bench.rs` and `examples/paint.rs` — and only the shell's copy clipped or
+`views/diff.rs` in `gui/src/`. Within the same sitting the loop had been copy-pasted into
+`examples/bench.rs` and `examples/paint.rs` — and only the window's copy clipped or
 intraline-diffed, so the two examples were quietly measuring and painting
 something the app does not do.
 
-`AGENTS.md` already said: *don't put logic in `shell/` that `cli/` would have to
+`AGENTS.md` already said: *don't put logic in `gui/` that `cli/` would have to
 duplicate.* Three copies existed before anyone wrote a `cli/`.
 
 ## Decision
@@ -38,9 +38,9 @@ reporting 237 ms for the syntax pass alone and calling that the cost.
 
 ## Consequences
 
-`prepare` returns owned `String`s and two `Vec`s per line, which the shell then
+`prepare` returns owned `String`s and two `Vec`s per line, which the window then
 moves into rows: the same allocation count as before, no copies added.
 
 The boundary test is now cheap to run: `paint.rs` draws a real diff — clipped,
 intraline-marked, syntax-coloured, themed — and contains no pipeline code. When
-that stops being true, logic has leaked back into the shell.
+that stops being true, logic has leaked back into the window.

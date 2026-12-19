@@ -91,7 +91,7 @@ Windows is not a target and not a promise.
 ## Git
 
 `gitten-git` is the acquisition layer — the only crate that talks to a repository.
-`core` stays pure and does no I/O; `shell` does no I/O either. Both views take
+`core` stays pure and does no I/O; `gui` does no I/O either. Both views take
 already-loaded data, which is also why they are trivial to test and to drop into
 a pane.
 

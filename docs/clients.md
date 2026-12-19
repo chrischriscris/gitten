@@ -149,7 +149,7 @@ configure, which is the exact thing this module exists to prevent. A wheel's
 platform position can travel beside that key so a client with panes chooses the
 recipient after resolving the binding. A mouse *position* is not itself a key
 and is not here; it belongs to whatever was pointed at, and
-`gitten-tui/src/main.rs` is what a client routing one looks like.
+`tui/src/main.rs` is what a client routing one looks like.
 
 ### What `Keymap` will not do
 

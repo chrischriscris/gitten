@@ -101,6 +101,96 @@ hits=${hits%$'\n'}
   "Split it by concern. gui/src has no exemptions; oversized files in other crates that predate the rule are exempt by name in tools/lint.sh." \
   "$hits"
 
+# 7. Docs point at files that exist. A dead path is worse than none: the
+#    reader follows it and finds nothing, and a rename leaves the doc behind.
+#    Only repo files count — a crate-relative `views/diff.rs` or a module
+#    table's `align.rs` resolves if some path ends in it, and `plans/` is
+#    historical and skipped.
+docs=(AGENTS.md CLAUDE.md)
+while IFS= read -r f; do docs+=("$f"); done < <(find docs -type f -name '*.md' | sort)
+repo_files=$(git ls-files --cached --others --exclude-standard 2>/dev/null \
+  | grep -E '\.(rs|md|toml|sh)$' || true)
+if [ -z "$repo_files" ]; then
+  repo_files=$(find . -path ./target -prune -o -path ./.git -prune -o \
+    -type f \( -name '*.rs' -o -name '*.md' -o -name '*.toml' -o -name '*.sh' \) \
+    -print | sed 's|^\./||')
+fi
+records=$(awk '
+  {
+    rest = $0
+    while (match(rest, /`[^`]+`/)) {
+      next_rest = substr(rest, RSTART + RLENGTH)
+      span = substr(rest, RSTART + 1, RLENGTH - 2)
+      s = span
+      while (match(s, /[A-Za-z0-9_.\/~<>*{}$-]+/)) {
+        tok = substr(s, RSTART, RLENGTH)
+        if (tok ~ /[A-Za-z0-9_].*\.(rs|md|toml|sh)$/)
+          print FILENAME "\t" FNR "\tcode\t" tok
+        s = substr(s, RSTART + RLENGTH)
+      }
+      rest = next_rest
+    }
+    rest = $0
+    while (match(rest, /\]\([^)]+\)/)) {
+      next_rest = substr(rest, RSTART + RLENGTH)
+      target = substr(rest, RSTART + 2, RLENGTH - 3)
+      sub(/[[:space:]].*/, "", target)
+      print FILENAME "\t" FNR "\tlink\t" target
+      rest = next_rest
+    }
+  }
+' "${docs[@]}" 2>/dev/null)
+hits=""
+dir=.
+cur=""
+while IFS=$'\t' read -r doc line kind tok; do
+  if [ "$doc" != "$cur" ]; then
+    cur=$doc
+    dir=.
+    case "$doc" in */*) dir=${doc%/*} ;; esac
+  fi
+  [ -z "$tok" ] && continue
+  case "$tok" in
+    *://*|//*|*'*'*|*'<'*|*'{'*|*'}'*|*'$'*|*'~'*) continue ;;
+  esac
+  if [ "$kind" = link ]; then
+    case "$tok" in
+      '#'*|'mailto:'*) continue ;;
+    esac
+    target=${tok%%#*}
+    target=${target%%\?*}
+    case "$target" in
+      *.rs|*.md|*.toml|*.sh) ;;
+      *) continue ;;
+    esac
+    [ -e "$dir/$target" ] && continue
+    hits="$hits$doc:$line: link $target"$'\n'
+    continue
+  fi
+  case "$tok" in
+    ./*)
+      { [ -e "$tok" ] || [ -e "$dir/$tok" ]; } && continue
+      hits="$hits$doc:$line: $tok"$'\n'
+      ;;
+    ../*)
+      [ -e "$dir/$tok" ] && continue
+      hits="$hits$doc:$line: $tok"$'\n'
+      ;;
+    /*|~*) ;;
+    plans/*|gitten.toml) ;;
+    *)
+      case $'\n'"$repo_files"$'\n' in
+        *$'\n'"$tok"$'\n'*|*"/$tok"$'\n'*) ;;
+        *) hits="$hits$doc:$line: $tok"$'\n' ;;
+      esac
+      ;;
+  esac
+done <<< "$records"
+hits=${hits%$'\n'}
+[ -n "$hits" ] && fail "a doc points at a file that does not exist" \
+  "Point the sentence at the file that holds it now, or reword it; a path in backticks or a link must be real (docs/README.md, \"Write what is\")." \
+  "$hits"
+
 if [ "$FAILED" -eq 0 ]; then
   printf '\033[2mlint: clean\033[0m\n'
 fi

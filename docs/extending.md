@@ -108,7 +108,7 @@ Last route wins. `set_fallback` replaces the scanner for everything unrouted.
 The crate holding your implementation carries its own dependencies; none of them
 reach `core`.
 
-`Markdown` in `core/syntax.rs` is exactly this, and is the built-in proof the
+`Markdown` in `core/src/syntax.rs` is exactly this, and is the built-in proof the
 route is real.
 
 The contract, in full: ranges index their own line, are sorted, never overlap, and
@@ -418,11 +418,11 @@ only added to. An unknown `[diff] layout` opens the first entry and says so —
 falling back rather than failing, because the file is live-reloaded and a typo must
 not leave you with no diff.
 
-**A registered layout appears in the title-bar picker with no further work**, and
-so does a registered algorithm. That is the property to preserve: the pickers in
-`controls.rs` are a pure function of a list of names and an index, so a seam with
-a registry gets a control for free. If a new seam needs a control written for it
-by hand, the seam is the wrong shape — see
+**A registered layout appears in the settings window with no further work**, and
+so does a registered algorithm. That is the property to preserve: the rows in
+`gui/src/settings.rs` are built from the registries and the current index, so a
+seam with a registry gets a row for free. If a new seam needs a row written for
+it by hand, the seam is the wrong shape — see
 [decisions/0015](decisions/0015-title-bar-controls-are-hand-rolled.md).
 
 Two things to know before writing one:

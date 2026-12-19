@@ -126,8 +126,8 @@ per frame is a refcount bump.
 `flex_1()` zeroes the growth — split halves are `flex_1` **and** `min_w(0)`, and
 it is the pair that keeps them from shearing, not either one. A `subscribe`
 callback runs **inside an update of the subscriber**, so a callback that updates
-its own subscriber re-enters it and aborts the process (`entity_map.rs`, "cannot
-update X while it is already being updated"); reach for `cx.defer` past the
+its own subscriber re-enters it and aborts the process (GPUI's entity map,
+"cannot update X while it is already being updated"); reach for `cx.defer` past the
 effect cycle instead. The same shape bites through focus: a floating field that
 focuses itself from its own `render` never tells the frame loop, so on the frame
 it disappears nothing takes the keyboard back and the window answers no key at

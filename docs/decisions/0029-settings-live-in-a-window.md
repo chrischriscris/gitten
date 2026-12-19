@@ -20,7 +20,7 @@ the keymap is a mouse surface.
 
 ## Decision
 
-`,` opens a **"gitten — Settings" GPUI window** (`shell/src/settings_window.rs`);
+`,` opens a **"gitten — Settings" GPUI window** (`gui/src/settings_window.rs`);
 a second open activates instead of duplicating, tracked in an app-global
 handle. The window carries its own fixed key context — the `settings` mode
 alone, plus `input` while the search field holds focus — so the shipped
@@ -49,7 +49,7 @@ workspace, found here the way it is always found: as a borrow panic in a test.
 
 ## Evidence
 
-`cargo test -p gitten-shell`: 391 pass, including `the_settings_command_opens_one_window`
+`cargo test -p gitten-gui`: 391 pass, including `the_settings_command_opens_one_window`
 (one window after `,`, still one after a second `,`) and the `settings` /
 `settings_window` unit tests (row teaching, filter words, flat address
 space ending on the file fallback). `cargo clippy --workspace --all-targets
@@ -62,7 +62,7 @@ untouched by this.)
 **The overlay is deleted.** `settings::overlay`, the shell's `settings` /
 `settings_sel` / `settings_scroll` state, its mode-stack arm, its key and
 wheel routing and its render block go with it. The help and message overlays
-keep their shape through the new `shell/src/modal.rs` — one scrim, one box,
+keep their shape through the new `gui/src/modal.rs` — one scrim, one box,
 whoever's content — instead of each drawing it.
 
 **New surface, same contract.** Search narrows rows across sections;

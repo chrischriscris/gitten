@@ -26,9 +26,9 @@ except the acquisition, which the client schedules itself through the same
 ordering. A client with nothing to draw first takes `go()` and never sees
 `Configured` — the TUI is unchanged.
 
-`shell/src/main.rs` holds the `Launch` enum: `Ready(Started)` and
+`gui/src/main.rs` holds the `Launch` enum: `Ready(Started)` and
 `Skeleton(Configured)`. An explicit repository launch takes Skeleton — the
-window opens on empty screens registered one generation below the shell's,
+window opens on empty screens registered one generation below the main's,
 sidebar panes in a loading shape (header label `STARTUP_LOADING`), the saved
 session row riding `pending_restore` — and one background wave acquires and
 fills everything. Nothing about the wave is new: it is the same `refresh_stale`
@@ -60,7 +60,7 @@ generation guard already exists to end.
 
 ## Evidence
 
-`GITTEN_START_QUIT=1 GITTEN_START_LOG=1 ./target/release/gitten-shell commits .`
+`GITTEN_START_QUIT=1 GITTEN_START_LOG=1 ./target/release/gitten-gui commits .`
 — the harness this repo's measurement page said existed and was unrecorded.
 This repo, release, M1 Pro, medians of 12 ABBA-interleaved runs a side: GUI
 time-to-interactive ~357 ms → ~282 ms, and the startup-done mark 107 → 80 ms,

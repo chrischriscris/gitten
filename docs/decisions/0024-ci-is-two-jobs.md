@@ -20,7 +20,7 @@ One workflow, `.github/workflows/check.yml`, two jobs, both ubuntu:
 - **linux** — `cargo check --workspace --all-targets` with the packages a Linux
   GPUI build needs. This is the enforcement of the Linux rule; nothing else
   checks it between writing a macOS-ism and pushing it. The same job runs
-  `gitten-shell`'s headless GPUI tests after the check: they open no real window,
+  `gitten-gui`'s headless GPUI tests after the check: they open no real window,
   but need the native packages available when their dependencies are built.
 
 Both jobs use `--locked`, because `Cargo.lock` is committed and a push without

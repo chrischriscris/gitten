@@ -20,7 +20,8 @@ the exception arguable rather than silent.
 
 ## Decision
 
-`shell/src/controls.rs` — one `Picker`: a label, the value it holds, the
+A hand-rolled picker module (since deleted; see
+[0028](0028-settings-live-in-a-panel.md)) — one `Picker`: a label, the value it holds, the
 registered alternatives, and an enabled flag. `DevShell` draws two of them and
 owns the one field that says which is open.
 

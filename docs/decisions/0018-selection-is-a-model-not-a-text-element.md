@@ -131,7 +131,7 @@ is `copy.sha` and friends: a command per field, not a drag.
 
 ## Consequences
 
-**`shell` uses `core`'s `RowRef` and `Ordered` now.** It had field-identical
+**`gui` uses `core`'s `RowRef` and `Ordered` now.** It had field-identical
 copies of both; `core::select` speaks the real ones. Its `expand` is still its
 own, because a `Rows` returns an `AnyElement` and so cannot be a `Present` —
 which remains the reason for the last row-flattening duplicate in the tree.
@@ -151,7 +151,7 @@ it.
 
 ## Evidence
 
-`cargo test -p gitten-core select` and `cargo test -p gitten-shell`. The tests worth
+`cargo test -p gitten-core select` and `cargo test -p gitten-gui`. The tests worth
 knowing about, because each is a bug that was available:
 
 - a wrapped line copies **once**, without the break

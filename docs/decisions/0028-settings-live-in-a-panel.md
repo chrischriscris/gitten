@@ -7,8 +7,8 @@
 ## Context
 
 The title strip carried five pickers — layout, wrap, algorithm, whitespace,
-theme — and five was already too many for 44 pixels. The tier logic in
-`shell/src/controls.rs` collapsed them into one composed menu on narrow
+theme — and five was already too many for 44 pixels. The title strip's controls
+module collapsed them into one composed menu on narrow
 windows, and every sixth knob would have needed the same budget arithmetic
 again. [0015](0015-title-bar-controls-are-hand-rolled.md) called the strip
 *the interim answer* and named the real one: a settings panel.
@@ -20,7 +20,7 @@ panel with no confirmation — and that is wrong the moment the panel exists.
 
 ## Decision
 
-`shell/src/settings.rs` — one panel, fifteen rows in six sections, opened by
+`gui/src/settings.rs` — one panel, fifteen rows in six sections, opened by
 `,`, the title strip's gear button, or the menu bar's `Settings…` (`Cmd-,`).
 Every row applies live through the route its picker took, and every change is
 also written back to `gitten.toml` as the new default. The panel *is* the
@@ -65,7 +65,7 @@ and key order — and the watcher's reload converges on the same values.
 
 ## Consequences
 
-**`shell/src/controls.rs` is deleted.** The tier arithmetic, the composed
+**The title strip's controls module is deleted.** The tier arithmetic, the composed
 menu and the five triggers went with the strip; the backdrop moved to
 `menu.rs`, where the menus that still need it live. A picker registered
 tomorrow is a settings row, not a sixth trigger.

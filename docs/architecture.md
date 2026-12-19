@@ -52,7 +52,7 @@ because it compiles in a second and its tests need no window.
 | `runs.rs` | syntax tokens × intraline spans → one flat styled run list |
 | `select.rs` | what the mouse has selected: carets, the rows between them, and the copy |
 | `view.rs` | `Viewport`: the cursor, the top row, the margin, scrolling that is not a cursor move, and where a scrollbar's thumb goes |
-| `differ.rs` | the `Differ` trait, Histogram/Patience/Myers, whitespace relations, the indent heuristic, move detection, hunk assembly, routing |
+| `differ.rs` | the `Differ` trait, Histogram/Patience/Myers, whitespace relations, the indent heuristic, move detection, hunk assembly, routing, and the blob-OID diff cache |
 | `align.rs` | which removal sits opposite which addition, for a two-column view |
 | `prepared.rs` | a diff assembled into drawable rows: clip → intraline → syntax |
 | `markdown.rs` | a `.md` diff as blocks, with the markers cut and the ranges moved |
@@ -120,7 +120,7 @@ file's blobs are parsed and handed over as they arrive, and dropped before the
 next file's are read, so memory holds one file's content rather than the whole
 diff and a thousand-file request cannot fill both pipes and block forever.
 
-`examples/diffcheck.rs` is the headless check that the differs agree with git on
+`git/examples/diffcheck.rs` is the headless check that the differs agree with git on
 real history, and is run by `./check.sh`.
 
 ## gitten-app
@@ -166,7 +166,7 @@ The terminal. A cell grid, the presentations that fill it, and escape codes.
 | `term.rs` | the only module that touches `crossterm` |
 | `main.rs` | the event loop: a key, a command name, a method |
 
-`examples/dump.rs` prints one frame of either view to stdout, which is how it is
+`tui/examples/dump.rs` prints one frame of either view to stdout, which is how it is
 looked at without a terminal — and, because `Screen` is a `Vec<Cell>`, it is the
 one frontend whose *drawing* is unit-tested. See [terminal.md](terminal.md).
 
@@ -279,7 +279,7 @@ Two checks, both cheap to run against a diff:
 2. **A second frontend needs no logic of its own.** `examples/paint.rs` draws a
    real diff — clipped, intraline-marked, syntax-coloured, themed — in ANSI, and
    contains no pipeline code. When that stops being true, logic has leaked into
-   the shell. It has happened once already; see
+   the window. It has happened once already; see
    [decisions/0007](decisions/0007-assembly-in-core.md).
 
 ## Not built yet
@@ -299,9 +299,9 @@ Listed so nobody reads an intention as a description:
 - **Code hot reload.** The config file reloads *data* live, and `./dev` removes
   everything either side of a code rebuild — but the rebuild itself remains, 3–5 s.
   A dylib swap was investigated and rejected, and the reasons are specific enough
-  to be worth keeping: GPUI holds a thread-local element arena
-  (`window.rs:321`, a raw pointer, so a second copy allocates into nothing), a
-  process-wide entity id counter (`entity_map.rs:672`), and forty uses of
+  to be worth keeping: GPUI holds a thread-local element arena (a raw pointer, so
+  a second copy allocates into nothing), a process-wide entity id counter, and
+  forty uses of
   `TypeId::of` for global and entity lookup. A dylib that statically links its own
   gpui forks all three. The fix is making gpui a real `dylib` and building with
   `-C prefer-dynamic` the way Bevy does — possible, multi-day, and broken by every
@@ -314,9 +314,6 @@ Listed so nobody reads an intention as a description:
   macOS-only crate, OSC 52 for the clipboard — under that gate. What nobody
   has done is *develop* there, and `./dev bundle` is macOS-only on purpose,
   with no counterpart.
-- **A diff cache keyed by blob id.** Acquisition now yields the pair of object ids
-  that produced a diff, and a blob never changes, so the cache is possible. It is
-  not built.
 - **`\ No newline at end of file`.** Content is split into lines, so a file with
   and without a trailing newline produce the same list and the distinction is
   lost. Needs a per-side flag on `Pair` and somewhere in `DiffLine` for a note.
