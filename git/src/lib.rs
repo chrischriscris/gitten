@@ -2086,6 +2086,7 @@ impl Repo for Binary {
         // `--topo-order` lane assignment assumes, the same format, the rev
         // as raw bytes behind `--end-of-options`.
         let n = limit.to_string();
+        let format = format!("--format={LOG_FORMAT}");
         let bytes = run_bytes(
             &self.root,
             &[
@@ -2093,7 +2094,7 @@ impl Repo for Binary {
                 b"--topo-order",
                 b"-n",
                 n.as_bytes(),
-                LOG_FORMAT.as_bytes(),
+                format.as_bytes(),
                 b"--end-of-options",
                 revspec,
             ],
@@ -6114,6 +6115,29 @@ mod tests {
         let got = r.open().pairs("").unwrap();
         assert_eq!(paths(&got), vec!["has space.txt"]);
         assert_eq!(strs(&got[0].new), ["spaced"]);
+    }
+
+    #[test]
+    fn a_named_ref_log_reads_that_ref_and_nothing_else() {
+        // `log_at` once passed the format bare, so git took it for a
+        // revision and every branch drilldown failed.
+        let r = Scratch::new("log-at");
+        r.write("a.txt", b"a\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "base"]);
+        r.git(&["switch", "-qc", "topic"]);
+        r.write("b.txt", b"b\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "on topic"]);
+        r.git(&["switch", "-q", "main"]);
+
+        let commits = open(&r.0).log_at(b"topic", 10).expect("a ref's log");
+        let subjects: Vec<_> = commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["on topic", "base"]);
+        let ahead = open(&r.0)
+            .log_at(b"main..topic", 10)
+            .expect("a range's log");
+        assert_eq!(ahead.len(), 1);
     }
 
     #[test]
