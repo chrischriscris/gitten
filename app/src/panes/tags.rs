@@ -19,6 +19,7 @@
 
 use crate::panes::list::{Item, List};
 use gitten_core::refs::{RefName, Tag};
+use std::borrow::Cow;
 
 /// One flat row of the pane: one tag, flattened once per refresh and never
 /// per frame.
@@ -42,15 +43,15 @@ pub type Tags = List<Row, RefName>;
 impl Item<RefName> for Row {
     type Key = RefName;
 
-    fn key(&self) -> RefName {
-        self.name.clone()
+    fn key(&self) -> Option<RefName> {
+        Some(self.name.clone())
     }
 
     fn has_key(&self, key: &RefName) -> bool {
         &self.name == key
     }
 
-    fn search_text(&self) -> String {
+    fn search_text(&self) -> Cow<'_, str> {
         let mut text = self.name.to_string_lossy().into_owned();
         text.push_str("  ");
         text.push_str(&self.commit.chars().take(7).collect::<String>());
@@ -62,11 +63,11 @@ impl Item<RefName> for Row {
             (true, None) => text.push_str("(annotated, no message)"),
             (false, None) => text.push_str("(lightweight)"),
         }
-        text
+        Cow::Owned(text)
     }
 
-    fn arm_target(&self, _standing: Option<&RefName>) -> RefName {
-        self.name.clone()
+    fn arm_target(&self, _standing: Option<&RefName>) -> Option<RefName> {
+        Some(self.name.clone())
     }
 }
 

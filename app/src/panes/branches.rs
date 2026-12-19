@@ -10,23 +10,27 @@
 //! ordinal and whether git has it checked out in another worktree. Inks,
 //! glyphs and title-strip state stay in the clients.
 //!
-//! The row's identity across a refresh is the [`Target`] a verb aims at —
-//! raw bytes, never display text. Headings are furniture: the cursor never
-//! rests on one, and a refresh or filter that strands it on a heading steps
-//! off it. An armed delete is keyed on the same target and dies on every
-//! refresh — a yes addressed to yesterday's ref namespace is the accident
-//! the double press exists to prevent.
+//! The rows, cursor, filter, headings and refresh anchoring are the shared
+//! [`List`] beneath every pane; this module supplies the branch row and the
+//! thin wrapper for the pane's degraded-read warning and its delete/rebase
+//! arm (one shared [`Armed`] slot keyed by [`Target`]). Headings are
+//! furniture: the cursor never rests on one, and a refresh or filter that
+//! strands it on a heading steps off it. An armed delete is keyed on the same
+//! target and dies on every refresh — a yes addressed to yesterday's ref
+//! namespace is the accident the double press exists to prevent.
 //!
 //! A query keeps the heading of every group that still has a match, the
-//! group-aware filter the shared list primitives define; detached HEAD's
-//! text is searchable too, so a query naming it keeps it.
+//! group-aware filter the shared list model defines; detached HEAD's text is
+//! searchable too, so a query naming it keeps it.
 
-use gitten_core::list::{self, Armed};
+use crate::panes::list::{Item, List};
+use gitten_core::list;
 pub use gitten_core::refs::Target;
 use gitten_core::refs::{Branch, HeadState, RefName, RemoteBranch, Upstream};
-use gitten_core::view::Viewport;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::ops::{Deref, DerefMut};
 
 /// Which group a row sits under — the two halves of the ref namespace a
 /// panel draws.
@@ -154,6 +158,39 @@ impl Row {
     }
 }
 
+impl Item<Target> for Row {
+    type Key = Target;
+
+    fn is_heading(&self) -> bool {
+        matches!(self, Row::Heading { .. })
+    }
+
+    fn key(&self) -> Option<Target> {
+        self.target()
+    }
+
+    fn has_key(&self, key: &Target) -> bool {
+        self.matches_target(key)
+    }
+
+    fn search_text(&self) -> Cow<'_, str> {
+        match self {
+            Row::Detached { text, .. } => Cow::Borrowed(text),
+            Row::Local(l) => Cow::Borrowed(&l.text),
+            Row::Remote(r) => Cow::Borrowed(&r.label),
+            Row::Heading { .. } => Cow::Borrowed(""),
+        }
+    }
+
+    fn arm_target(&self, _standing: Option<&Target>) -> Option<Target> {
+        self.target()
+    }
+
+    fn matches_arm(&self, target: &Target) -> bool {
+        self.matches_target(target)
+    }
+}
+
 /// [`Branch`]/[`RemoteBranch`]/[`HeadState`] flattened to rows, plus the
 /// header label.
 pub struct Prepared {
@@ -260,27 +297,28 @@ fn upstream_counts(u: &Upstream) -> (Option<String>, Option<String>, bool) {
     }
 }
 
-fn settle_shown(rows: &[Row], visible: &[usize], at: usize, dir: isize) -> usize {
-    list::settle_shown(rows, visible, Row::is_heading, at, dir)
-}
-
-/// The branches pane: flattened rows, a viewport, a filter and the delete
-/// waiting for its second press.
-///
-/// Its sections and its cursor's refusal to rest on a heading are why this is
-/// a model of its own beside [`List`], not a `List` bent out of shape.
+/// The branches pane: the shared sectioned [`List`] plus the pane's parked
+/// warning. Delete and rebase share its one `Armed<Target>` slot, exactly as
+/// before.
 pub struct Branches {
-    rows: Vec<Row>,
-    query: Option<String>,
-    visible: Vec<usize>,
-    pub view: Viewport,
-    pub armed: Armed<Target>,
-    /// How many of the rows are selectable — the status line's denominator
-    /// and the filter note's total.
-    total: usize,
+    list: List<Row, Target>,
     /// A degraded read's account, parked until the wave that produced it has
     /// landed. Behind a cell because the window reads it off `&Branches`.
     warning: Cell<Option<String>>,
+}
+
+impl Deref for Branches {
+    type Target = List<Row, Target>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl DerefMut for Branches {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
 }
 
 impl Branches {
@@ -288,20 +326,8 @@ impl Branches {
     /// is a state and not a failure. The cursor opens on the first row a
     /// verb can act on.
     pub fn from_rows(rows: Vec<Row>) -> Self {
-        let total = rows.iter().filter(|r| !r.is_heading()).count();
-        let visible = list::identity(&rows);
-        let mut view = Viewport::new();
-        view.set_len(rows.len());
-        if let Some(first) = rows.iter().position(|r| !r.is_heading()) {
-            view.go_to(first);
-        }
         Self {
-            rows,
-            query: None,
-            visible,
-            view,
-            armed: Armed::new(),
-            total,
+            list: List::from_rows(rows),
             warning: Cell::new(None),
         }
     }
@@ -318,141 +344,11 @@ impl Branches {
         Self::from_rows(prepare(local, remotes, head, taken, describe).rows)
     }
 
-    /// Every row as loaded, unfiltered.
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
-    }
-
-    /// The shown positions as source indices, ascending.
-    pub fn visible_indices(&self) -> &[usize] {
-        &self.visible
-    }
-
-    /// The row at a shown position — through the visible table, so a filtered
-    /// list addresses what is on screen.
-    pub fn row_at(&self, shown: usize) -> Option<&Row> {
-        list::shown(&self.rows, &self.visible, shown)
-    }
-
-    /// Whether there is no row at all.
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// How many rows survive the standing filter, headings included.
-    pub fn visible_len(&self) -> usize {
-        self.visible.len()
-    }
-
-    /// How many selectable rows the loaded list holds.
-    pub fn total(&self) -> usize {
-        self.total
-    }
-
-    pub fn filter_note(&self) -> Option<String> {
-        let shown = self
-            .visible
-            .iter()
-            .filter(|&&d| self.rows.get(d).is_some_and(|r| !r.is_heading()))
-            .count();
-        list::filter_note(self.query.as_deref(), shown, self.total)
-    }
-
-    // ----------------------------------------------------------------- search
-
-    pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
-    }
-
-    fn refilter(&mut self) {
-        self.visible = match &self.query {
-            Some(q) => list::search_rows(&self.rows, q, Row::is_heading, Row::search_text),
-            None => list::identity(&self.rows),
-        };
-        self.view.set_len(self.visible.len());
-    }
-
-    /// Sets the filter — once per keystroke, and never anywhere else. The
-    /// keyboard stays on the same branch it was on: anchored by the row's
-    /// verb target into the next result set wherever that branch survives,
-    /// clamped to a neighbouring row when it does not, and settled off a
-    /// heading. An empty (or whitespace-only) query is no query.
-    pub fn apply_query(&mut self, query: &str) {
-        let next = list::normalize_query(query);
-        if self.query == next {
-            return;
-        }
-        let anchored = self.current_row().and_then(Row::target);
-        self.query = next;
-        self.refilter();
-        self.armed.disarm();
-        let cursor = anchored
-            .and_then(|target| {
-                self.visible
-                    .iter()
-                    .position(|&d| self.rows.get(d).is_some_and(|r| r.matches_target(&target)))
-            })
-            .unwrap_or_else(|| self.view.cursor().min(self.visible.len().saturating_sub(1)));
-        let settled = settle_shown(&self.rows, &self.visible, cursor, 1);
-        self.view.go_to(settled);
-    }
-
-    /// The next — or previous — matching row, wrapping over the entries of
-    /// the filtered list (never a heading). With no filter standing it does
-    /// nothing.
-    pub fn next_match(&mut self, by: isize) {
-        if self.query.is_none() || self.visible.is_empty() {
-            return;
-        }
-        let matches: Vec<usize> = self
-            .visible
-            .iter()
-            .copied()
-            .filter(|&d| self.rows.get(d).is_some_and(|r| !r.is_heading()))
-            .collect();
-        if matches.is_empty() {
-            return;
-        }
-        let at = self.view.cursor();
-        let pos = matches
-            .iter()
-            .position(|&m| m == at)
-            .or_else(|| matches.iter().position(|&m| m > at))
-            .unwrap_or(0);
-        let next = list::wrap_index(pos, by, matches.len());
-        self.armed.disarm();
-        self.view.go_to(matches[next]);
-    }
-
-    /// Takes the filter off. The one door `search.clear` opens.
-    pub fn clear_search(&mut self) {
-        self.apply_query("");
-    }
-
     /// Swaps in refreshed rows, keeping the keyboard on its branch by verb
     /// target (raw bytes, never display text). A refresh disarms any delete
     /// first, and a vanished anchor settles off a heading.
     pub fn replace_rows(&mut self, rows: Vec<Row>) {
-        self.armed.disarm();
-        let old = self.view;
-        let anchored = self
-            .visible
-            .get(old.cursor())
-            .and_then(|&d| self.rows.get(d))
-            .and_then(Row::target);
-        self.rows = rows;
-        self.total = self.rows.iter().filter(|r| !r.is_heading()).count();
-        self.refilter();
-        self.view.scroll_to(old.top());
-        let cursor = anchored
-            .and_then(|target| {
-                self.visible
-                    .iter()
-                    .position(|&d| self.rows.get(d).is_some_and(|r| r.matches_target(&target)))
-            })
-            .unwrap_or_else(|| old.cursor().min(self.visible.len().saturating_sub(1)));
-        let settled = settle_shown(&self.rows, &self.visible, cursor, 1);
-        self.view.go_to(settled);
+        self.list.replace_rows(rows);
     }
 
     /// Swaps in a refreshed repository read.
@@ -466,176 +362,34 @@ impl Branches {
         self.replace_rows(prepare(local, remotes, head, taken, "").rows);
     }
 
-    // ------------------------------------------------------------- the viewport
-
-    pub fn set_scrolloff(&mut self, rows: usize) {
-        self.view.set_scrolloff(rows);
+    /// A press at a row offset inside the pane, through the shared list.
+    pub fn press(&mut self, row: usize) {
+        self.list.press(row);
     }
 
-    pub fn set_height(&mut self, height: usize) {
-        self.view.set_height(height);
-    }
-
-    pub fn cursor(&self) -> usize {
-        self.view.cursor()
-    }
-
-    pub fn top(&self) -> usize {
-        self.view.top()
-    }
-
-    /// The row the keyboard is on, through the visible table.
-    pub fn current_row(&self) -> Option<&Row> {
-        self.row_at(self.view.cursor())
+    /// A click at a shown position always drops the arm and snaps a heading
+    /// forward like a key.
+    pub fn select_row(&mut self, shown: usize) {
+        self.list.go_to(shown);
     }
 
     /// What the keyboard is on, as verbs aim at it.
     pub fn current(&self) -> Option<Target> {
-        self.current_row().and_then(Row::target)
+        self.list.current_row().and_then(Row::target)
     }
-
-    /// One move of the cursor, past whatever heading it lands on, and the arm
-    /// it drops.
-    pub fn move_by(&mut self, by: isize) {
-        self.view.move_by(by);
-        if by != 0 {
-            let at = self.view.cursor();
-            let settled = settle_shown(&self.rows, &self.visible, at, by.signum());
-            if settled != at {
-                self.view.go_to(settled);
-            }
-        }
-        self.armed.disarm();
-    }
-
-    pub fn down(&mut self) {
-        self.move_by(1);
-    }
-
-    pub fn up(&mut self) {
-        self.move_by(-1);
-    }
-
-    pub fn page(&mut self, pages: isize) {
-        self.view.page(pages);
-        if pages != 0 {
-            let at = self.view.cursor();
-            let settled = settle_shown(&self.rows, &self.visible, at, pages.signum());
-            if settled != at {
-                self.view.go_to(settled);
-            }
-        }
-        self.armed.disarm();
-    }
-
-    /// Scrolls the viewport without moving the cursor — the wheel. Disarms
-    /// when the list actually moved.
-    pub fn scroll_y(&mut self, by: isize) {
-        let before = self.view.top();
-        self.view.pan_by(by);
-        if self.view.top() != before {
-            self.armed.disarm();
-        }
-    }
-
-    pub fn to_top(&mut self) {
-        self.view.to_top();
-        let at = self.view.cursor();
-        let settled = settle_shown(&self.rows, &self.visible, at, 1);
-        if settled != at {
-            self.view.go_to(settled);
-        }
-        self.armed.disarm();
-    }
-
-    pub fn to_bottom(&mut self) {
-        self.view.to_bottom();
-        let at = self.view.cursor();
-        let settled = settle_shown(&self.rows, &self.visible, at, -1);
-        if settled != at {
-            self.view.go_to(settled);
-        }
-        self.armed.disarm();
-    }
-
-    // ---------------------------------------------------------------- the mouse
-
-    /// A press at a row offset inside the pane. A press on another row takes
-    /// the armed question's row out from under it; a press on the same row
-    /// leaves the question standing.
-    pub fn press(&mut self, row: usize) {
-        let Some(shown) = self.view.row_at(row) else {
-            return;
-        };
-        let from = self.view.cursor();
-        self.view.go_to(shown);
-        let dir = if shown >= from { 1 } else { -1 };
-        let at = self.view.cursor();
-        let settled = settle_shown(&self.rows, &self.visible, at, dir);
-        if settled != at {
-            self.view.go_to(settled);
-        }
-        self.disarm_if_row_moved(settled);
-    }
-
-    /// A click at a shown position (the window's list closure has the shown
-    /// index, not a row offset). Always drops the arm — every click is a
-    /// movement of attention — and snaps a heading forward like a key.
-    pub fn select_row(&mut self, shown: usize) {
-        self.view.go_to(shown);
-        let at = self.view.cursor();
-        let settled = settle_shown(&self.rows, &self.visible, at, 1);
-        if settled != at {
-            self.view.go_to(settled);
-        }
-        self.armed.disarm();
-    }
-
-    fn disarm_if_row_moved(&mut self, shown: usize) {
-        let at = self.row_at(shown).and_then(Row::target);
-        self.armed.disarm_unless(at.as_ref());
-    }
-
-    // ------------------------------------------------------------------ the arm
 
     /// Arms — or confirms — a delete of this exact target. First call asks
     /// (returns false); second call on the same target spends the arm and
     /// acts (returns true); anything else re-arms and asks again.
     pub fn confirm_or_arm_delete(&mut self, target: &Target) -> bool {
-        self.armed.confirm_or_arm(target.clone())
+        self.list.confirm_or_arm(target.clone())
     }
 
     /// The same dance for `commits.rebase-onto`, over the one arm slot the
     /// pane holds: arming anything else moves the question.
     pub fn confirm_or_arm_rebase(&mut self, target: &Target) -> bool {
-        self.armed.confirm_or_arm(target.clone())
+        self.list.confirm_or_arm(target.clone())
     }
-
-    /// Drops the question, whatever it was about.
-    pub fn disarm(&mut self) {
-        self.armed.disarm();
-    }
-
-    /// Whether a delete is waiting for its second press.
-    pub fn armed_row(&self) -> Option<Target> {
-        self.armed.get().cloned()
-    }
-
-    /// The shown position of the armed row, found per frame by borrow.
-    pub fn armed_shown(&self) -> Option<usize> {
-        self.armed.position_in(
-            self.visible.iter().map(|&d| &self.rows[d]),
-            |row, target| row.matches_target(target),
-        )
-    }
-
-    /// The source position of the armed row, for a paint that walks rows.
-    pub fn armed_source(&self) -> Option<usize> {
-        self.armed
-            .position_in(self.rows.iter(), |row, target| row.matches_target(target))
-    }
-
-    // ------------------------------------------------------------------ the copy
 
     /// What `copy.selection` copies here: the row the keyboard is on, as git
     /// would spell it — the bare refname, or the joined `remote/branch`. A
@@ -878,7 +632,7 @@ mod tests {
         b.down();
         assert_eq!(b.current(), Some(Target::Local(RefName::from("main"))));
         assert_eq!(b.cursor_text(), "main");
-        assert!(b.rows[0].matches_target(&Target::Detached));
+        assert!(b.rows()[0].matches_target(&Target::Detached));
         b.down();
         assert_eq!(
             b.current(),

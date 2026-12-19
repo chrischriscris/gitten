@@ -17,6 +17,7 @@
 use crate::panes::list::{Item, List};
 use gitten_core::list;
 use gitten_core::refs::{Stash, StashId};
+use std::borrow::Cow;
 
 /// Spells the address the way git does, once, at flatten.
 pub fn title(index: usize) -> String {
@@ -45,26 +46,26 @@ pub type Stashes = List<Row, StashId>;
 impl Item<StashId> for Row {
     type Key = String;
 
-    fn key(&self) -> String {
-        self.commit.clone()
+    fn key(&self) -> Option<String> {
+        Some(self.commit.clone())
     }
 
     fn has_key(&self, key: &String) -> bool {
         &self.commit == key
     }
 
-    fn search_text(&self) -> String {
+    fn search_text(&self) -> Cow<'_, str> {
         // The union of what both clients searched before the share: the
         // terminal always matched the address beside the message, the
         // window matched the message alone.
-        format!("{} {}", self.title, self.message)
+        Cow::Owned(format!("{} {}", self.title, self.message))
     }
 
-    fn arm_target(&self, _standing: Option<&StashId>) -> StashId {
-        StashId {
+    fn arm_target(&self, _standing: Option<&StashId>) -> Option<StashId> {
+        Some(StashId {
             index: self.index,
             commit: self.commit.clone(),
-        }
+        })
     }
 }
 

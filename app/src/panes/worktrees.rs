@@ -16,6 +16,7 @@
 
 use crate::panes::list::{Item, List};
 use gitten_core::worktrees::Worktree;
+use std::borrow::Cow;
 
 /// One flat row of the pane: one checkout, flattened once per refresh and
 /// never per frame.
@@ -47,15 +48,15 @@ pub type Worktrees = List<Row, (Vec<u8>, bool)>;
 impl Item<(Vec<u8>, bool)> for Row {
     type Key = Vec<u8>;
 
-    fn key(&self) -> Vec<u8> {
-        self.path.clone()
+    fn key(&self) -> Option<Vec<u8>> {
+        Some(self.path.clone())
     }
 
     fn has_key(&self, key: &Vec<u8>) -> bool {
         &self.path == key
     }
 
-    fn search_text(&self) -> String {
+    fn search_text(&self) -> Cow<'_, str> {
         let mut text = String::from_utf8_lossy(&self.path).into_owned();
         text.push_str("  ");
         match (self.bare, self.branch.as_deref()) {
@@ -86,15 +87,15 @@ impl Item<(Vec<u8>, bool)> for Row {
         if self.here {
             text.push_str("  (this checkout)");
         }
-        text
+        Cow::Owned(text)
     }
 
-    fn arm_target(&self, standing: Option<&(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
+    fn arm_target(&self, standing: Option<&(Vec<u8>, bool)>) -> Option<(Vec<u8>, bool)> {
         // The comparison keeps the standing arm's own force flag: a press
         // on the armed row answers its question as it was asked — forced
         // or not — and a different row, or attention on nothing, drops it.
         let force = standing.is_some_and(|(_, force)| *force);
-        (self.path.clone(), force)
+        Some((self.path.clone(), force))
     }
 
     fn arm_survives(armed: &(Vec<u8>, bool), rows: &[Row]) -> bool {

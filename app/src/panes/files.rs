@@ -5,21 +5,21 @@
 //! heading and anchors by `(section, path)` across a refresh and a filter, a
 //! `/` filter that keeps the non-empty section headings over its matches, a
 //! two-press discard arm, and the target getters the shared repository verbs
-//! ask for. Each row carries the raw [`PathBytes`] a verb aims at beside the
-//! display strings and the directory split computed once at flatten.
+//! ask for. The list mechanics live in the shared [`List`]; this module
+//! supplies the file rows and the files-only projections clients draw beside
+//! them — stage fractions, per-path hunk counts, the staged summary and the
+//! optional directory-grouped view.
 //!
-//! The stage fractions, the per-path hunk counts, the staged summary and the
-//! optional directory-grouped projection are pure data derived here too, so
-//! a client that draws them does not derive a second answer. Colours and
-//! wording stay in the clients: the terminal inks a row by its mark and the
-//! window by its section.
+//! Colours and wording stay in the clients: the terminal inks a row by its
+//! mark and the window by its section.
 
+use crate::panes::list::{Item, List};
 use gitten_core::groups::StageFraction;
-use gitten_core::list::{self, conflict_letters, Armed, Mark};
-use gitten_core::search::TextIndex;
+use gitten_core::list::{self, conflict_letters, Mark};
 use gitten_core::status::{PathBytes, Status};
-use gitten_core::view::Viewport;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 
 /// One flat row of the pane: a section heading or one file.
 ///
@@ -44,6 +44,49 @@ impl Entry {
     /// verb can aim or the cursor can rest.
     pub fn is_heading(&self) -> bool {
         matches!(self, Entry::Heading { .. })
+    }
+}
+
+impl Item<(Section, PathBytes)> for Entry {
+    type Key = (Section, PathBytes);
+
+    fn is_heading(&self) -> bool {
+        matches!(self, Entry::Heading { .. })
+    }
+
+    fn key(&self) -> Option<(Section, PathBytes)> {
+        match self {
+            Entry::File(f) => Some((f.section, f.path.clone())),
+            Entry::Heading { .. } => None,
+        }
+    }
+
+    fn has_key(&self, key: &(Section, PathBytes)) -> bool {
+        matches!(
+            self,
+            Entry::File(f) if f.section == key.0 && f.path == key.1
+        )
+    }
+
+    fn search_text(&self) -> Cow<'_, str> {
+        match self {
+            Entry::File(f) => Cow::Borrowed(f.path_text.as_str()),
+            Entry::Heading { .. } => Cow::Borrowed(""),
+        }
+    }
+
+    fn arm_target(&self, _standing: Option<&(Section, PathBytes)>) -> Option<(Section, PathBytes)> {
+        match self {
+            Entry::File(f) => Some((f.section, f.path.clone())),
+            Entry::Heading { .. } => None,
+        }
+    }
+
+    fn matches_arm(&self, target: &(Section, PathBytes)) -> bool {
+        matches!(
+            self,
+            Entry::File(f) if f.section == target.0 && f.path == target.1
+        )
     }
 }
 
@@ -299,26 +342,6 @@ pub fn prepare(status: &Status, describe: &str, counts: HashMap<Vec<u8>, (u32, u
     }
 }
 
-fn is_heading(e: &Entry) -> bool {
-    e.is_heading()
-}
-
-/// What a query can match: a file's whole shown path — dir plus name, the
-/// string the row draws. A heading folds to empty so a non-empty query never
-/// names one; it survives a filter only while a file under it does.
-fn entry_text(e: &Entry) -> &str {
-    match e {
-        Entry::File(f) => &f.path_text,
-        Entry::Heading { .. } => "",
-    }
-}
-
-fn settle_view(rows: &[Entry], visible: &[usize], view: &mut Viewport, from: usize) {
-    view.settle(from, |i| {
-        list::selectable_shown(rows, visible, is_heading, i)
-    });
-}
-
 /// One row of the directory-grouped projection: a directory heading, or one
 /// file addressed by its position in the pane's `visible` index — the same
 /// space the cursor, the anchor and the filter already address.
@@ -415,35 +438,29 @@ fn derive_summary(
     (staged, (staged_hunks, total_hunks))
 }
 
-/// The working-tree pane model: flattened rows, a viewport, the standing
-/// filter, the discard arm and the pure derived data a client draws beside
-/// the rows.
+/// The working-tree pane model: the shared sectioned [`List`] plus the pure
+/// derived data a client draws beside the rows.
 pub struct Files {
-    rows: Vec<Entry>,
-    /// Every row's search text, folded once at load — headings fold to the
-    /// empty text, so a non-empty query can never name one.
-    search: TextIndex,
-    query: Option<String>,
-    /// Which source rows the viewport can see, ascending. Unfiltered it is
-    /// `0..len`; filtered it is the matching files plus the heading of every
-    /// group that still has one.
-    visible: Vec<usize>,
-    /// Whether the rows came from a successful status read. `false` after a
-    /// failed read: the pane opens anyway and draws as unavailable, and the
-    /// next successful refresh replaces it outright.
-    available: bool,
-    /// The cursor, the top row and the height. Shared with every client.
-    pub view: Viewport,
-    /// The target awaiting its second press. One slot — the shared [`Armed`];
-    /// arming a different row moves the question, never queues two.
-    pub armed: Armed<(Section, PathBytes)>,
+    list: List<Entry, (Section, PathBytes)>,
     changed: usize,
-    total_files: usize,
-    shown_files: usize,
     counts: HashMap<Vec<u8>, (u32, u32)>,
     staged: Vec<StagedFile>,
     hunks: (u32, u32),
     grouped: Option<GroupedRows>,
+}
+
+impl Deref for Files {
+    type Target = List<Entry, (Section, PathBytes)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl DerefMut for Files {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
 }
 
 impl Files {
@@ -465,27 +482,17 @@ impl Files {
             changed,
             counts,
         } = prepared;
-        let total_files = rows.iter().filter(|r| matches!(r, Entry::File(_))).count();
         let (staged, hunks) = derive_summary(&rows, &counts);
-        let search = TextIndex::new(rows.iter().map(entry_text));
+        let list = List::from_rows(rows);
         let mut this = Self {
-            rows,
-            search,
-            query: None,
-            visible: Vec::new(),
-            available: true,
-            view: Viewport::new(),
-            armed: Armed::new(),
+            list,
             changed,
-            total_files,
-            shown_files: total_files,
             counts,
             staged,
             hunks,
             grouped: want_grouped.then(GroupedRows::default),
         };
-        this.refilter();
-        settle_view(&this.rows, &this.visible, &mut this.view, 0);
+        this.rebuild_grouped();
         this
     }
 
@@ -494,16 +501,8 @@ impl Files {
     /// successful refresh replaces it outright.
     pub fn unavailable() -> Self {
         Self {
-            rows: Vec::new(),
-            search: TextIndex::new(Vec::<String>::new()),
-            query: None,
-            visible: Vec::new(),
-            available: false,
-            view: Viewport::new(),
-            armed: Armed::new(),
+            list: List::unavailable(),
             changed: 0,
-            total_files: 0,
-            shown_files: 0,
             counts: HashMap::new(),
             staged: Vec::new(),
             hunks: (0, 0),
@@ -511,56 +510,20 @@ impl Files {
         }
     }
 
-    /// Whether the tree was read at all.
-    pub fn available(&self) -> bool {
-        self.available
-    }
-
     /// Whether the tree was read and had nothing to say. A failed read is
     /// *not* clean, however empty its rows are.
     pub fn is_clean(&self) -> bool {
-        self.available && self.rows.is_empty()
-    }
-
-    /// Whether there is no row at all.
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// How many rows the standing filter shows, headings included.
-    pub fn visible_len(&self) -> usize {
-        self.visible.len()
-    }
-
-    /// Shown positions into the source rows, in draw order.
-    pub fn visible(&self) -> &[usize] {
-        &self.visible
-    }
-
-    /// The source row at a shown position — through the visible table, so a
-    /// filtered list addresses what is on screen.
-    pub fn row_at(&self, shown: usize) -> Option<&Entry> {
-        list::shown(&self.rows, &self.visible, shown)
+        self.list.available() && self.list.is_empty()
     }
 
     /// How many files the tree holds, headings excluded.
     pub fn total_files(&self) -> usize {
-        self.total_files
+        self.list.total()
     }
 
     /// How many distinct paths changed as of the last refresh.
     pub fn changed(&self) -> usize {
         self.changed
-    }
-
-    /// The cursor's position in the visible table.
-    pub fn cursor(&self) -> usize {
-        self.view.cursor()
-    }
-
-    /// The first drawn row's position in the visible table.
-    pub fn top(&self) -> usize {
-        self.view.top()
     }
 
     /// The refresh's per-path `(staged, total)` hunk counts.
@@ -595,126 +558,20 @@ impl Files {
 
     fn rebuild_grouped(&mut self) {
         if self.grouped.is_some() {
-            self.grouped = Some(build_grouped(&self.rows, &self.visible));
+            let next = build_grouped(self.list.rows(), self.list.visible());
+            self.grouped = Some(next);
         }
     }
 
-    // ----------------------------------------------------------------- search
-
-    pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
-    }
-
-    /// The filter note while one stands: hits over loaded files, headings
-    /// excluded. `None` unfiltered.
-    pub fn filter_note(&self) -> Option<String> {
-        list::filter_note(self.query.as_deref(), self.shown_files, self.total_files)
-    }
-
-    /// Rebuilds the folded search texts against the rows as they stand.
-    fn reindex(&mut self) {
-        self.search = TextIndex::new(self.rows.iter().map(entry_text));
-        self.refilter();
-    }
-
-    /// Rebuilds the visible table against the standing query, keeping the
-    /// heading above every group that still has a matching file, and
-    /// re-clamps the viewport.
-    fn refilter(&mut self) {
-        let (visible, shown) = match self.query.as_deref() {
-            None => (list::identity(&self.rows), self.total_files),
-            Some(q) => {
-                let hits = self.search.indices(q);
-                let shown = hits.len();
-                let mut hits = hits.into_iter();
-                let mut next = hits.next();
-                let mut out = Vec::with_capacity(shown);
-                let mut pending = None;
-                for (i, row) in self.rows.iter().enumerate() {
-                    if is_heading(row) {
-                        pending = Some(i);
-                        continue;
-                    }
-                    if next == Some(i) {
-                        if let Some(heading) = pending.take() {
-                            out.push(heading);
-                        }
-                        out.push(i);
-                        next = hits.next();
-                    }
-                }
-                (out, shown)
-            }
-        };
-        self.visible = visible;
-        self.shown_files = shown;
-        self.view.set_len(self.visible.len());
-        self.rebuild_grouped();
-    }
-
-    /// Moves the cursor off a heading it landed on, onward from `from`.
-    pub fn settle(&mut self, from: usize) {
-        settle_view(&self.rows, &self.visible, &mut self.view, from);
-    }
-
-    /// Sets the filter — once per keystroke, and never anywhere else. The
-    /// keyboard stays on its file, anchored by section and path into the
-    /// next result set wherever it survives, clamped when it does not, and
-    /// settled off any heading the fallback left it on. A changed filter
-    /// disarms a standing discard.
+    /// Sets the filter — once per keystroke, and never anywhere else.
     pub fn apply_query(&mut self, query: &str) {
-        let next = list::normalize_query(query);
-        if self.query == next {
-            return;
+        let trimmed = query.trim();
+        let next = (!trimmed.is_empty()).then_some(trimmed);
+        let changed = self.list.query() != next;
+        self.list.apply_query(query);
+        if changed {
+            self.rebuild_grouped();
         }
-        self.armed.disarm();
-        let anchored = match self.row_at(self.view.cursor()) {
-            Some(Entry::File(f)) => Some((f.section, f.path.clone())),
-            _ => None,
-        };
-        self.query = next;
-        self.refilter();
-        let cursor = anchored
-            .and_then(|(section, path)| {
-                self.visible.iter().position(|&r| {
-                    matches!(
-                        self.rows.get(r),
-                        Some(Entry::File(f)) if f.section == section && f.path == path
-                    )
-                })
-            })
-            .unwrap_or_else(|| self.view.cursor().min(self.visible.len().saturating_sub(1)));
-        self.view.go_to(cursor);
-        let from = self.view.cursor();
-        settle_view(&self.rows, &self.visible, &mut self.view, from);
-    }
-
-    /// The next — or previous — matching file, wrapping. Headings in the
-    /// visible table are skipped: a match jump lands on a file. With no
-    /// filter standing this says so by doing nothing.
-    pub fn next_match(&mut self, by: isize) {
-        if self.query.is_none() || self.visible.is_empty() {
-            return;
-        }
-        let files: Vec<usize> = self
-            .visible
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &d)| match self.rows.get(d) {
-                Some(Entry::File(_)) => Some(i),
-                _ => None,
-            })
-            .collect();
-        if files.is_empty() {
-            return;
-        }
-        let at = match files.iter().position(|&i| i == self.view.cursor()) {
-            Some(idx) => files[list::wrap_index(idx, by, files.len())],
-            None if by.is_negative() => files[files.len() - 1],
-            None => files[0],
-        };
-        self.armed.disarm();
-        self.view.go_to(at);
     }
 
     /// Takes the filter off.
@@ -727,52 +584,20 @@ impl Files {
     /// Swaps in refreshed rows, keeping the cursor anchored to its file by
     /// section and path together — read through the visible table, so a
     /// filtered list anchors to the file actually under the cursor.
-    ///
-    /// A refresh is the repository saying things moved: the arm dies here
-    /// first. The standing filter survives, and the anchor is found in the
-    /// filtered table. A vanished anchor clamps and settles off a heading in
-    /// the direction the cursor was travelling.
     pub fn replace(&mut self, prepared: Prepared) {
-        self.armed.disarm();
-        let old = self.view;
-        let anchored = match self.row_at(old.cursor()) {
-            Some(Entry::File(f)) => Some((f.section, f.path.clone())),
-            _ => None,
-        };
         let Prepared {
             rows,
             label: _,
             changed,
             counts,
         } = prepared;
-        self.rows = rows;
+        self.list.replace_rows(rows);
         self.changed = changed;
         self.counts = counts;
-        self.available = true;
-        let (staged, hunks) = derive_summary(&self.rows, &self.counts);
+        let (staged, hunks) = derive_summary(self.list.rows(), &self.counts);
         self.staged = staged;
         self.hunks = hunks;
-        self.total_files = self
-            .rows
-            .iter()
-            .filter(|r| matches!(r, Entry::File(_)))
-            .count();
-        self.reindex();
-        let cursor = anchored
-            .and_then(|(section, path)| {
-                self.visible.iter().position(|&r| {
-                    matches!(
-                        self.rows.get(r),
-                        Some(Entry::File(f)) if f.section == section && f.path == path
-                    )
-                })
-            })
-            .unwrap_or(old.cursor());
-        let mut view = old;
-        view.set_len(self.visible.len());
-        view.go_to(cursor);
-        settle_view(&self.rows, &self.visible, &mut view, old.cursor());
-        self.view = view;
+        self.rebuild_grouped();
     }
 
     // ------------------------------------------------------------------ verbs
@@ -780,7 +605,7 @@ impl Files {
     /// Whether a section holds a path — what a side toggle consults before
     /// it switches.
     pub fn has_row(&self, section: Section, path: &PathBytes) -> bool {
-        self.rows.iter().any(|row| match row {
+        self.list.rows().iter().any(|row| match row {
             Entry::File(file) => file.section == section && &file.path == path,
             Entry::Heading { .. } => false,
         })
@@ -789,19 +614,16 @@ impl Files {
     /// What the keyboard is on: the whole file entry — section and path
     /// together. `None` on an empty or unavailable tree, and never a heading.
     pub fn current_file(&self) -> Option<&FileEntry> {
-        if !self.available {
-            return None;
-        }
-        match self.row_at(self.view.cursor()) {
-            Some(Entry::File(f)) => Some(f),
-            _ => None,
+        match self.list.current_row()? {
+            Entry::File(f) => Some(f),
+            Entry::Heading { .. } => None,
         }
     }
 
     /// Which section the keyboard sits *in* — a heading answers for its
     /// section too, though the cursor never rests on one.
     pub fn cursor_section(&self) -> Option<Section> {
-        match self.row_at(self.view.cursor()) {
+        match self.list.row_at(self.list.cursor()) {
             Some(Entry::Heading { section, .. }) => Some(*section),
             Some(Entry::File(f)) => Some(f.section),
             None => None,
@@ -811,7 +633,8 @@ impl Files {
     /// Every path flattened under one section, in draw order — what a
     /// whole-section verb acts on. Bytes throughout.
     pub fn paths_in(&self, section: Section) -> Vec<PathBytes> {
-        self.rows
+        self.list
+            .rows()
             .iter()
             .filter_map(|e| match e {
                 Entry::File(f) if f.section == section => Some(f.path.clone()),
@@ -822,28 +645,7 @@ impl Files {
 
     /// Arms — or confirms — a discard of this exact row.
     pub fn confirm_or_arm_discard(&mut self, section: Section, path: &PathBytes) -> bool {
-        self.armed.confirm_or_arm((section, path.clone()))
-    }
-
-    /// Whether a discard is waiting for its second press.
-    pub fn armed_row(&self) -> Option<(Section, PathBytes)> {
-        self.armed.get().cloned()
-    }
-
-    /// The shown position the armed discard sits on, found once per frame.
-    pub fn armed_position(&self) -> Option<usize> {
-        let (section, path) = self.armed.get()?;
-        self.visible.iter().position(|&d| {
-            matches!(
-                self.rows.get(d),
-                Some(Entry::File(f)) if f.section == *section && f.path == *path
-            )
-        })
-    }
-
-    /// Drops the question, whatever it was about.
-    pub fn disarm(&mut self) {
-        self.armed.disarm();
+        self.list.confirm_or_arm((section, path.clone()))
     }
 
     /// What `copy.selection` copies here: the row the keyboard is on, as git
@@ -864,68 +666,11 @@ impl Files {
         false
     }
 
-    // ------------------------------------------------------------- the viewport
-
-    pub fn set_scrolloff(&mut self, rows: usize) {
-        self.view.set_scrolloff(rows);
-    }
-
-    pub fn set_height(&mut self, height: usize) {
-        self.view.set_height(height);
-    }
-
-    pub fn move_by(&mut self, by: isize) {
-        let from = self.view.cursor();
-        self.view.move_by(by);
-        settle_view(&self.rows, &self.visible, &mut self.view, from);
-        self.armed.disarm();
-    }
-
-    pub fn down(&mut self) {
-        self.move_by(1);
-    }
-
-    pub fn up(&mut self) {
-        self.move_by(-1);
-    }
-
-    pub fn page(&mut self, pages: isize) {
-        let from = self.view.cursor();
-        self.view.page(pages);
-        settle_view(&self.rows, &self.visible, &mut self.view, from);
-        self.armed.disarm();
-    }
-
     /// Scrolls the viewport without moving the cursor — the wheel. Also a
     /// move of attention, and it disarms like one.
     pub fn scroll_y(&mut self, by: isize) {
-        self.view.pan_by(by);
-        self.armed.disarm();
-    }
-
-    pub fn to_top(&mut self) {
-        self.view.to_top();
-        settle_view(&self.rows, &self.visible, &mut self.view, 0);
-        self.armed.disarm();
-    }
-
-    pub fn to_bottom(&mut self) {
-        self.view.to_bottom();
-        settle_view(
-            &self.rows,
-            &self.visible,
-            &mut self.view,
-            self.visible.len().saturating_sub(1),
-        );
-        self.armed.disarm();
-    }
-
-    /// Moves the cursor to a shown position and settles it off a heading.
-    pub fn go_to(&mut self, shown: usize) {
-        self.view.go_to(shown);
-        let from = self.view.cursor();
-        settle_view(&self.rows, &self.visible, &mut self.view, from);
-        self.armed.disarm();
+        self.list.scroll_y(by);
+        self.list.disarm();
     }
 
     /// A click on a shown row: moves the cursor there and settles off a
@@ -933,13 +678,7 @@ impl Files {
     /// its question standing; a click on any other row — another file or a
     /// section label — disarms.
     pub fn press(&mut self, shown: usize) {
-        let clicked = match self.row_at(shown) {
-            Some(Entry::File(f)) => Some((f.section, f.path.clone())),
-            _ => None,
-        };
-        self.view.go_to(shown);
-        settle_view(&self.rows, &self.visible, &mut self.view, shown);
-        self.armed.disarm_unless(clicked.as_ref());
+        self.list.press_shown(shown);
     }
 }
 

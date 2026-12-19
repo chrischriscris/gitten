@@ -21,6 +21,7 @@
 
 use crate::panes::list::{Item, List};
 use gitten_core::refs::ReflogEntry;
+use std::borrow::Cow;
 
 /// One flat row of the pane: one reflog entry, flattened once per refresh
 /// and never per frame.
@@ -40,20 +41,23 @@ pub type Reflog = List<Row, (String, String)>;
 impl Item<(String, String)> for Row {
     type Key = (String, String);
 
-    fn key(&self) -> (String, String) {
-        (self.commit.clone(), self.message.clone())
+    fn key(&self) -> Option<(String, String)> {
+        Some((self.commit.clone(), self.message.clone()))
     }
 
     fn has_key(&self, key: &(String, String)) -> bool {
         self.commit == key.0 && self.message == key.1
     }
 
-    fn search_text(&self) -> String {
-        format!("{}  {}  {}", self.selector, self.commit, self.message)
+    fn search_text(&self) -> Cow<'_, str> {
+        Cow::Owned(format!(
+            "{}  {}  {}",
+            self.selector, self.commit, self.message
+        ))
     }
 
-    fn arm_target(&self, _standing: Option<&(String, String)>) -> (String, String) {
-        (self.selector.clone(), self.commit.clone())
+    fn arm_target(&self, _standing: Option<&(String, String)>) -> Option<(String, String)> {
+        Some((self.selector.clone(), self.commit.clone()))
     }
 }
 

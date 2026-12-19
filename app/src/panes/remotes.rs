@@ -19,6 +19,7 @@
 
 use crate::panes::list::{Item, List};
 use gitten_core::refs::{RefName, Remote};
+use std::borrow::Cow;
 
 /// One flat row of the pane: one remote, flattened once per refresh and
 /// never per frame.
@@ -37,15 +38,15 @@ pub type Remotes = List<Row, RefName>;
 impl Item<RefName> for Row {
     type Key = RefName;
 
-    fn key(&self) -> RefName {
-        self.name.clone()
+    fn key(&self) -> Option<RefName> {
+        Some(self.name.clone())
     }
 
     fn has_key(&self, key: &RefName) -> bool {
         &self.name == key
     }
 
-    fn search_text(&self) -> String {
+    fn search_text(&self) -> Cow<'_, str> {
         let mut text = self.name.to_string_lossy().into_owned();
         if self.urls.is_empty() {
             text.push_str("  (no URL)");
@@ -55,11 +56,11 @@ impl Item<RefName> for Row {
                 text.push_str(url);
             }
         }
-        text
+        Cow::Owned(text)
     }
 
-    fn arm_target(&self, _standing: Option<&RefName>) -> RefName {
-        self.name.clone()
+    fn arm_target(&self, _standing: Option<&RefName>) -> Option<RefName> {
+        Some(self.name.clone())
     }
 }
 
