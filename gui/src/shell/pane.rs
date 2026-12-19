@@ -455,11 +455,44 @@ impl Screen {
         }
     }
 
+    /// The shared reload this screen owes, when it is a repository-backed
+    /// built-in a wave can stale. Extensions answer `None` and keep their
+    /// own [`Pane::refresh`] path.
+    fn reload(&self, root: &std::path::Path) -> Option<gitten_app::refresh::Reload> {
+        use gitten_app::refresh::Reload;
+        match self {
+            Screen::Commits { source, .. } => match source {
+                Source::Fixtures => None,
+                _ => Some(Reload::Commits {
+                    source: source.clone(),
+                    log_of: None,
+                }),
+            },
+            Screen::Diff { source, .. } => match source.borrow().clone()? {
+                Source::Fixtures => None,
+                Source::Repo { arg, .. } => Some(Reload::Diff {
+                    source: gitten_core::source::DiffSource::Revspec { arg },
+                }),
+                Source::Patch { file } => Some(Reload::PatchDiff { file }),
+            },
+            Screen::Files { .. } => Some(Reload::Files { hunk_counts: true }),
+            Screen::Stashes { .. } => Some(Reload::Stashes),
+            Screen::Branches { .. } => Some(Reload::Branches),
+            Screen::Remotes { .. } => Some(Reload::Remotes),
+            Screen::Tags { .. } => Some(Reload::Tags),
+            Screen::Worktrees { .. } => Some(Reload::Worktrees {
+                root: root.to_path_buf(),
+            }),
+            Screen::Reflog { .. } => Some(Reload::Reflog),
+            Screen::Custom(_) => None,
+        }
+    }
+
     /// The screen's half of a refresh wave, when it is owed one. Every
-    /// repository-backed built-in goes through [`pane_refresh`], the same
-    /// erased load/apply an extension's [`Pane::refresh`] speaks: what the
-    /// match adds per variant is which loader runs and which `Prepared` the
-    /// apply hands the pane.
+    /// repository-backed built-in goes through [`pane_refresh`]: the shared
+    /// `gitten_app::refresh::load` runs in the background half and the match
+    /// here only turns its answer into the window's prepared view data and
+    /// applies it.
     pub(crate) fn refresh(
         &self,
         target: Generation,
@@ -468,178 +501,136 @@ impl Screen {
         repo: gitten_git::Handle,
         root: &std::path::Path,
     ) -> Option<Refresh> {
+        if let Screen::Custom(pane) = self {
+            return pane.refresh(target, host, overrides, repo);
+        }
+        let reload = self.reload(root)?;
+        let inputs = RefreshLoad {
+            reload,
+            repo,
+            host: host.clone(),
+            overrides: overrides.clone(),
+        };
+        use gitten_app::refresh::Reloaded;
         match self {
             Screen::Commits {
                 view,
-                source,
                 generation,
                 label,
-            } => {
-                if matches!(source, Source::Fixtures) {
-                    return None;
-                }
-                let source = source.clone();
-                let load_host = host.clone();
-                pane_refresh(
-                    target,
-                    view,
-                    generation,
-                    label,
-                    move || {
-                        let loaded = gitten_app::acquire::reacquire(
-                            View::Commits,
-                            &source,
-                            &load_host,
-                            Some(repo.as_ref()),
-                            &Overrides::default(),
-                        )?;
-                        let Data::Commits(commits) = loaded.data else {
-                            return Err("re-acquisition returned the wrong view".into());
-                        };
-                        Ok((loaded.label, views::commits::prepare(commits, &load_host)))
-                    },
-                    |v, prepared, host, cx| {
-                        v.replace_prepared(prepared, host);
-                        cx.notify();
-                    },
-                )
-            }
+                ..
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Commits { prepared, .. } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(views::commits::prepare_loaded(prepared))
+                },
+                |v, prepared, host, cx| {
+                    v.replace_prepared(prepared, host);
+                    cx.notify();
+                },
+            ),
             Screen::Diff {
                 view,
-                source,
                 generation,
                 label,
-            } => {
-                // `None` is "nothing loaded yet" — a window that opened on a
-                // list before its first selection scheduled a diff — and a
-                // `.diff` fixture was never acquired from a repository at
-                // all. Anything else re-acquires its own revspec, exactly as
-                // the stacked pane did.
-                let source = source.borrow().clone()?;
-                if matches!(source, Source::Fixtures) {
-                    return None;
-                }
-                let load_host = host.clone();
-                let over = overrides.clone();
-                pane_refresh(
-                    target,
-                    view,
-                    generation,
-                    label,
-                    move || {
-                        let loaded = gitten_app::acquire::reacquire(
-                            View::Diff,
-                            &source,
-                            &load_host,
-                            Some(repo.as_ref()),
-                            &over,
-                        )?;
-                        let Data::Diff(files) = loaded.data else {
-                            return Err("re-acquisition returned the wrong view".into());
-                        };
-                        let prepared = views::diff::prepare_files(&files, &load_host);
-                        Ok((loaded.label, (files, prepared)))
-                    },
-                    |v, (files, prepared), host, cx| v.replace_prepared(files, prepared, host, cx),
-                )
-            }
+                ..
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                inputs,
+                |loaded, host| {
+                    let Reloaded::Diff { files, .. } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    let prepared = views::diff::prepare_files(&files, host);
+                    Ok((files, prepared))
+                },
+                |v, (files, prepared), host, cx| v.replace_prepared(files, prepared, host, cx),
+            ),
             Screen::Files {
                 view,
                 generation,
                 label,
-            } => {
-                // The hunk counts' inputs, cloned on the main thread: the
-                // blocking half diffs staged sides through the host's own
-                // registry (a clone shares its answer cache), so a refresh
-                // after an unrelated write re-diffs nothing it already knew.
-                let differs = host.differ.clone();
-                let over = overrides.clone();
-                pane_refresh(
-                    target,
-                    view,
-                    generation,
-                    label,
-                    move || {
-                        // One `git status` beside the describe, the loader's
-                        // own overlap; the staged paths' `n/m` counts stay
-                        // the pane's add, which `acquire::files` deliberately
-                        // does not pay.
-                        let loaded = gitten_app::acquire::files(repo.as_ref())?;
-                        let counts = gitten_app::acquire::side_hunk_counts(
-                            repo.as_ref(),
-                            &differs,
-                            &over,
-                            &loaded.status,
-                        );
-                        let prepared = views::files::prepare(&loaded.status, &loaded.label, counts);
-                        Ok((prepared.label.clone(), prepared))
-                    },
-                    |v, prepared, host, cx| {
-                        v.replace_prepared(prepared, host);
-                        cx.notify();
-                    },
-                )
-            }
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Files { prepared, .. } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(prepared)
+                },
+                |v, prepared, host, cx| {
+                    v.replace_prepared(prepared, host);
+                    cx.notify();
+                },
+            ),
             Screen::Stashes {
                 view,
                 generation,
                 label,
-            } => {
-                pane_refresh(
-                    target,
-                    view,
-                    generation,
-                    label,
-                    move || {
-                        // One `git stash list` beside the describe the label
-                        // keeps naming — the loader's own overlap.
-                        let loaded = gitten_app::acquire::stashes(repo.as_ref())?;
-                        let prepared = views::stashes::prepare(&loaded.stashes, &loaded.label);
-                        Ok((prepared.label.clone(), prepared))
-                    },
-                    |v, prepared, host, cx| {
-                        v.replace_prepared(prepared, host);
-                        cx.notify();
-                    },
-                )
-            }
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Stashes { label, stashes } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(views::stashes::Prepared { stashes, label })
+                },
+                |v, prepared, host, cx| {
+                    v.replace_prepared(prepared, host);
+                    cx.notify();
+                },
+            ),
             Screen::Branches {
                 view,
                 generation,
                 label,
-            } => {
-                // The theme rides along because the dots are coloured at
-                // flatten, once, and not per frame.
-                let theme = host.theme.clone();
-                pane_refresh(
-                    target,
-                    view,
-                    generation,
-                    label,
-                    move || {
-                        // The two listings, HEAD's state, the worktree
-                        // checkouts and the describe — the loader's five
-                        // processes, one spawn floor. A failed `head` degrades
-                        // to `warning` instead of taking the listing down;
-                        // the pane carries it to the notice band.
-                        let loaded = gitten_app::acquire::branches(repo.as_ref())?;
-                        let mut prepared = views::branches::prepare(
-                            loaded.local,
-                            loaded.remotes,
-                            loaded.head,
-                            loaded.worktree_branches,
-                            &theme,
-                            &loaded.label,
-                        );
-                        prepared.warning = loaded.warning;
-                        Ok((prepared.label.clone(), prepared))
-                    },
-                    |v, prepared, host, cx| {
-                        v.replace_prepared(prepared, host);
-                        cx.notify();
-                    },
-                )
-            }
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                inputs,
+                |loaded, host| {
+                    let Reloaded::Branches {
+                        prepared,
+                        head,
+                        local,
+                        warning,
+                        ..
+                    } = loaded
+                    else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(views::branches::prepare_loaded(
+                        prepared,
+                        head,
+                        &local,
+                        &host.theme,
+                        warning,
+                    ))
+                },
+                |v, prepared, host, cx| {
+                    v.replace_prepared(prepared, host);
+                    cx.notify();
+                },
+            ),
             Screen::Remotes {
                 view,
                 generation,
@@ -649,10 +640,12 @@ impl Screen {
                 view,
                 generation,
                 label,
-                move || {
-                    let loaded = gitten_app::acquire::remotes(repo.as_ref())?;
-                    let label = views::remotes::label(&loaded.label, loaded.remotes.len());
-                    Ok((label, loaded.remotes))
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Remotes { remotes, .. } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(remotes)
                 },
                 |v, remotes, host, cx| {
                     v.replace(remotes, host);
@@ -668,10 +661,12 @@ impl Screen {
                 view,
                 generation,
                 label,
-                move || {
-                    let loaded = gitten_app::acquire::tags(repo.as_ref())?;
-                    let label = views::tags::label(&loaded.label, loaded.tags.len());
-                    Ok((label, loaded.tags))
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Tags { tags, .. } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(tags)
                 },
                 |v, tags, host, cx| {
                     v.replace(tags, host);
@@ -682,29 +677,26 @@ impl Screen {
                 view,
                 generation,
                 label,
-            } => {
-                // The listing spells every path resolved, so the row guard
-                // compares against the canonicalized root — an uncanonicalized
-                // one would match nothing and the guard would fail open.
-                let root = root.to_path_buf();
-                pane_refresh(
-                    target,
-                    view,
-                    generation,
-                    label,
-                    move || {
-                        let here = std::fs::canonicalize(&root).unwrap_or(root);
-                        let here = here.as_os_str().as_encoded_bytes().to_vec();
-                        let loaded = gitten_app::acquire::worktrees(repo.as_ref())?;
-                        let label = views::worktrees::label(&loaded.label, loaded.worktrees.len());
-                        Ok((label, (here, loaded.worktrees)))
-                    },
-                    |v, (here, worktrees), host, cx| {
-                        v.replace(worktrees, &here, host);
-                        cx.notify();
-                    },
-                )
-            }
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Worktrees {
+                        worktrees, here, ..
+                    } = loaded
+                    else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok((here, worktrees))
+                },
+                |v, (here, worktrees), host, cx| {
+                    v.replace(worktrees, &here, host);
+                    cx.notify();
+                },
+            ),
             Screen::Reflog {
                 view,
                 generation,
@@ -714,18 +706,19 @@ impl Screen {
                 view,
                 generation,
                 label,
-                move || {
-                    let loaded =
-                        gitten_app::acquire::reflog(repo.as_ref(), views::reflog::REFLOG_ENTRIES)?;
-                    let label = views::reflog::label(&loaded.label, loaded.entries.len());
-                    Ok((label, loaded.entries))
+                inputs,
+                |loaded, _host| {
+                    let Reloaded::Reflog { entries, .. } = loaded else {
+                        return Err("re-acquisition returned the wrong view".into());
+                    };
+                    Ok(entries)
                 },
                 |v, entries, host, cx| {
                     v.replace(entries, host);
                     cx.notify();
                 },
             ),
-            Screen::Custom(pane) => pane.refresh(target, host, overrides, repo),
+            Screen::Custom(_) => None,
         }
     }
 

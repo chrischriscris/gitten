@@ -234,7 +234,13 @@ impl Commits {
     /// renumbers rows; the commit under the keyboard survives more often than
     /// its row does.
     pub fn replace(&mut self, commits: Vec<Commit>) {
-        let prepared = gitten_app::panes::commits::prepare(commits);
+        self.replace_prepared(gitten_app::panes::commits::prepare(commits));
+    }
+
+    /// [`replace`](Self::replace) over the shared model's already-prepared
+    /// load — what a refresh receives from `gitten_app::refresh`, so the
+    /// search index is folded once.
+    pub fn replace_prepared(&mut self, prepared: gitten_app::panes::commits::Prepared) {
         let rows = assign_lanes(prepared.commits());
         let draws = draws(prepared.commits(), &rows);
         self.lanes = lane_count(&rows);

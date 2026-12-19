@@ -927,6 +927,214 @@ impl Screens {
         self.view_mut().take_warning()
     }
 
+    /// The shared reload this tenant owes, when it is a repository-backed
+    /// built-in a wave can stale. A custom tenant keeps its own path and
+    /// returns `None`; fixtures and detached content have nothing to read.
+    fn reload(&self, root: &std::path::Path) -> Option<gitten_app::refresh::Reload> {
+        use gitten_app::refresh::Reload;
+        match self {
+            Screens::Commits { source, log_of, .. } => match source {
+                Source::Fixtures => None,
+                _ => Some(Reload::Commits {
+                    source: source.clone(),
+                    log_of: log_of.clone(),
+                }),
+            },
+            Screens::Diff { origin, .. } => origin.clone().map(|source| Reload::Diff { source }),
+            Screens::Merging { view, .. } => Some(Reload::Conflict {
+                path: view.path().clone(),
+            }),
+            Screens::Stashes { .. } => Some(Reload::Stashes),
+            Screens::Files { .. } => Some(Reload::Files { hunk_counts: false }),
+            Screens::Branches { .. } => Some(Reload::Branches),
+            Screens::Remotes { .. } => Some(Reload::Remotes),
+            Screens::Tags { .. } => Some(Reload::Tags),
+            Screens::Reflog { .. } => Some(Reload::Reflog),
+            Screens::Worktrees { .. } => Some(Reload::Worktrees {
+                root: root.to_path_buf(),
+            }),
+            Screens::Custom { .. } => None,
+        }
+    }
+
+    /// Applies one shared reload answer to this tenant and records the
+    /// generation it now stands at. The only per-kind match left in the
+    /// terminal's refresh: what the load should be is `gitten_app::refresh`'s.
+    fn apply(
+        &mut self,
+        target: Generation,
+        host: &Host,
+        loaded: gitten_app::refresh::Reloaded,
+    ) -> Result<(), String> {
+        use gitten_app::refresh::Reloaded;
+        match (self, loaded) {
+            (
+                Screens::Commits {
+                    view,
+                    label,
+                    generation,
+                    ..
+                },
+                Reloaded::Commits {
+                    prepared,
+                    label: next,
+                },
+            ) => {
+                view.replace_prepared(prepared);
+                if let Some(next) = next {
+                    *label = next;
+                }
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Diff {
+                    view,
+                    label,
+                    generation,
+                    ..
+                },
+                Reloaded::Diff { label: next, files },
+            ) => {
+                view.replace(files, host);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Merging {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Conflict {
+                    label: next,
+                    file,
+                    stages,
+                },
+            ) => {
+                view.replace(file, stages);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Stashes {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Stashes {
+                    label: next,
+                    stashes,
+                },
+            ) => {
+                view.replace(stashes);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Files {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Files {
+                    label: next,
+                    prepared,
+                },
+            ) => {
+                view.replace(prepared);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Branches {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Branches {
+                    label: next,
+                    prepared,
+                    warning,
+                    ..
+                },
+            ) => {
+                view.replace_rows(prepared.rows);
+                view.set_warning(warning);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Remotes {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Remotes {
+                    label: next,
+                    remotes,
+                },
+            ) => {
+                view.replace(remotes);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Tags {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Tags { label: next, tags },
+            ) => {
+                view.replace(tags);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Worktrees {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Worktrees {
+                    label: next,
+                    worktrees,
+                    here,
+                },
+            ) => {
+                view.replace(worktrees, &here);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            (
+                Screens::Reflog {
+                    view,
+                    label,
+                    generation,
+                },
+                Reloaded::Reflog {
+                    label: next,
+                    entries,
+                },
+            ) => {
+                view.replace(entries);
+                *label = next;
+                *generation = target;
+                Ok(())
+            }
+            _ => Err("re-acquisition returned the wrong view".into()),
+        }
+    }
+
     /// Re-acquires this tenant from the repository when a finished job has
     /// staled it, applying the result in place. `None` for a tenant nothing
     /// can stale — one already at `target`, one with no repository behind it,
@@ -945,266 +1153,17 @@ impl Screens {
         target: Generation,
         host: &Host,
         repo: &dyn gitten_git::Repo,
-        here: &[u8],
+        root: &std::path::Path,
     ) -> Option<Result<(), String>> {
-        if self.generation() >= target {
+        if !gitten_app::refresh::stale(self.generation(), target) {
             return None;
         }
-        // The generation travels with the refresh: a pane that re-acquired
-        // at `target` is exactly as current as `target` says, however many
-        // finishes followed it down the queue.
-        match self {
-            Screens::Commits {
-                view,
-                source,
-                log_of,
-                label,
-                generation,
-            } => {
-                let loaded = match log_of {
-                    Some(name) => {
-                        // A drilldown re-reads the branch it was opened for,
-                        // not HEAD: the ref it was asked about is the whole
-                        // of what this pane is, and a refresh that answered
-                        // with the checked-out history would be a refresh
-                        // that lied.
-                        let limit = match source {
-                            Source::Repo { arg, .. } => arg.parse().unwrap_or(5000),
-                            _ => 5000,
-                        };
-                        match repo.log_at(name.as_bytes(), limit) {
-                            Ok(commits) => {
-                                view.replace(commits);
-                                *generation = target;
-                                return Some(Ok(()));
-                            }
-                            Err(e) => return Some(Err(e)),
-                        }
-                    }
-                    None => match source {
-                        Source::Repo { .. } => {
-                            match acquire::reacquire(
-                                View::Commits,
-                                source,
-                                host,
-                                Some(repo),
-                                &Overrides::default(),
-                            ) {
-                                Ok(loaded) => loaded,
-                                Err(e) => return Some(Err(e)),
-                            }
-                        }
-                        Source::Fixtures | Source::Patch { .. } => return None,
-                    },
-                };
-                let Data::Commits(commits) = loaded.data else {
-                    return Some(Err("re-acquisition returned the wrong view".into()));
-                };
-                view.replace(commits);
-                *label = loaded.label;
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Diff {
-                view,
-                origin,
-                label,
-                generation,
-            } => match origin {
-                Some(origin) => {
-                    let loaded = match acquire::diff_source(
-                        origin,
-                        &host.differ,
-                        &Overrides::default(),
-                        repo,
-                        true,
-                    ) {
-                        Ok(loaded) => loaded,
-                        Err(e) => return Some(Err(e)),
-                    };
-                    let Data::Diff(files) = loaded.data else {
-                        return Some(Err("re-acquisition returned the wrong view".into()));
-                    };
-                    view.replace(files, host);
-                    *label = loaded.label;
-                    *generation = target;
-                    Some(Ok(()))
-                }
-                // The empty pane was never acquired from anywhere and has
-                // nothing to re-read.
-                None => None,
-            },
-            Screens::Merging {
-                view,
-                label,
-                generation,
-                ..
-            } => {
-                // One path, the loader's two reads: the file's bytes and the
-                // stages git still holds. The read decides the label — a
-                // resolution that emptied the markers is "resolved", not the
-                // old conflict's name — and a file that has left the working
-                // tree while the stages are gone with it is the resolved
-                // deletion, drawn as an empty view, never an error wave
-                // that never stops.
-                let loaded = match acquire::conflict(repo, view.path()) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                *label = loaded.label;
-                view.replace(loaded.file, loaded.stages);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Stashes {
-                view,
-                label,
-                generation,
-            } => {
-                let loaded = match acquire::stashes(repo) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let parked = loaded.stashes.len();
-                view.replace(loaded.stashes);
-                *label = stash_label(&loaded.label, parked);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Files {
-                view,
-                label,
-                generation,
-            } => {
-                // The whole of the blocking half is the loader's two reads —
-                // one `git status`, plus the describe the label names the
-                // repository with — the same pair the window's files refresh
-                // makes, and the same registration the pane was built from.
-                // Nothing here touches the view until the read has come
-                // back, so a failed refresh leaves the last good rows
-                // standing.
-                let loaded = match acquire::files(repo) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let prepared = files::prepare(
-                    &loaded.status,
-                    &loaded.label,
-                    std::collections::HashMap::new(),
-                );
-                *label = prepared.label.clone();
-                view.replace(prepared);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Branches {
-                view,
-                label,
-                generation,
-            } => {
-                // The whole of the blocking half is the loader's five reads
-                // behind one spawn floor — the same reads the pane was built
-                // from, and the same registration-wide wave every other
-                // pane rides. A failed `head` degrades to `warning` rather
-                // than taking the listings down: the pane parks it for the
-                // status line, the window's notice-band trade. Nothing here
-                // touches the view until the reads have come back, so a
-                // failed refresh leaves the last good rows standing, at its
-                // old generation, for a later wave to retry.
-                let loaded = match acquire::branches(repo) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let branches::Prepared { rows, label: next } = branches::prepare(
-                    &loaded.local,
-                    &loaded.remotes,
-                    loaded.head.as_ref(),
-                    &loaded.worktree_branches,
-                    &loaded.label,
-                );
-                *label = next;
-                view.replace_rows(rows);
-                view.set_warning(loaded.warning);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Remotes {
-                view,
-                label,
-                generation,
-            } => {
-                // The loader's two reads: the list, and the describe its
-                // label is spelled with.
-                let loaded = match acquire::remotes(repo) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let count = loaded.remotes.len();
-                view.replace(loaded.remotes);
-                *label = remotes_label(&loaded.label, count);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Tags {
-                view,
-                label,
-                generation,
-            } => {
-                // The same two reads, through the loader: the ref namespace,
-                // and the describe its label is spelled with.
-                let loaded = match acquire::tags(repo) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let count = loaded.tags.len();
-                view.replace(loaded.tags);
-                *label = tags_label(&loaded.label, count);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Worktrees {
-                view,
-                label,
-                generation,
-            } => {
-                // The same two reads, through the loader: every checkout,
-                // and the describe its label is spelled with. `here` is the
-                // canonicalized root the row guard compares against — the
-                // listing spells paths resolved, so an uncanonicalized root
-                // would match nothing and the guard would fail open to
-                // git's refusal.
-                let loaded = match acquire::worktrees(repo) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let count = loaded.worktrees.len();
-                view.replace(loaded.worktrees, here);
-                *label = worktrees_label(&loaded.label, count);
-                *generation = target;
-                Some(Ok(()))
-            }
-            Screens::Reflog {
-                view,
-                label,
-                generation,
-            } => {
-                // The same two reads, through the loader: where HEAD has
-                // been, and the describe its label is spelled with.
-                let loaded = match acquire::reflog(repo, REFLOG_ENTRIES) {
-                    Ok(loaded) => loaded,
-                    Err(e) => return Some(Err(e)),
-                };
-                let count = loaded.entries.len();
-                view.replace(loaded.entries);
-                *label = reflog_label(&loaded.label, count);
-                *generation = target;
-                Some(Ok(()))
-            }
-            // Nothing this loop reads can stale a pane nothing here read:
-            // a custom tenant refreshes by its own means, and `None` says
-            // this wave was not its to ride.
-            Screens::Custom { .. } => None,
-        }
+        let reload = self.reload(root)?;
+        let loaded = match gitten_app::refresh::load(&reload, repo, host, &Overrides::default()) {
+            Ok(loaded) => loaded,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(self.apply(target, host, loaded))
     }
 
     /// A new size — this pane's own content rectangle, never the whole screen,
@@ -5937,28 +5896,14 @@ impl App {
     /// remembered, the rest are not skipped, because a stale pane the narrow
     /// layout has hidden is still stale.
     fn refresh_stale(&mut self, target: Generation) -> Result<(), String> {
-        let Some((_, repo)) = self.repo.clone() else {
+        let Some((path, repo)) = self.repo.clone() else {
             return Ok(());
         };
         let mut first = None;
-        // Canonicalized once per wave: the listing spells every path
-        // resolved, and the worktree row guard compares exact bytes.
-        // Owned, so the pane borrow below never touches the repository.
-        let here = self
-            .repo
-            .as_ref()
-            .map(|(path, _)| {
-                std::fs::canonicalize(path)
-                    .unwrap_or_else(|_| path.clone())
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .to_vec()
-            })
-            .unwrap_or_default();
         {
             let Self { panes, host, .. } = self;
             for pane in panes.iter_mut() {
-                if let Some(result) = pane.refresh(target, host, repo.as_ref(), &here) {
+                if let Some(result) = pane.refresh(target, host, repo.as_ref(), &path) {
                     if result.is_err() {
                         // The *first* failure stands, as the contract above
                         // says: a later pane's error never overwrites an

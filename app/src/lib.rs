@@ -63,6 +63,7 @@ pub mod jobs;
 pub mod panes;
 pub mod patchwork;
 pub mod projects;
+pub mod refresh;
 pub mod session;
 pub mod verbs;
 pub mod watch;

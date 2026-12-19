@@ -30,40 +30,64 @@ impl Job for RefreshAll {
     }
 }
 
+/// One pane's shared reload plus the owned context its background load
+/// carries: the window's repository handle, the configured host and the
+/// current diff overrides.
+pub(crate) struct RefreshLoad {
+    pub(crate) reload: gitten_app::refresh::Reload,
+    pub(crate) repo: gitten_git::Handle,
+    pub(crate) host: Host,
+    pub(crate) overrides: Overrides,
+}
+
 /// The refresh every repository-backed built-in speaks: the same two erased
 /// halves [`Pane::refresh`] hands an extension — blocking load on the
-/// background executor, GPUI apply on the main thread. What differs per
-/// screen is the loader and the pane type, so both are parameters here; the
-/// generation guard, the label write and the `Prepared` swap are the parts
-/// no screen spells twice.
+/// background executor, GPUI apply on the main thread. The shared load half
+/// (`gitten_app::refresh::load`) runs on the executor, then `prepare` adds
+/// whatever drawing cache this pane's view owns; the generation guard, the
+/// label write and the `Prepared` swap are the parts no screen spells twice.
 ///
-/// `load` returns the next label beside the pane's prepared data, because
-/// the strip's line is part of the same read's answer. `replace` decides
-/// the pane's own notify — the diff's `replace_prepared` already knows when
-/// a swap is worth a redraw.
+/// `prepare` returns the window's prepared view data for the reloaded pane.
+/// `replace` decides the pane's own notify — the diff's `replace_prepared`
+/// already knows when a swap is worth a redraw.
 pub(crate) fn pane_refresh<V: 'static, P: Send + 'static>(
     target: Generation,
     view: &Entity<V>,
     generation: &Rc<Cell<Generation>>,
     label: &Rc<RefCell<String>>,
-    load: impl FnOnce() -> Result<(String, P), String> + Send + 'static,
+    inputs: RefreshLoad,
+    prepare: impl FnOnce(gitten_app::refresh::Reloaded, &Host) -> Result<P, String> + Send + 'static,
     replace: impl FnOnce(&mut V, P, &Host, &mut Context<V>) + 'static,
 ) -> Option<Refresh> {
-    if generation.get() >= target {
+    if !gitten_app::refresh::stale(generation.get(), target) {
         return None;
     }
     let view = view.clone();
     let generation = generation.clone();
     let label = label.clone();
+    let load = move || {
+        let RefreshLoad {
+            reload,
+            repo,
+            host,
+            overrides,
+        } = inputs;
+        let loaded = gitten_app::refresh::load(&reload, repo.as_ref(), &host, &overrides)?;
+        let next_label = loaded.label().map(str::to_string);
+        let prepared = prepare(loaded, &host)?;
+        Ok((next_label, prepared))
+    };
     Some(Refresh::new(
         target,
         load,
         move |(next_label, prepared), host, cx| {
-            if generation.get() >= target {
+            if !gitten_app::refresh::stale(generation.get(), target) {
                 return Ok(());
             }
             view.update(cx, |v, cx| replace(v, prepared, host, cx));
-            label.replace(next_label);
+            if let Some(next_label) = next_label {
+                label.replace(next_label);
+            }
             generation.set(target);
             Ok(())
         },
@@ -229,7 +253,8 @@ impl DevShell {
             cx.spawn(async move |shell, cx: &mut AsyncApp| {
                 let result = loaded.await;
                 _ = shell.update(cx, move |shell, cx| {
-                    let result = if refresh_id != shell.refresh_id || generation < shell.generation
+                    let result = if refresh_id != shell.refresh_id
+                        || gitten_app::refresh::stale(generation, shell.generation)
                     {
                         Ok(())
                     } else {

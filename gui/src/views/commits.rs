@@ -444,7 +444,12 @@ impl Commits {
 pub(crate) fn prepare(commits: Vec<Commit>, _host: &Host) -> Prepared {
     // Folds the three-field search index once, beside the rest of the load; it
     // runs on the background thread during a refresh, never per frame.
-    let model = gitten_app::panes::commits::prepare(commits);
+    prepare_loaded(gitten_app::panes::commits::prepare(commits))
+}
+
+/// [`prepare`] over the shared model's already-prepared load — what a refresh
+/// receives from `gitten_app::refresh`, so the search index is folded once.
+pub(crate) fn prepare_loaded(model: gitten_app::panes::commits::Prepared) -> Prepared {
     let commits = model.commits();
     let t = std::time::Instant::now();
     let rows = assign_lanes(commits);

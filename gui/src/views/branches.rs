@@ -241,19 +241,34 @@ pub(crate) fn prepare(
     describe: &str,
 ) -> Prepared {
     let t = std::time::Instant::now();
-    let gitten_app::panes::branches::Prepared { rows, label } =
+    let shared =
         gitten_app::panes::branches::prepare(&local, &remotes, head.as_ref(), &taken, describe);
-    let render = rows.iter().map(|row| RenderRow::new(row, theme)).collect();
-    let head = head_info(head.as_ref(), &local);
+    let prepared = prepare_loaded(shared, head, &local, theme, None);
     if crate::stats::enabled() {
-        eprintln!("branches: {label} · flatten {:.0?}", t.elapsed());
+        eprintln!("branches: {} · flatten {:.0?}", prepared.label, t.elapsed());
     }
+    prepared
+}
+
+/// [`prepare`] over the shared model's already-flattened rows — what a
+/// refresh receives from `gitten_app::refresh` — adding the window's display
+/// cache and the title strip's HEAD state.
+pub(crate) fn prepare_loaded(
+    prepared: gitten_app::panes::branches::Prepared,
+    head: Option<HeadState>,
+    local: &[Branch],
+    theme: &Theme,
+    warning: Option<String>,
+) -> Prepared {
+    let rows = prepared.rows;
+    let render = rows.iter().map(|row| RenderRow::new(row, theme)).collect();
+    let head = head_info(head.as_ref(), local);
     Prepared {
         rows,
         render,
-        label,
+        label: prepared.label,
         head,
-        warning: None,
+        warning,
     }
 }
 
