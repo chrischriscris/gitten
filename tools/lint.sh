@@ -82,6 +82,25 @@ hits=$(grep -nE 'zed-industries/zed.*\brev\s*=' gui/Cargo.toml 2>/dev/null)
   "Remove it; the lockfile is the pin. Bump GPUI with cargo update -p gpui -p gpui-component and match rust-toolchain.toml (AGENTS.md, \"GPUI is pinned only by Cargo.lock\")." \
   "$hits"
 
+# 6. A client file that grows past 3,000 lines is two files sharing one name.
+#    `gui/src` has no exemptions; the files in other crates that predate the
+#    rule are listed by name here rather than split as part of shell work.
+hits=""
+while IFS= read -r f; do
+  n=$(wc -l < "$f")
+  [ "$n" -gt 3000 ] || continue
+  case "$f" in
+    app/src/act.rs|core/src/command.rs|core/src/differ.rs|git/src/lib.rs|tui/src/main.rs)
+      continue
+      ;;
+  esac
+  hits="$hits$f: $n lines"$'\n'
+done < <(find . -name '*.rs' -not -path './target/*' -not -path './.git/*' | sed 's|^\./||' | sort)
+hits=${hits%$'\n'}
+[ -n "$hits" ] && fail "a .rs file over 3,000 lines" \
+  "Split it by concern. gui/src has no exemptions; oversized files in other crates that predate the rule are exempt by name in tools/lint.sh." \
+  "$hits"
+
 if [ "$FAILED" -eq 0 ]; then
   printf '\033[2mlint: clean\033[0m\n'
 fi
