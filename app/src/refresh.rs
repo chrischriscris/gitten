@@ -461,6 +461,7 @@ mod tests {
                 .map(|p| String::from_utf8_lossy(p).into_owned())
                 .unwrap_or_default();
             match path.as_str() {
+                "" => Ok(vec![one_hunk_pair("a.rs", "a"), one_hunk_pair("b.rs", "b")]),
                 "a.rs" => Ok(vec![one_hunk_pair("a.rs", "a")]),
                 "b.rs" => Ok(vec![one_hunk_pair("b.rs", "b")]),
                 _ => Err("staged side unreadable".into()),
@@ -472,7 +473,7 @@ mod tests {
                 .map(|p| String::from_utf8_lossy(p).into_owned())
                 .unwrap_or_default();
             match path.as_str() {
-                "b.rs" => Ok(vec![one_hunk_pair("b.rs", "b2")]),
+                "" | "b.rs" => Ok(vec![one_hunk_pair("b.rs", "b2")]),
                 _ => Err("unstaged side unreadable".into()),
             }
         }

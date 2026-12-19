@@ -272,9 +272,10 @@ pub fn diff_source(
 ///
 /// Only staged paths are read: an unstaged-only file never shows a fraction
 /// (its box is empty, its `Unstaged` needs no denominator), and untracked or
-/// conflicted paths have no index side to count. A staged-only path's total
-/// is its staged count — one read; a twin's total adds the unstaged side's —
-/// two. Every read goes through [`gitten_git::diff_pairs`], so unchanged
+/// conflicted paths have no index side to count. The whole staged side is
+/// read once and grouped per path, and the unstaged side once more only when
+/// at least one staged path is also unstaged, whose total adds that side's
+/// count. Every read goes through [`gitten_git::diff_pairs`], so unchanged
 /// blob pairs are remembered work, not recomputed diffs.
 ///
 /// A path whose read fails is skipped, not refused: counts are display state,
@@ -287,30 +288,69 @@ pub fn side_hunk_counts(
     over: &Overrides,
     status: &Status,
 ) -> HashMap<Vec<u8>, (u32, u32)> {
-    fn hunks_of(
+    fn hunks_by_path(
         differs: &Differs,
         over: &Overrides,
-        pairs: gitten_git::Result<Vec<gitten_git::Pair>>,
-    ) -> Option<u32> {
-        let pairs = pairs.ok()?;
-        Some(
-            gitten_git::diff_pairs(&pairs, differs, over)
-                .iter()
-                .map(|f| f.hunks.len() as u32)
-                .sum(),
-        )
+        pairs: &[gitten_git::Pair],
+    ) -> HashMap<String, u32> {
+        let files = gitten_git::diff_pairs(pairs, differs, over);
+        let mut counts = HashMap::new();
+        for (pair, file) in pairs.iter().zip(files) {
+            let hunks = file.hunks.len() as u32;
+            // The single-path read matches either name of a rename record, so
+            // its count belongs under the path as it is now and under the old
+            // name too — the key either status entry would have asked with.
+            *counts.entry(pair.path.clone()).or_insert(0) += hunks;
+            if let Some(old) = &pair.old_path {
+                if old != &pair.path {
+                    *counts.entry(old.clone()).or_insert(0) += hunks;
+                }
+            }
+        }
+        counts
     }
     let mut out = HashMap::new();
+    if status.staged.is_empty() {
+        return out;
+    }
+    let Ok(pairs) = repo.pairs_staged(None) else {
+        return out;
+    };
+    let staged = hunks_by_path(differs, over, &pairs);
+    let is_unstaged = |entry: &gitten_core::status::StagedEntry| {
+        status
+            .unstaged
+            .iter()
+            .any(|u| u.path.as_bytes() == entry.path.as_bytes())
+    };
+    // The worktree side has no blob OID, so it never hits the diff cache:
+    // a whole-side read diffs every unstaged file to count a few twins. Read
+    // it whole while the twins are most of it, and per twin when a large
+    // unstaged set (a formatter run) would cost more than the spawns saved.
+    let twins: Vec<_> = status.staged.iter().filter(|e| is_unstaged(e)).collect();
+    let unstaged = if twins.is_empty() {
+        HashMap::new()
+    } else if status.unstaged.len() <= twins.len() * 8 {
+        repo.pairs_unstaged(None)
+            .map(|pairs| hunks_by_path(differs, over, &pairs))
+            .unwrap_or_default()
+    } else {
+        let mut counts = HashMap::new();
+        for twin in twins {
+            if let Ok(pairs) = repo.pairs_unstaged(Some(twin.path.as_bytes())) {
+                counts.extend(hunks_by_path(differs, over, &pairs));
+            }
+        }
+        counts
+    };
     for entry in &status.staged {
-        let path = entry.path.as_bytes();
-        let Some(staged) = hunks_of(differs, over, repo.pairs_staged(Some(path))) else {
-            continue;
+        let key = String::from_utf8_lossy(entry.path.as_bytes());
+        let staged_count = staged.get(key.as_ref()).copied().unwrap_or(0);
+        let total = match is_unstaged(entry) {
+            true => staged_count + unstaged.get(key.as_ref()).copied().unwrap_or(0),
+            false => staged_count,
         };
-        let total = match status.unstaged.iter().any(|u| u.path.as_bytes() == path) {
-            true => staged + hunks_of(differs, over, repo.pairs_unstaged(Some(path))).unwrap_or(0),
-            false => staged,
-        };
-        out.insert(path.to_vec(), (staged, total));
+        out.insert(entry.path.as_bytes().to_vec(), (staged_count, total));
     }
     out
 }
@@ -476,8 +516,8 @@ pub struct LoadedFiles {
 /// Reads `status` beside `describe` — the files pane's whole read set.
 ///
 /// The staged paths' `n/m` counts are [`side_hunk_counts`]' to add, not
-/// this load's: they cost a diff per staged path, and a pane that does
-/// not draw fractions should not pay for them.
+/// this load's: they cost a whole-side diff read, and a pane that does
+/// not draw fractions should not pay for it.
 pub fn files(repo: &dyn Repo) -> Result<LoadedFiles, String> {
     std::thread::scope(|s| {
         let title = s.spawn(|| repo.describe());
@@ -1196,8 +1236,18 @@ mod tests {
     }
 
     /// A repository with one hunk per side read: `a.rs` staged only,
-    /// `b.rs` a twin, `c.rs` unstaged only, `gone.rs` staged but unreadable.
-    struct Sides;
+    /// `b.rs` a twin, `renamed.rs` a staged rename, `gone.rs` staged but
+    /// absent from the diff, and `c.rs` unstaged only. Whole-side reads and
+    /// single-path reads both answer from the same pair lists, and the
+    /// counters expose how many times each side was called.
+    struct Sides {
+        staged_pairs: Vec<Pair>,
+        unstaged_pairs: Vec<Pair>,
+        staged_reads: AtomicUsize,
+        unstaged_reads: AtomicUsize,
+        refuse_staged: bool,
+        refuse_unstaged: bool,
+    }
 
     fn one_hunk_pair(path: &str, old_mark: &str, new_mark: &str, tag: &str) -> Pair {
         Pair {
@@ -1214,6 +1264,46 @@ mod tests {
         }
     }
 
+    impl Sides {
+        fn new() -> Self {
+            Self {
+                staged_pairs: vec![
+                    one_hunk_pair("a.rs", "old a", "new a", "a"),
+                    one_hunk_pair("b.rs", "old b", "new b", "b"),
+                    Pair {
+                        old_path: Some("before.rs".into()),
+                        ..one_hunk_pair("renamed.rs", "old r", "new r", "r")
+                    },
+                ],
+                unstaged_pairs: vec![
+                    one_hunk_pair("b.rs", "new b", "newer b", "b2"),
+                    one_hunk_pair("c.rs", "old c", "new c", "c"),
+                ],
+                staged_reads: AtomicUsize::new(0),
+                unstaged_reads: AtomicUsize::new(0),
+                refuse_staged: false,
+                refuse_unstaged: false,
+            }
+        }
+    }
+
+    fn narrow_side(pairs: &[Pair], path: Option<&[u8]>) -> gitten_git::Result<Vec<Pair>> {
+        Ok(match path {
+            None => pairs.to_vec(),
+            Some(p) => {
+                let p = String::from_utf8_lossy(p);
+                pairs
+                    .iter()
+                    .filter(|pair| {
+                        pair.path.as_str() == p.as_ref()
+                            || pair.old_path.as_deref() == Some(p.as_ref())
+                    })
+                    .cloned()
+                    .collect()
+            }
+        })
+    }
+
     impl Repo for Sides {
         fn log(&self, _limit: usize) -> gitten_git::Result<Vec<Commit>> {
             Ok(Vec::new())
@@ -1224,24 +1314,19 @@ mod tests {
         }
 
         fn pairs_staged(&self, path: Option<&[u8]>) -> gitten_git::Result<Vec<Pair>> {
-            let path = path
-                .map(|p| String::from_utf8_lossy(p).into_owned())
-                .unwrap_or_default();
-            match path.as_str() {
-                "a.rs" => Ok(vec![one_hunk_pair("a.rs", "old a", "new a", "a")]),
-                "b.rs" => Ok(vec![one_hunk_pair("b.rs", "old b", "new b", "b")]),
-                _ => Err("staged side unreadable".into()),
+            self.staged_reads.fetch_add(1, Ordering::Relaxed);
+            if self.refuse_staged {
+                return Err("staged side unreadable".into());
             }
+            narrow_side(&self.staged_pairs, path)
         }
 
         fn pairs_unstaged(&self, path: Option<&[u8]>) -> gitten_git::Result<Vec<Pair>> {
-            let path = path
-                .map(|p| String::from_utf8_lossy(p).into_owned())
-                .unwrap_or_default();
-            match path.as_str() {
-                "b.rs" => Ok(vec![one_hunk_pair("b.rs", "new b", "newer b", "b2")]),
-                _ => Err("unstaged side unreadable".into()),
+            self.unstaged_reads.fetch_add(1, Ordering::Relaxed);
+            if self.refuse_unstaged {
+                return Err("unstaged side unreadable".into());
             }
+            narrow_side(&self.unstaged_pairs, path)
         }
 
         fn status(&self) -> gitten_git::Result<Status> {
@@ -1262,7 +1347,15 @@ mod tests {
                 submodule: Submodule::default(),
             };
             Ok(Status {
-                staged: vec![staged("a.rs"), staged("b.rs"), staged("gone.rs")],
+                staged: vec![
+                    staged("a.rs"),
+                    staged("b.rs"),
+                    staged("gone.rs"),
+                    StagedEntry {
+                        old_path: Some(PathBytes::from("before.rs")),
+                        ..staged("renamed.rs")
+                    },
+                ],
                 unstaged: vec![unstaged("b.rs"), unstaged("c.rs")],
                 ..Status::default()
             })
@@ -1273,19 +1366,155 @@ mod tests {
         }
     }
 
+    /// The per-file algorithm the whole-side read replaced, kept as the
+    /// reference: one staged read per entry, plus one unstaged read per twin.
+    fn per_file_side_hunk_counts(
+        repo: &Sides,
+        differs: &Differs,
+        over: &Overrides,
+        status: &Status,
+    ) -> HashMap<Vec<u8>, (u32, u32)> {
+        fn hunks_of(
+            differs: &Differs,
+            over: &Overrides,
+            pairs: gitten_git::Result<Vec<Pair>>,
+        ) -> Option<u32> {
+            let pairs = pairs.ok()?;
+            Some(
+                gitten_git::diff_pairs(&pairs, differs, over)
+                    .iter()
+                    .map(|f| f.hunks.len() as u32)
+                    .sum(),
+            )
+        }
+        let mut out = HashMap::new();
+        for entry in &status.staged {
+            let path = entry.path.as_bytes();
+            let Some(staged) = hunks_of(differs, over, repo.pairs_staged(Some(path))) else {
+                continue;
+            };
+            let total = match status.unstaged.iter().any(|u| u.path.as_bytes() == path) {
+                true => {
+                    staged + hunks_of(differs, over, repo.pairs_unstaged(Some(path))).unwrap_or(0)
+                }
+                false => staged,
+            };
+            out.insert(path.to_vec(), (staged, total));
+        }
+        out
+    }
+
     #[test]
     fn staged_paths_count_their_sides_and_nothing_else() {
-        use gitten_core::differ::{Differs, Overrides};
-        let repo = Sides;
-        let status = repo.status().unwrap();
-        let counts = side_hunk_counts(&repo, &Differs::default(), &Overrides::default(), &status);
-        // One read for a staged-only path, two for a twin; an unstaged-only
-        // path is never read, and a failed read skips the path instead of
-        // refusing the whole map.
+        let status = Sides::new().status().unwrap();
+        let differs = Differs::default();
+        let over = Overrides::default();
+
+        let reference_repo = Sides::new();
+        let reference = per_file_side_hunk_counts(&reference_repo, &differs, &over, &status);
+        assert_eq!(
+            reference_repo.staged_reads.load(Ordering::Relaxed),
+            status.staged.len(),
+            "the reference really read each staged path separately"
+        );
+
+        let repo = Sides::new();
+        let counts = side_hunk_counts(&repo, &differs, &over, &status);
+        // One read of the whole staged side and one of the unstaged side
+        // when a twin exists — never one pair per file.
+        assert_eq!(
+            counts, reference,
+            "grouping the whole side matches the per-file answer"
+        );
+        assert_eq!(repo.staged_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(repo.unstaged_reads.load(Ordering::Relaxed), 1);
+
+        // Staged-only path, a twin, a rename keyed by its current path, an
+        // absent pair (zero hunks), and an unstaged-only path never counted.
         assert_eq!(counts.get(b"a.rs".as_slice()), Some(&(1, 1)));
         assert_eq!(counts.get(b"b.rs".as_slice()), Some(&(1, 2)));
+        assert_eq!(counts.get(b"renamed.rs".as_slice()), Some(&(1, 1)));
+        assert_eq!(counts.get(b"gone.rs".as_slice()), Some(&(0, 0)));
         assert!(!counts.contains_key(b"c.rs".as_slice()));
-        assert!(!counts.contains_key(b"gone.rs".as_slice()));
+    }
+
+    #[test]
+    fn a_failed_side_read_is_skipped_and_a_staged_only_status_skips_the_twin_read() {
+        let status = Sides::new().status().unwrap();
+
+        let refused = Sides {
+            refuse_staged: true,
+            ..Sides::new()
+        };
+        assert!(
+            side_hunk_counts(
+                &refused,
+                &Differs::default(),
+                &Overrides::default(),
+                &status
+            )
+            .is_empty(),
+            "a refused staged read skips the counts instead of refusing"
+        );
+
+        let refused = Sides {
+            refuse_unstaged: true,
+            ..Sides::new()
+        };
+        let counts = side_hunk_counts(
+            &refused,
+            &Differs::default(),
+            &Overrides::default(),
+            &status,
+        );
+        assert_eq!(counts.get(b"a.rs".as_slice()), Some(&(1, 1)));
+        assert_eq!(
+            counts.get(b"b.rs".as_slice()),
+            Some(&(1, 1)),
+            "a refused unstaged read contributes zero to the total"
+        );
+
+        // No twin in the status: the unstaged side is never read.
+        let staged_only = Status {
+            unstaged: Vec::new(),
+            ..status
+        };
+        let repo = Sides::new();
+        let counts = side_hunk_counts(
+            &repo,
+            &Differs::default(),
+            &Overrides::default(),
+            &staged_only,
+        );
+        assert_eq!(counts.get(b"b.rs".as_slice()), Some(&(1, 1)));
+        assert_eq!(repo.staged_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(repo.unstaged_reads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_large_unstaged_set_reads_its_twins_alone() {
+        // One twin among a formatter run's worth of unstaged files: diffing
+        // the whole worktree side to count one file is the wrong trade.
+        let mut status = Sides::new().status().unwrap();
+        let other = status
+            .unstaged
+            .iter()
+            .find(|u| u.path.as_bytes() == b"c.rs");
+        let other = other.unwrap().clone();
+        for i in 0..20 {
+            let mut entry = other.clone();
+            entry.path = format!("fmt{i}.rs").as_str().into();
+            status.unstaged.push(entry);
+        }
+        let repo = Sides::new();
+        let counts = side_hunk_counts(&repo, &Differs::default(), &Overrides::default(), &status);
+        assert_eq!(counts.get(b"b.rs".as_slice()), Some(&(1, 2)));
+        assert_eq!(repo.staged_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            repo.unstaged_reads.load(Ordering::Relaxed),
+            1,
+            "one read, for the one twin"
+        );
     }
 
     /// A differ that counts how often it was asked, and answers with one
