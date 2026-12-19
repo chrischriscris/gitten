@@ -179,6 +179,24 @@ binding for the same key and inherits everything else. Commands are validated
 against `host.commands`, so one an extension registered is bindable the day it
 exists and a typo is named.
 
+## Repository verbs are one table
+
+A client does not spell the repository verbs twice. It implements
+`gitten_app::session::Session` — `Client` plus one `as_*` accessor per pane it
+has (`as_files`, `as_branches`, `as_history`, `as_stashes`, `as_remotes`,
+`as_tags`, `as_worktrees`, `as_reflog`, `as_patch`) — and merges
+`gitten_app::dispatch::available(session, repo)` into its `Availability`.
+`gitten_app::dispatch::dispatch(session, name)` runs the shared table in
+`app/src/dispatch.rs`: the `act` function, the capability check and the
+lifecycle/bisect gates. Prompts and focus checks stay in the client because
+the field and the keyboard routing are UI; the write behind an accepted prompt
+calls the same `act` verb. The window and the terminal both implement the
+trait, so a command name has one implementation and one guard order.
+
+`core::command` remains the registry of names; `gitten-app` now holds the
+command-to-verb executor, which is why the feature map points capability-backed
+verbs at `app/src/dispatch.rs` for both clients.
+
 ## What a client still owns
 
 **Drawing**, and the type `Rows::render` returns:

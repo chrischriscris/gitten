@@ -51,9 +51,9 @@ use gitten_core::differ::Overrides;
 use gitten_core::edit::{Edit, Field};
 use gitten_core::host::Host;
 use gitten_core::list;
-use gitten_core::operation::{Operation, Side};
-use gitten_core::rebase::{FixupKind, Rewrite};
-use gitten_core::refs::{HeadState, RefName, ResetMode, StashId, StashScope};
+use gitten_core::operation::Operation;
+use gitten_core::rebase::FixupKind;
+use gitten_core::refs::{HeadState, RefName, StashId};
 use gitten_core::runs::Run;
 use gitten_core::source::DiffSource;
 use gitten_tui::branches::{self, Branches, Marks, Target};
@@ -3331,22 +3331,6 @@ impl App {
         });
     }
 
-    /// `branches.delete`: the destructive verb of this pane, confirmed on
-    /// the keyboard exactly as `files.discard` is. First press arms the row
-    /// and asks once in the band; second press on the same row deletes —
-    /// merged work only (`force = false`), because an unmerged branch comes
-    /// back refused in git's own words and that sentence is the force
-    /// decision's proper home. Remote rows refuse outright, on purpose: a
-    /// tracking ref is the remote's shadow, and deleting it here would be a
-    /// fetch's prune done by hand under a key that reads as something
-    /// stronger.
-    fn delete_branch_selected(&mut self) {
-        if !self.branches_focused("branches.delete") {
-            return;
-        }
-        gitten_app::act::delete_branch(self);
-    }
-
     /// Whether the keyboard is on the remotes pane — the guard every remote
     /// verb opens with, said the way every wrong-focus refusal here is said.
     fn remotes_focused(&mut self, command: &str) -> bool {
@@ -3364,18 +3348,6 @@ impl App {
     fn tags_focused(&mut self, command: &str) -> bool {
         match self.panes.focused() {
             Some(Screens::Tags { .. }) => true,
-            _ => {
-                self.message = format!("{command} is not supported here");
-                false
-            }
-        }
-    }
-
-    /// Whether the keyboard is on the reflog pane — the guard recovery
-    /// opens with, said the way every wrong-focus refusal here is said.
-    fn reflog_focused(&mut self, command: &str) -> bool {
-        match self.panes.focused() {
-            Some(Screens::Reflog { .. }) => true,
             _ => {
                 self.message = format!("{command} is not supported here");
                 false
@@ -4394,6 +4366,25 @@ impl App {
         self.dispatch_to(command, None);
     }
 
+    /// Whether the keyboard is on the pane a shared verb's capability needs.
+    /// `Repo` verbs have no pane of their own and are always held.
+    fn holds_capability(&self, needs: gitten_app::dispatch::Capability) -> bool {
+        use gitten_app::dispatch::Capability;
+        match needs {
+            Capability::Repo | Capability::Patch => true,
+            Capability::Files => matches!(self.panes.focused(), Some(Screens::Files { .. })),
+            Capability::Branches => matches!(self.panes.focused(), Some(Screens::Branches { .. })),
+            Capability::History => matches!(self.panes.focused(), Some(Screens::Commits { .. })),
+            Capability::Stashes => matches!(self.panes.focused(), Some(Screens::Stashes { .. })),
+            Capability::Remotes => matches!(self.panes.focused(), Some(Screens::Remotes { .. })),
+            Capability::Tags => matches!(self.panes.focused(), Some(Screens::Tags { .. })),
+            Capability::Worktrees => {
+                matches!(self.panes.focused(), Some(Screens::Worktrees { .. }))
+            }
+            Capability::Reflog => matches!(self.panes.focused(), Some(Screens::Reflog { .. })),
+        }
+    }
+
     /// A command into an effect, optionally giving the pane that originated it.
     ///
     /// Keyboard commands omit the target and fall through to the focused pane.
@@ -4640,16 +4631,8 @@ impl App {
             "patch.amend-commit" => patchwork::graft_amend(self, command),
             "patch.checkout-file" => patchwork::commit_file_checkout(self, command),
             "patch.move-to-branch" => self.begin_move_patch(),
-            // The stash verbs act on the *repository*, not the pane: the
-            // pane answers "which row", the queue takes it from there.
-            // Routed ahead of the focused pane for the same reason the hunk
-            // verbs are — and `files.stash` needs no pane at all, only the
-            // repository, so a files tenant gains its already-configured
-            // `s` binding simply by registering.
-            "stashes.apply" | "stashes.pop" | "stashes.drop" => self.stash_selected(command),
             "stashes.rename" => self.begin_stash_rename(),
             "stashes.new-branch" => self.begin_stash_branch(),
-            "files.stash" => self.stash_working_tree(),
             // The stash choices, behind a menu of their own: the press that
             // opens it writes nothing and the answers live in a mode that
             // stands only while the question does.
@@ -4660,21 +4643,6 @@ impl App {
                 }
             }
             "files.stash-named" => self.begin_stash_message(),
-            "files.stash-staged" => gitten_app::act::stash_scoped(self, None, StashScope::Staged),
-            "files.stash-unstaged" => {
-                gitten_app::act::stash_scoped(self, None, StashScope::Unstaged)
-            }
-            "files.stash-untracked" => {
-                gitten_app::act::stash_scoped(self, None, StashScope::WithUntracked)
-            }
-            "files.stash-file" => self.stash_selected_file(),
-            // The sync verbs act on the *repository* — the branch HEAD sits
-            // on, and the remotes the config names — not on any pane. The
-            // refusals are the shared actions': no upstream, no remote,
-            // detached HEAD, a fixture.
-            "repo.push" => gitten_app::act::sync_push(self),
-            "repo.pull" => gitten_app::act::sync_pull(self),
-            "repo.fetch" => gitten_app::act::sync_fetch(self),
             // Repository switching: open a path, the recent list, stepping
             // the MRU. The switch itself is below, where the panes are.
             "project.open" => self.begin_project_open(),
@@ -4685,27 +4653,6 @@ impl App {
             // shared action that means it. Force is the twice-pressed one;
             // the rest move refs and HEAD without destroying anything.
             "branches.checkout-name" => self.begin_branch_checkout_name(),
-            "branches.checkout-previous" => gitten_app::act::checkout_previous(self),
-            "branches.force-checkout" => {
-                if self.branches_focused("branches.force-checkout") {
-                    gitten_app::act::force_checkout(self);
-                }
-            }
-            "branches.fast-forward" => {
-                if self.branches_focused("branches.fast-forward") {
-                    gitten_app::act::fast_forward(self);
-                }
-            }
-            "branches.set-upstream" => {
-                if self.branches_focused("branches.set-upstream") {
-                    gitten_app::act::set_upstream(self);
-                }
-            }
-            "branches.unset-upstream" => {
-                if self.branches_focused("branches.unset-upstream") {
-                    gitten_app::act::unset_upstream(self);
-                }
-            }
             // The history verbs: the commit the keyboard is on, the shared
             // action that means it. Reset's strengths arm separately — a soft
             // reset never spends a hard one's question — and the menu only
@@ -4722,36 +4669,6 @@ impl App {
                     self.sync_modes();
                 }
             }
-            "commits.reset-soft" => {
-                if self.commits_focused("commits.reset-soft") {
-                    gitten_app::act::reset_to(self, "commits.reset-soft", ResetMode::Soft);
-                }
-            }
-            "commits.reset-mixed" => {
-                if self.commits_focused("commits.reset-mixed") {
-                    gitten_app::act::reset_to(self, "commits.reset-mixed", ResetMode::Mixed);
-                }
-            }
-            "commits.reset-hard" => {
-                if self.commits_focused("commits.reset-hard") {
-                    gitten_app::act::reset_to(self, "commits.reset-hard", ResetMode::Hard);
-                }
-            }
-            "commits.revert" => {
-                if self.commits_focused("commits.revert") {
-                    gitten_app::act::revert_commit(self);
-                }
-            }
-            "commits.cherry-pick" => {
-                if self.commits_focused("commits.cherry-pick") {
-                    gitten_app::act::cherry_pick_single(self);
-                }
-            }
-            "commits.checkout" => {
-                if self.commits_focused("commits.checkout") {
-                    gitten_app::act::checkout_commit(self);
-                }
-            }
             // The cherry-pick clipboard. A copy takes the marked range when
             // one stands and the row alone when none does; a paste replays
             // the whole clipboard in copy order and leaves it standing, so
@@ -4763,38 +4680,10 @@ impl App {
                     self.sync_copied();
                 }
             }
-            "commits.paste" => {
-                if self.commits_focused("commits.paste") {
-                    gitten_app::act::paste_commits(self);
-                }
-            }
             "commits.clear-copies" => {
                 if self.commits_focused("commits.clear-copies") {
                     gitten_app::act::clear_copies(self);
                     self.sync_copied();
-                }
-            }
-            "commits.reset-author" => {
-                if self.commits_focused("commits.reset-author") {
-                    gitten_app::act::reset_commit_author(self);
-                }
-            }
-            // The three one-key rewrites, each composing the whole window it
-            // touches and each asking twice, armed per command so a squash
-            // never spends a fixup's answer.
-            "commits.squash-up" => {
-                if self.commits_focused(command) {
-                    gitten_app::act::rewrite_commit(self, command, Rewrite::SquashUp);
-                }
-            }
-            "commits.fixup-up" => {
-                if self.commits_focused(command) {
-                    gitten_app::act::rewrite_commit(self, command, Rewrite::FixupUp);
-                }
-            }
-            "commits.drop-commit" => {
-                if self.commits_focused(command) {
-                    gitten_app::act::rewrite_commit(self, command, Rewrite::Drop);
                 }
             }
             // The fixup family, on lazygit's creation letter and a finder:
@@ -4827,11 +4716,6 @@ impl App {
                     }
                 }
             }
-            "commits.apply-fixups" => {
-                if self.commits_focused(command) {
-                    gitten_app::act::apply_fixups(self, command);
-                }
-            }
             "commits.fixup-message" => {
                 if self.commits_focused(command) {
                     if let Some(Screens::Commits { view, .. }) = self.panes.get_mut("commits") {
@@ -4851,11 +4735,6 @@ impl App {
                     }
                 }
             }
-            "commits.edit-commit" => {
-                if self.commits_focused(command) {
-                    gitten_app::act::edit_commit(self);
-                }
-            }
             "commits.reword" => {
                 if self.commits_focused(command) {
                     self.begin_reword();
@@ -4865,37 +4744,6 @@ impl App {
                 if self.commits_focused(command) {
                     gitten_app::act::mark_rebase_base(self);
                     self.sync_marked_base();
-                }
-            }
-            "commits.move-up" | "commits.move-down" => {
-                if self.commits_focused(command) {
-                    gitten_app::act::move_commit(self, command, command.ends_with("up"));
-                }
-            }
-            // The branch pane's rebase: this branch onto the row the
-            // keyboard is on, from the marked base when one stands.
-            "commits.rebase-onto" => {
-                if self.branches_focused(command) {
-                    match self.branch_target() {
-                        Some(Target::Local(name)) => {
-                            let shown = name.to_string_lossy().into_owned();
-                            gitten_app::act::rebase_onto(self, name.as_bytes().to_vec(), shown)
-                        }
-                        Some(Target::Remote { remote, branch }) => {
-                            let shown = format!(
-                                "{}/{}",
-                                remote.to_string_lossy(),
-                                branch.to_string_lossy()
-                            );
-                            let mut onto = remote.as_bytes().to_vec();
-                            onto.push(b'/');
-                            onto.extend_from_slice(branch.as_bytes());
-                            gitten_app::act::rebase_onto(self, onto, shown)
-                        }
-                        Some(Target::Detached) | None => {
-                            self.message = format!("{command} has no branch to rebase onto")
-                        }
-                    }
                 }
             }
             // The open plan's own verbs. Every one of them edits the model
@@ -4913,57 +4761,6 @@ impl App {
                     self.sync_modes();
                 }
             }
-            "files.reset-upstream-soft" => {
-                gitten_app::act::reset_to_upstream(self, command, ResetMode::Soft)
-            }
-            "files.reset-upstream-mixed" => {
-                gitten_app::act::reset_to_upstream(self, command, ResetMode::Mixed)
-            }
-            "files.reset-upstream-hard" => {
-                gitten_app::act::reset_to_upstream(self, command, ResetMode::Hard)
-            }
-            "files.nuke" => gitten_app::act::nuke_worktree(self),
-            // The merge verbs: the local branch the keyboard is on, brought
-            // into the branch HEAD sits on. A remote row says so and stops —
-            // merging a tracking ref is a checkout question first — and the
-            // detached row is a place, not a branch, so every branch verb
-            // refuses it the same way this one does.
-            "branches.merge" | "branches.merge-squash" => {
-                if self.branches_focused(command) {
-                    let squash = command == "branches.merge-squash";
-                    match self.branch_target() {
-                        Some(Target::Local(name)) => {
-                            gitten_app::act::merge_selected(self, name.as_bytes().to_vec(), squash)
-                        }
-                        Some(Target::Remote { .. }) => {
-                            self.message = format!(
-                                "{command} merges a local branch; the row the keyboard is on is remote"
-                            );
-                        }
-                        Some(Target::Detached) | None => {
-                            self.message = format!("{command} has no local branch to merge")
-                        }
-                    }
-                }
-            }
-            // The lifecycle door: whichever operation is standing, one set
-            // of keys — plus the per-kind capitals that reach the same
-            // shared action and are checked against the same standing
-            // operation there.
-            "operation.abort"
-            | "operation.continue"
-            | "operation.skip"
-            | "rebase.abort"
-            | "rebase.continue"
-            | "commits.cherry-pick-abort"
-            | "commits.cherry-pick-continue" => gitten_app::act::operation_verb(self, command),
-            // A conflict row's four answers, routed like every other file
-            // write: the shared action reads the selection, refuses a row
-            // that is not a conflict, and the queue does the resolving.
-            "files.resolve-ours" => gitten_app::act::resolve_conflict(self, Side::Ours),
-            "files.resolve-theirs" => gitten_app::act::resolve_conflict(self, Side::Theirs),
-            "files.resolve-both" => gitten_app::act::resolve_conflict(self, Side::Both),
-            "files.resolve-keep" => gitten_app::act::resolve_conflict(self, Side::Keep),
             // The merging view's answers: the view reads live, the shared
             // `Write` means the choice, and the queue runs it. take-side
             // reads the half under the keyboard; the named answers read the
@@ -4974,14 +4771,6 @@ impl App {
             "merge.take-side" => self.merging_take(None),
             "merge.undo" => self.merging_undo(),
             "merge.options" => self.merging_options(),
-            // The remotes verbs: the row the keyboard is on, the shared
-            // `Write` that means it. Add and edit open the one prompt chain
-            // on their way through.
-            "remotes.fetch" => {
-                if self.remotes_focused("remotes.fetch") {
-                    gitten_app::act::remote_fetch(self);
-                }
-            }
             "remotes.new" => {
                 if self.remotes_focused("remotes.new") {
                     self.open_prompt(Prompt::RemoteName {
@@ -4990,33 +4779,8 @@ impl App {
                 }
             }
             "remotes.edit" => self.begin_remote_edit(),
-            "remotes.remove" => {
-                if self.remotes_focused("remotes.remove") {
-                    gitten_app::act::remote_remove(self);
-                }
-            }
-            // The tag verbs: the row the keyboard is on, the shared
-            // `Write` that means it. New and push open their fields on the
-            // way through; checkout and delete go straight to the action.
-            "tags.checkout" => {
-                if self.tags_focused("tags.checkout") {
-                    gitten_app::act::checkout_tag(self);
-                }
-            }
             "tags.new" => self.begin_tag_new(),
-            "tags.delete" => {
-                if self.tags_focused("tags.delete") {
-                    gitten_app::act::delete_tag(self);
-                }
-            }
             "tags.push" => self.begin_tag_push(),
-            // The reflog's one verb: the entry the keyboard is on, put
-            // back, behind the question that previews the move.
-            "reflog.recover" => {
-                if self.reflog_focused("reflog.recover") {
-                    gitten_app::act::recover_reflog(self);
-                }
-            }
             // The worktree verbs: the checkout the keyboard is on, the
             // shared `Write` that means it. New opens its fields on the
             // way through; switch opens the checkout as a repository;
@@ -5047,16 +4811,6 @@ impl App {
             // commit; with a bisection standing it opens the judgement
             // question instead — one key, like the reset menu's `g`.
             "commits.bisect-menu" => self.bisect_menu(),
-            "commits.bisect-good" => {
-                gitten_app::act::bisect_mark(self, gitten_app::act::BisectMark::Good)
-            }
-            "commits.bisect-bad" => {
-                gitten_app::act::bisect_mark(self, gitten_app::act::BisectMark::Bad)
-            }
-            "commits.bisect-skip" => {
-                gitten_app::act::bisect_mark(self, gitten_app::act::BisectMark::Skip)
-            }
-            "commits.bisect-reset" => gitten_app::act::bisect_reset(self),
             // A new worktree from the row the keyboard is on — lazygit's
             // `w`, one shared implementation behind every ref list. The
             // base is the row's own rev, captured here; the path rides
@@ -5066,18 +4820,6 @@ impl App {
             | "branches.new-worktree"
             | "stashes.new-worktree"
             | "tags.new-worktree" => self.begin_worktree_from_row(command),
-            // History's own pair, global because history is not a pane's:
-            // the standing operation and the fixture refusals are the
-            // shared actions', said where they are decided.
-            "history.undo" => gitten_app::act::undo_last(self),
-            "history.redo" => gitten_app::act::redo_last(self),
-            // A remote-tracking row's source, deleted on its remote — the
-            // local branch survives, and the question says so twice.
-            "branches.delete-remote" => {
-                if self.branches_focused("branches.delete-remote") {
-                    gitten_app::act::delete_remote_branch(self);
-                }
-            }
             // Tagging the commit under the keyboard: the branches pane's
             // tagger, aimed at a sha.
             "commits.new-tag" => self.begin_commit_tag(),
@@ -5085,15 +4827,6 @@ impl App {
             // captured when the field opens, and the checkout is offered as
             // a question once the branch exists.
             "commits.new-branch" => self.begin_branch_new_at(),
-            // The file verbs, the same story one pane over: the row the
-            // keyboard is on, the side of the index it sits on, and the
-            // shared `Write` that means it — routed here ahead of the pane,
-            // because their work belongs to the job queue, not to a view.
-            // Stash is repository-scoped and asks no pane at all.
-            "files.stage" => self.files_stage(),
-            "files.stage-all" => self.files_stage_all(),
-            "files.discard" => self.files_discard(),
-            "files.ignore" => self.files_ignore(),
             // The branch verbs, the same story again: the row the keyboard
             // is on — bytes, not display text — and the shared `Write` that
             // means it. Routed here ahead of the pane, because their work
@@ -5102,7 +4835,6 @@ impl App {
             "branches.checkout" => self.checkout_branch(),
             "branches.new" => self.begin_branch_new(),
             "branches.rename" => self.begin_branch_rename(),
-            "branches.delete" => self.delete_branch_selected(),
             "branches.new-tag" => self.begin_branch_tag(),
             // The clipboard is the terminal's, not this process's — see
             // `Term::copy`. Held until the loop, which is the one place that has
@@ -5133,37 +4865,45 @@ impl App {
             // whole resolved contrast table, and doing that per keypress is a
             // thing that would never have shown up in a timing.
             _ => {
-                let routed = target
-                    .unwrap_or_else(|| self.panes.focused_name())
-                    .to_string();
-                // What the keyboard's pane is looking at before the command
-                // runs. The main preview follows the selection, pane by pane:
-                // the commits list previews its commit, the working tree its
-                // file's side, the stack its entry — whatever the keyboard is
-                // on is what the eye is on. The branches list is the
-                // exception: its drilldown is a log install, which only Enter
-                // asks for, because a read per cursor step buys nothing a
-                // cursor step can use.
-                let before = self.eye_of(&routed);
-                let known = match target {
-                    Some(name) => self
-                        .panes
-                        .get_mut(name)
-                        .is_some_and(|pane| pane.run(command, &self.host)),
-                    None => self
-                        .panes
-                        .focused_mut()
-                        .is_some_and(|pane| pane.run(command, &self.host)),
-                };
-                if known && self.panes.focused_name() == routed {
-                    if let Some(after) = self.eye_of(&routed) {
-                        if Some(&after) != before.as_ref() {
-                            self.request_preview(after, false);
+                if let Some(needs) = gitten_app::dispatch::capability(command) {
+                    if !self.holds_capability(needs) {
+                        self.message = format!("{command} is not supported here");
+                    } else {
+                        gitten_app::dispatch::dispatch(self, command);
+                    }
+                } else {
+                    let routed = target
+                        .unwrap_or_else(|| self.panes.focused_name())
+                        .to_string();
+                    // What the keyboard's pane is looking at before the command
+                    // runs. The main preview follows the selection, pane by pane:
+                    // the commits list previews its commit, the working tree its
+                    // file's side, the stack its entry — whatever the keyboard is
+                    // on is what the eye is on. The branches list is the
+                    // exception: its drilldown is a log install, which only Enter
+                    // asks for, because a read per cursor step buys nothing a
+                    // cursor step can use.
+                    let before = self.eye_of(&routed);
+                    let known = match target {
+                        Some(name) => self
+                            .panes
+                            .get_mut(name)
+                            .is_some_and(|pane| pane.run(command, &self.host)),
+                        None => self
+                            .panes
+                            .focused_mut()
+                            .is_some_and(|pane| pane.run(command, &self.host)),
+                    };
+                    if known && self.panes.focused_name() == routed {
+                        if let Some(after) = self.eye_of(&routed) {
+                            if Some(&after) != before.as_ref() {
+                                self.request_preview(after, false);
+                            }
                         }
                     }
-                }
-                if !known {
-                    self.message = format!("{command} does nothing here");
+                    if !known {
+                        self.message = format!("{command} does nothing here");
+                    }
                 }
             }
         }
@@ -5863,30 +5603,6 @@ impl App {
         }
     }
 
-    /// `stashes.apply` / `stashes.pop` / `stashes.drop`: hand the stack entry
-    /// the keyboard is on to the shared action that means it.
-    ///
-    /// The one thing decided here is *whose pane* the press belongs to: the
-    /// stash verbs reach only a focused stash list, said the way every
-    /// wrong-focus refusal here is said. Everything after that — the
-    /// repository gate, the missing row, the arm, the job — is
-    /// [`gitten_app::act`]'s, so an extension calling the same command name
-    /// reaches the same sentences, and the entry travels as its **commit**:
-    /// a stack that churned between this press and the queue's turn moves
-    /// the entry, and the write follows the entry rather than the number.
-    fn stash_selected(&mut self, command: &str) {
-        if !matches!(self.panes.focused(), Some(Screens::Stashes { .. })) {
-            self.message = format!("{command} is not supported here");
-            return;
-        }
-        match command {
-            "stashes.apply" => gitten_app::act::apply_stash(self),
-            "stashes.pop" => gitten_app::act::pop_stash(self),
-            "stashes.drop" => gitten_app::act::drop_stash(self),
-            _ => {}
-        }
-    }
-
     /// `files.stash-named`: gather a message on the status row, then park the
     /// tracked working tree under it.
     ///
@@ -5901,33 +5617,6 @@ impl App {
         self.open_prompt(Prompt::StashMessage {
             field: Field::new(),
         });
-    }
-
-    /// `files.stash-file`: park the file the keyboard is on and no other
-    /// path.
-    ///
-    /// The section the row sits in is what says whether git can see the path
-    /// at all: an untracked one needs `-u`, or the pathspec matches nothing
-    /// git tracks and the push stashes nothing. A conflicted row refuses —
-    /// its working-tree side is the merge's open question, and git cannot
-    /// write a stash over unmerged stages anyway.
-    fn stash_selected_file(&mut self) {
-        if !self.files_focused("files.stash-file") {
-            return;
-        }
-        let Some(file) = gitten_app::act::FileClient::selected_file(self) else {
-            self.message = "the keyboard is not on a file".into();
-            return;
-        };
-        if file.section == gitten_app::act::FileSection::Conflicts {
-            self.message = "a conflicted file's merge has to be resolved, not parked".into();
-            return;
-        }
-        let scope = StashScope::Path {
-            path: file.path.clone(),
-            untracked: file.section == gitten_app::act::FileSection::Untracked,
-        };
-        gitten_app::act::stash_scoped(self, None, scope);
     }
 
     /// `stashes.rename`: the field, pre-filled with the entry's own message
@@ -6014,77 +5703,6 @@ impl App {
             self.message = "nothing selected on the stash stack".into();
         }
         id
-    }
-
-    /// `files.stage`: act on the row the keyboard is on, by the side of the
-    /// index it sits on. Staged means unstage; everything else — unstaged,
-    /// untracked, a conflict whose resolution is being recorded — means
-    /// stage. That is lazygit's rule and git's own asymmetry: `add` is the
-    /// one word for "the index should hold this". The window's rule,
-    /// verbatim, over the terminal's own rows.
-    fn files_stage(&mut self) {
-        if !matches!(self.panes.focused(), Some(Screens::Files { .. })) {
-            self.message = "files.stage is not supported here".into();
-            return;
-        }
-        gitten_app::act::stage_or_unstage(self);
-    }
-
-    /// `files.stage-all`: every row, on the side of the index the keyboard
-    /// sits in — the one rule `space` keeps for a single row, at scale.
-    /// Staged row or staged heading: unstage everything staged. Anything
-    /// else — unstaged, untracked, their headings, an empty tree: stage
-    /// everything unstaged and untracked. Conflicts belong to neither
-    /// direction — staging one records a resolution, which is its own
-    /// decision. One job either way, so one generation bump and one
-    /// re-acquire wave per keypress.
-    fn files_stage_all(&mut self) {
-        if !matches!(self.panes.focused(), Some(Screens::Files { .. })) {
-            self.message = "files.stage-all is not supported here".into();
-            return;
-        }
-        gitten_app::act::stage_all(self);
-    }
-
-    /// `files.discard`: the one destructive verb, and it confirms on the
-    /// keyboard because no dialog exists to confirm anywhere else — the
-    /// window's exact pattern. First press arms the row and asks once in
-    /// the band; second press on the same row builds the job; any cursor
-    /// move, wheel, mouse press on another row, or refresh disarms before
-    /// it can lie. Two refusals are said up front rather than answered
-    /// badly: a staged row, whose undo is unstage; and a conflict, whose
-    /// working-tree side is the merge's open question.
-    fn files_discard(&mut self) {
-        if !matches!(self.panes.focused(), Some(Screens::Files { .. })) {
-            self.message = "files.discard is not supported here".into();
-            return;
-        }
-        gitten_app::act::discard_file(self);
-    }
-
-    /// `files.stash`: park the working tree on the stack — `git stash push`
-    /// with no message, exactly as the window sends it, so git supplies its
-    /// normal `WIP on …` text. Naming a stash is prompt work this command
-    /// deliberately has none of.
-    ///
-    /// It inspects neither the files pane nor the stash pane: the verb aims
-    /// at the repository the app is holding, which is also why it answers
-    /// on a launch that registered no files tenant at all.
-    fn stash_working_tree(&mut self) {
-        gitten_app::act::stash_working_tree(self);
-    }
-
-    /// `files.ignore`: append the untracked file to the root `.gitignore`
-    /// and let the refresh do the rest — git stops listing ignored files on
-    /// its own. Only an untracked row answers: `.gitignore` governs files
-    /// git does not yet track, so answering over a tracked change would be
-    /// a no-op wearing a success badge.
-    fn files_ignore(&mut self) {
-        if !matches!(self.panes.focused(), Some(Screens::Files { .. })) {
-            self.message = "files.ignore is not supported here".into();
-            return;
-        }
-        gitten_app::act::ignore_file(self);
     }
 
     /// The merging view's named or under-the-keyboard answer: one region,
@@ -6776,57 +6394,23 @@ fn tui_availability(
         "diff.unstage-hunk",
         "diff.discard-hunk",
         "diff.toggle-line-selection",
-        "stashes.apply",
-        "stashes.pop",
-        "stashes.drop",
-        "files.stash",
-        "files.stage",
-        "files.stage-all",
-        "files.discard",
-        "files.ignore",
         "branches.checkout",
         "branches.new",
         "branches.rename",
-        "branches.delete",
         "branches.new-tag",
         "branches.checkout-name",
-        "branches.checkout-previous",
-        "branches.force-checkout",
-        "branches.fast-forward",
-        "branches.set-upstream",
-        "branches.unset-upstream",
         "commits.new-branch",
         // The history verbs act on the commit the keyboard is on — the
         // row, the shared action, the queue. Reset's strengths arm
         // separately; revert and cherry-pick destroy nothing, so the
         // dispatch-time refusals are the shared actions'.
-        "commits.reset-menu",
-        "commits.reset-soft",
-        "commits.reset-mixed",
-        "commits.reset-hard",
-        "commits.revert",
-        "commits.cherry-pick",
-        "commits.checkout",
-        "commits.copy",
-        "commits.paste",
-        "commits.clear-copies",
-        "commits.reset-author",
         // History editing: the plan, the stop-here rebase, the reword
         // field, the base mark and the two reorders — each answered by
         // dispatch, each refusing its own wrong selection there.
         "commits.interactive-rebase",
-        "commits.edit-commit",
         "commits.reword",
-        "commits.mark-base",
-        "commits.move-up",
-        "commits.move-down",
-        "commits.rebase-onto",
-        "commits.squash-up",
-        "commits.fixup-up",
-        "commits.drop-commit",
         "commits.create-fixup",
         "commits.find-fixup-base",
-        "commits.apply-fixups",
         "commits.fixup-message",
         // The open plan's own verbs. Live whenever the client is: a press
         // with no plan open is refused by name where it is answered, which
@@ -6863,23 +6447,17 @@ fn tui_availability(
         "patch.checkout-file",
         "patch.amend-commit",
         "remotes.focus",
-        "remotes.fetch",
         "remotes.new",
         "remotes.edit",
-        "remotes.remove",
         "remotes.search",
         "tags.focus",
-        "tags.checkout",
         "tags.new",
-        "tags.delete",
         "tags.push",
         "tags.search",
         "reflog.focus",
-        "reflog.recover",
         "reflog.search",
         "worktrees.focus",
         "worktrees.new",
-        "worktrees.remove",
         "worktrees.switch",
         "worktrees.search",
         "commits.new-worktree",
@@ -6887,39 +6465,20 @@ fn tui_availability(
         "stashes.new-worktree",
         "tags.new-worktree",
         "commits.bisect-menu",
-        "commits.bisect-good",
-        "commits.bisect-bad",
-        "commits.bisect-skip",
-        "commits.bisect-reset",
-        "history.undo",
-        "history.redo",
-        "branches.delete-remote",
         "commits.new-tag",
         // Tags, reflog and history: rows, the shared actions, the queue.
         // The wrong-selection refusals are dispatch's, exactly like the
         // remotes verbs beside them.
         "tags.focus",
-        "tags.checkout",
         "tags.new",
-        "tags.delete",
         "tags.push",
         "tags.search",
         "reflog.focus",
-        "reflog.recover",
         "reflog.search",
-        "history.undo",
-        "history.redo",
-        "branches.delete-remote",
         "commits.new-tag",
         // A merge aims at the branch row the keyboard is on; the four
         // conflict answers aim at the conflict row. Both are live whenever
         // a repository is; the wrong-selection refusals are dispatch's.
-        "branches.merge",
-        "branches.merge-squash",
-        "files.resolve-ours",
-        "files.resolve-theirs",
-        "files.resolve-both",
-        "files.resolve-keep",
         // The merging view's answers are live whenever a repository is;
         // the wrong-selection refusals are dispatch's, exactly like the
         // file-level answers beside them.
@@ -6964,9 +6523,6 @@ fn tui_availability(
         true => {
             a.available([
                 "repo.refresh",
-                "repo.push",
-                "repo.pull",
-                "repo.fetch",
                 "files.open-diff",
                 "files.toggle-side",
                 "stashes.open-diff",
@@ -6974,90 +6530,25 @@ fn tui_availability(
                 // The working tree's own repository-wide questions: the
                 // upstream a reset aims at and the tree a nuke empties are
                 // both things only a repository has.
-                "files.reset-menu",
-                "files.reset-upstream-soft",
-                "files.reset-upstream-mixed",
-                "files.reset-upstream-hard",
-                "files.nuke",
                 // The stash choices and the two verbs on the stack that open
                 // a field. All of them need a repository — a fixture has no
                 // working tree to park and no stack to rename on.
-                "files.stash-menu",
                 "files.stash-named",
-                "files.stash-staged",
-                "files.stash-unstaged",
-                "files.stash-untracked",
-                "files.stash-file",
                 "stashes.rename",
                 "stashes.new-branch",
             ]);
         }
         false => {
             a.disabled("repo.refresh", "a fixture has no repository to refresh");
-            a.disabled("repo.push", "a fixture has no repository to push from");
-            a.disabled("repo.pull", "a fixture has no repository to pull into");
-            a.disabled("repo.fetch", "a fixture has no repository to fetch into");
             a.disabled("files.open-diff", "a fixture has no file to preview");
             a.disabled("files.toggle-side", "a fixture has no file to preview");
             a.disabled("stashes.open-diff", "a fixture has no stash to preview");
             a.disabled("branches.open-log", "a fixture has no history to open");
-            a.disabled(
-                "commits.reset-menu",
-                "a fixture has no repository to rewrite in",
-            );
-            a.disabled(
-                "commits.reset-soft",
-                "a fixture has no repository to rewrite in",
-            );
-            a.disabled(
-                "commits.reset-mixed",
-                "a fixture has no repository to rewrite in",
-            );
-            a.disabled(
-                "commits.reset-hard",
-                "a fixture has no repository to rewrite in",
-            );
-            a.disabled(
-                "commits.revert",
-                "a fixture has no repository to rewrite in",
-            );
-            a.disabled(
-                "commits.cherry-pick",
-                "a fixture has no repository to rewrite in",
-            );
-            a.disabled(
-                "commits.checkout",
-                "a fixture has no repository to check out in",
-            );
-            a.disabled(
-                "commits.copy",
-                "a fixture has no repository to cherry-pick from",
-            );
-            a.disabled(
-                "commits.paste",
-                "a fixture has no repository to cherry-pick into",
-            );
-            a.disabled(
-                "commits.clear-copies",
-                "a fixture has no repository to cherry-pick from",
-            );
-            a.disabled(
-                "commits.reset-author",
-                "a fixture has no repository to rewrite in",
-            );
             for name in [
                 "commits.interactive-rebase",
-                "commits.edit-commit",
                 "commits.reword",
-                "commits.move-up",
-                "commits.move-down",
-                "commits.rebase-onto",
-                "commits.squash-up",
-                "commits.fixup-up",
-                "commits.drop-commit",
                 "commits.create-fixup",
                 "commits.find-fixup-base",
-                "commits.apply-fixups",
                 "commits.fixup-message",
                 "todo.pick",
                 "todo.reword",
@@ -7093,48 +6584,13 @@ fn tui_availability(
             ] {
                 a.disabled(name, "a fixture has no repository to patch in");
             }
-            a.disabled(
-                "commits.mark-base",
-                "a fixture has no repository to rebase in",
-            );
-            a.disabled("files.reset-menu", "a fixture has no repository to reset");
-            a.disabled(
-                "files.reset-upstream-soft",
-                "a fixture has no repository to reset",
-            );
-            a.disabled(
-                "files.reset-upstream-mixed",
-                "a fixture has no repository to reset",
-            );
-            a.disabled(
-                "files.reset-upstream-hard",
-                "a fixture has no repository to reset",
-            );
-            a.disabled("files.nuke", "a fixture has no working tree to nuke");
-            for name in [
-                "files.stash-menu",
-                "files.stash-named",
-                "files.stash-staged",
-                "files.stash-unstaged",
-                "files.stash-untracked",
-                "files.stash-file",
-            ] {
-                a.disabled(name, "a fixture has no working tree to park");
-            }
+            a.disabled("files.stash-named", "a fixture has no working tree to park");
             a.disabled("stashes.rename", "a fixture has no stash to rename");
             a.disabled(
                 "stashes.new-branch",
                 "a fixture has no stash to branch from",
             );
-            for name in [
-                "commits.bisect-menu",
-                "commits.bisect-good",
-                "commits.bisect-bad",
-                "commits.bisect-skip",
-                "commits.bisect-reset",
-            ] {
-                a.disabled(name, "a fixture has no history to bisect");
-            }
+            a.disabled("commits.bisect-menu", "a fixture has no history to bisect");
             for name in [
                 "commits.new-worktree",
                 "branches.new-worktree",
@@ -7168,94 +6624,190 @@ fn tui_availability(
             a.disabled("merge.prev-conflict", "a fixture has no conflict to walk");
         }
     }
-    // The lifecycle keys answer whichever operation stands — the one fact
-    // that changes between two runs of the same binary, read from the
-    // repository and carried beside the availability that gates on it. A
-    // key bound to a rewrite in progress must not advertise itself while
-    // the tree is clean; a key aimed at a rebase must not pretend a merge
-    // is one. The per-kind names keep their own kind's gate; the generic
-    // trio (`operation.abort` / `.continue` / `.skip`) answers whatever is
-    // standing, skip being a rebase's alone.
-    match operation {
-        None => {
-            a.disabled(
-                "operation.abort",
-                "no merge, rebase, cherry-pick or revert is in progress",
-            );
-            a.disabled(
-                "operation.continue",
-                "no merge, rebase, cherry-pick or revert is in progress",
-            );
-            a.disabled(
-                "operation.skip",
-                "skip belongs to a rebase; none is in progress",
-            );
-            a.disabled("rebase.abort", "no rebase is in progress");
-            a.disabled("rebase.continue", "no rebase is in progress");
-            a.disabled("commits.cherry-pick-abort", "no cherry-pick is in progress");
-            a.disabled(
-                "commits.cherry-pick-continue",
-                "no cherry-pick is in progress",
-            );
-        }
-        Some(op) => {
-            let standing = op.kind.word();
-            a.available(["operation.abort", "operation.continue"]);
-            if op.can_skip() {
-                a.available(["operation.skip"]);
-            } else {
-                a.disabled(
-                    "operation.skip",
-                    format!("skip belongs to a rebase; a {standing} is in progress"),
-                );
-            }
-            if op.kind == gitten_core::operation::Kind::Rebase {
-                a.available(["rebase.abort", "rebase.continue"]);
-            } else {
-                a.disabled(
-                    "rebase.abort",
-                    format!("a {standing} is in progress, not a rebase"),
-                );
-                a.disabled(
-                    "rebase.continue",
-                    format!("a {standing} is in progress, not a rebase"),
-                );
-            }
-            if op.kind == gitten_core::operation::Kind::CherryPick {
-                a.available(["commits.cherry-pick-abort", "commits.cherry-pick-continue"]);
-            } else {
-                a.disabled(
-                    "commits.cherry-pick-abort",
-                    format!("a {standing} is in progress, not a cherry-pick"),
-                );
-                a.disabled(
-                    "commits.cherry-pick-continue",
-                    format!("a {standing} is in progress, not a cherry-pick"),
-                );
-            }
-        }
-    }
-    // The bisect verbs gate on the bisection the same acquisition read —
-    // the one fact that changes between two runs of the same binary, next
-    // to the lifecycle gates above. Judging answers a standing question;
-    // starting answers a clean tree; reset answers either, because ending
-    // nothing is the quiet no-op. Fixtures never reach this: the branch
-    // below turns them away with fixture reasons first.
-    if repo {
-        match bisect {
-            None => {
-                a.disabled("commits.bisect-good", "no bisect is in progress");
-                a.disabled("commits.bisect-bad", "no bisect is in progress");
-                a.disabled("commits.bisect-skip", "no bisect is in progress");
-            }
-            Some(_) => {
-                // Starting is the menu's own answer when the tree is clean
-                // — the `b` door opens the question instead, so there is
-                // no start to advertise while one stands.
-            }
-        }
+
+    let mut probe = TuiCapabilityProbe {
+        operation: operation.copied(),
+        bisect: bisect.cloned(),
+    };
+    let table = gitten_app::dispatch::available(&mut probe, repo);
+    gitten_app::dispatch::merge(&mut a, &table);
+    if !repo {
+        // A fixture launch kept these advertised so their shared act's own
+        // fixture sentence answers the press, rather than the availability
+        // layer's `command: reason` prefix; every one refuses without a repo.
+        a.available([
+            "files.stage",
+            "files.stage-all",
+            "files.discard",
+            "files.ignore",
+            "files.stash",
+            "files.resolve-ours",
+            "files.resolve-theirs",
+            "files.resolve-both",
+            "files.resolve-keep",
+            "stashes.apply",
+            "stashes.pop",
+            "stashes.drop",
+            "branches.checkout-previous",
+            "branches.force-checkout",
+            "branches.fast-forward",
+            "branches.set-upstream",
+            "branches.unset-upstream",
+            "branches.delete",
+            "branches.delete-remote",
+            "branches.merge",
+            "branches.merge-squash",
+            "remotes.fetch",
+            "remotes.remove",
+            "tags.checkout",
+            "tags.delete",
+            "reflog.recover",
+            "worktrees.remove",
+            "history.undo",
+            "history.redo",
+        ]);
     }
     a
+}
+
+/// The read-only view of the terminal's capabilities used to build the shared
+/// verb availability when there is no `&mut App` at hand.
+struct TuiCapabilityProbe {
+    operation: Option<Operation>,
+    bisect: Option<gitten_core::bisect::BisectState>,
+}
+
+impl gitten_app::act::Client for TuiCapabilityProbe {
+    fn say(&mut self, _: String) {}
+    fn ask(&mut self, _: String) {}
+    fn repo(&self) -> Option<gitten_git::Handle> {
+        None
+    }
+    fn submit(&mut self, _: Box<dyn Job>) -> bool {
+        false
+    }
+    fn operation(&self) -> Option<Operation> {
+        self.operation
+    }
+    fn bisect(&self) -> Option<gitten_core::bisect::BisectState> {
+        self.bisect.clone()
+    }
+}
+
+impl gitten_app::act::BranchClient for TuiCapabilityProbe {
+    fn branch_target(&self) -> Option<Target> {
+        None
+    }
+    fn confirm_or_arm_branch(&mut self, _: &Target) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::FileClient for TuiCapabilityProbe {
+    fn selected_file(&self) -> Option<gitten_app::act::SelectedFile> {
+        None
+    }
+    fn cursor_section(&self) -> Option<gitten_app::act::FileSection> {
+        None
+    }
+    fn paths_in(&self, _: gitten_app::act::FileSection) -> Vec<gitten_core::status::PathBytes> {
+        Vec::new()
+    }
+    fn confirm_or_arm_file(&mut self, _: &gitten_app::act::SelectedFile) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::HistoryClient for TuiCapabilityProbe {
+    fn commit_target(&self) -> Option<gitten_app::act::SelectedCommit> {
+        None
+    }
+    fn confirm_or_arm_commit(&mut self, _: &str, _: &gitten_app::act::SelectedCommit) -> bool {
+        false
+    }
+    fn history_window(&self) -> Option<(&[gitten_core::Commit], usize)> {
+        None
+    }
+    fn clipboard(&mut self) -> &mut gitten_core::clipboard::CherryClipboard {
+        unimplemented!("availability never touches the clipboard")
+    }
+    fn head_sha(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn mark_rebase_base(&mut self, _: Option<gitten_app::act::SelectedCommit>) {}
+}
+
+impl gitten_app::act::StashClient for TuiCapabilityProbe {
+    fn selected_stash(&self) -> Option<gitten_core::refs::StashId> {
+        None
+    }
+    fn confirm_or_arm_stash(&mut self, _: &gitten_core::refs::StashId) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::RemoteClient for TuiCapabilityProbe {
+    fn remote_target(&self) -> Option<gitten_core::refs::RefName> {
+        None
+    }
+    fn confirm_or_arm_remote(&mut self, _: &gitten_core::refs::RefName) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::TagClient for TuiCapabilityProbe {
+    fn tag_target(&self) -> Option<gitten_core::refs::RefName> {
+        None
+    }
+    fn confirm_or_arm_tag(&mut self, _: &gitten_core::refs::RefName) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::WorktreeClient for TuiCapabilityProbe {
+    fn worktree_target(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn confirm_or_arm_worktree(&mut self, _: &[u8], _: bool) -> bool {
+        false
+    }
+    fn upgrade_worktree_force(&mut self, _: &[u8]) {}
+}
+
+impl gitten_app::act::ReflogClient for TuiCapabilityProbe {
+    fn reflog_target(&self) -> Option<gitten_core::refs::ReflogEntry> {
+        None
+    }
+    fn confirm_or_arm_reflog(&mut self, _: &str) -> bool {
+        false
+    }
+}
+
+impl gitten_app::session::Session for TuiCapabilityProbe {
+    fn as_files(&mut self) -> Option<&mut dyn gitten_app::act::FileClient> {
+        Some(self)
+    }
+    fn as_branches(&mut self) -> Option<&mut dyn gitten_app::act::BranchClient> {
+        Some(self)
+    }
+    fn as_history(&mut self) -> Option<&mut dyn gitten_app::act::HistoryClient> {
+        Some(self)
+    }
+    fn as_stashes(&mut self) -> Option<&mut dyn gitten_app::act::StashClient> {
+        Some(self)
+    }
+    fn as_remotes(&mut self) -> Option<&mut dyn gitten_app::act::RemoteClient> {
+        Some(self)
+    }
+    fn as_tags(&mut self) -> Option<&mut dyn gitten_app::act::TagClient> {
+        Some(self)
+    }
+    fn as_worktrees(&mut self) -> Option<&mut dyn gitten_app::act::WorktreeClient> {
+        Some(self)
+    }
+    fn as_reflog(&mut self) -> Option<&mut dyn gitten_app::act::ReflogClient> {
+        Some(self)
+    }
 }
 
 fn action_file_section(section: files::Section) -> gitten_app::act::FileSection {
@@ -7702,6 +7254,44 @@ impl gitten_app::act::HistoryClient for App {
             self.history_arm = Some(armed);
             false
         }
+    }
+}
+
+impl gitten_app::session::Session for App {
+    fn as_files(&mut self) -> Option<&mut dyn gitten_app::act::FileClient> {
+        Some(self)
+    }
+
+    fn as_branches(&mut self) -> Option<&mut dyn gitten_app::act::BranchClient> {
+        Some(self)
+    }
+
+    fn as_history(&mut self) -> Option<&mut dyn gitten_app::act::HistoryClient> {
+        Some(self)
+    }
+
+    fn as_stashes(&mut self) -> Option<&mut dyn gitten_app::act::StashClient> {
+        Some(self)
+    }
+
+    fn as_remotes(&mut self) -> Option<&mut dyn gitten_app::act::RemoteClient> {
+        Some(self)
+    }
+
+    fn as_tags(&mut self) -> Option<&mut dyn gitten_app::act::TagClient> {
+        Some(self)
+    }
+
+    fn as_worktrees(&mut self) -> Option<&mut dyn gitten_app::act::WorktreeClient> {
+        Some(self)
+    }
+
+    fn as_reflog(&mut self) -> Option<&mut dyn gitten_app::act::ReflogClient> {
+        Some(self)
+    }
+
+    fn as_patch(&mut self) -> Option<&mut dyn gitten_app::patchwork::PatchClient> {
+        Some(self)
     }
 }
 
@@ -9765,13 +9355,13 @@ diff --git a/tracked.txt b/tracked.txt
         }
 
         fn stash_push(&self, message: Option<&str>) -> gitten_git::Result<usize> {
-            self.stash_push_scoped(message, &StashScope::Tracked)
+            self.stash_push_scoped(message, &gitten_core::refs::StashScope::Tracked)
         }
 
         fn stash_push_scoped(
             &self,
             message: Option<&str>,
-            scope: &StashScope,
+            scope: &gitten_core::refs::StashScope,
         ) -> gitten_git::Result<usize> {
             let mut s = self.0.lock().unwrap();
             if let Some(e) = s.refuse_stash.clone() {

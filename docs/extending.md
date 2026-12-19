@@ -637,6 +637,36 @@ name, binds a key, and stages through exactly what `files.stage` does: an
 an extension command through that slot; if a built-in verb cannot be reached
 that way, the seam is broken.
 
+### One executor for repository verbs
+
+`gitten_app::session::Session` is the client seam for every repository verb.
+It extends `act::Client` (what is selected, how a sentence reaches the reader,
+how a job is queued, the standing operation and bisection) and adds one
+capability accessor per pane — `as_files`, `as_branches`, `as_history`,
+`as_stashes`, `as_remotes`, `as_tags`, `as_worktrees`, `as_reflog`,
+`as_patch`. A client returns `Some(self)` for the panes it has, whether or not
+the keyboard is on them; `None` leaves that pane's verbs absent from its
+availability.
+
+`gitten_app::dispatch` owns the one table, `VERBS`: command name, capability,
+lifecycle/bisect `Gate`, fixture refusal sentence and the shared `act`
+function each verb runs. `dispatch(session, name)` returns `Dispatched::Ran`
+for a table verb (or `NotMine`), after checking the capability and calling the
+same function every client calls. `available(session, has_repo)` builds the
+table slice of a client's `Availability` from the same rows and gates;
+clients merge it with their own chrome via `dispatch::merge`. The window and
+terminal both implement `Session`, so a command resolves to one
+implementation and one guard order — a standing rebase refuses a reset from
+the shared `history_repo` sentence, not a copy of it.
+
+Prompt commands stay in the client because the field is client UI: accepting
+`files.commit` or `branches.new` calls the shared `act` verb with the typed
+text. A new client implements `Session` (and `Client`) and gets the keyed
+repository verbs — `files.stage`, `commits.reset-hard`, `stashes.apply`,
+`operation.abort` and the rest — with the same gates and sentences as the
+window and terminal; it supplies only its own focus check, selection getters
+and prompts.
+
 ## 11. A selection your presentation takes part in
 
 ```rust
