@@ -5237,12 +5237,10 @@ impl App {
                 _ => None,
             },
             "stashes" => match self.panes.get(pane) {
-                Some(Screens::Stashes { view, .. }) => {
-                    view.current_id().map(|id| DiffSource::Stash {
-                        index: id.index,
-                        commit: id.commit,
-                    })
-                }
+                Some(Screens::Stashes { view, .. }) => view.current().map(|id| DiffSource::Stash {
+                    index: id.index,
+                    commit: id.commit,
+                }),
                 _ => None,
             },
             _ => None,
@@ -5679,7 +5677,7 @@ impl App {
             return None;
         }
         let id = match self.panes.focused() {
-            Some(Screens::Stashes { view, .. }) => view.current_id(),
+            Some(Screens::Stashes { view, .. }) => view.current(),
             _ => None,
         };
         if id.is_none() {
@@ -7111,7 +7109,7 @@ impl gitten_app::act::StashClient for App {
         let Some(Screens::Stashes { view, .. }) = self.panes.focused() else {
             return None;
         };
-        view.current_id()
+        view.current()
     }
 
     fn confirm_or_arm_stash(&mut self, id: &StashId) -> bool {
@@ -13203,7 +13201,7 @@ diff --git a/tracked.txt b/tracked.txt
                 _ => panic!("the stack is registered"),
             };
             assert_eq!(
-                stash.current(),
+                stash.current().map(|id| id.index),
                 Some(1),
                 "the apply moved the keyboard off its entry"
             );
@@ -13262,7 +13260,7 @@ diff --git a/tracked.txt b/tracked.txt
                 "1/1 · stash@{0}",
                 "the stack did not renumber"
             );
-            assert_eq!(stash.current(), Some(0));
+            assert_eq!(stash.current().map(|id| id.index), Some(0));
         }
 
         // A conflicted pop — git restored and declined to drop — is the
@@ -13612,7 +13610,7 @@ diff --git a/tracked.txt b/tracked.txt
                 Some(Screens::Stashes { view, .. }) => view,
                 _ => panic!("the stack is registered"),
             };
-            assert_eq!(stash.current(), Some(0));
+            assert_eq!(stash.current().map(|id| id.index), Some(0));
             assert_eq!(stash.status(), "1/2 · stash@{0}");
         }
     }
@@ -16443,7 +16441,7 @@ diff --git a/tracked.txt b/tracked.txt
         assert_eq!(
             app.panes.get("stashes").and_then(|pane| match pane {
                 Screens::Stashes { view, .. } => {
-                    view.current_id().map(|id| id.commit)
+                    view.current().map(|id| id.commit)
                 }
                 _ => None,
             }),

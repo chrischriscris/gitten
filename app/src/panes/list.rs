@@ -108,6 +108,12 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
         list::shown(&self.rows, &self.visible, shown)
     }
 
+    /// Every row as loaded, unfiltered — what a pane-wide lookup by a
+    /// stable identity (a commit, a path) reads.
+    pub fn rows(&self) -> &[R] {
+        &self.rows
+    }
+
     fn reindex(&mut self) {
         self.search = TextIndex::new(self.rows.iter().map(|row| row.search_text()));
         self.refilter();

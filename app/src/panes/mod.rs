@@ -14,5 +14,6 @@
 pub mod list;
 pub mod reflog;
 pub mod remotes;
+pub mod stashes;
 pub mod tags;
 pub mod worktrees;

@@ -750,18 +750,13 @@ impl gitten_app::act::StashClient for WindowActs<'_, '_, '_> {
         let Some(Screen::Stashes { view, .. }) = self.shell.active() else {
             return None;
         };
-        view.read(self.cx)
-            .current()
-            .map(|row| gitten_core::refs::StashId {
-                index: row.index,
-                commit: row.commit.clone(),
-            })
+        view.read(self.cx).current()
     }
 
     fn confirm_or_arm_stash(&mut self, id: &gitten_core::refs::StashId) -> bool {
         match self.shell.active() {
             Some(Screen::Stashes { view, .. }) => {
-                view.update(self.cx, |stashes, _| stashes.confirm_or_arm_drop(id.index))
+                view.update(self.cx, |stashes, _| stashes.confirm_or_arm_drop(id))
             }
             _ => false,
         }
