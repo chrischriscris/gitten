@@ -51,14 +51,13 @@ fn main_upstream_line(shell: &gpui::Entity<DevShell>, cx: &TestAppContext) -> St
             .iter()
             .find_map(|r| match r {
                 crate::views::branches::Row::Local(l) if l.name.as_bytes() == b"main" => {
-                    Some(match &l.counts {
-                        Some(counts) => [counts.ahead.as_deref(), counts.behind.as_deref()]
+                    Some(match (l.gone, l.ahead.as_deref(), l.behind.as_deref()) {
+                        (true, _, _) => "(gone)".into(),
+                        (false, ahead, behind) => [ahead, behind]
                             .into_iter()
                             .flatten()
                             .collect::<Vec<_>>()
                             .join(" "),
-                        None if l.gone => "(gone)".into(),
-                        None => String::new(),
                     })
                 }
                 _ => None,

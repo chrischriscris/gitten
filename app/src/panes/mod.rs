@@ -11,6 +11,7 @@
 //! cells, pens, colours or column widths; the shared [`gitten_core::list`]
 //! primitives do the list arithmetic.
 
+pub mod branches;
 pub mod list;
 pub mod reflog;
 pub mod remotes;

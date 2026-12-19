@@ -1116,10 +1116,11 @@ impl Screens {
                     &loaded.local,
                     &loaded.remotes,
                     loaded.head.as_ref(),
+                    &loaded.worktree_branches,
                     &loaded.label,
                 );
                 *label = next;
-                view.replace(rows);
+                view.replace_rows(rows);
                 view.set_warning(loaded.warning);
                 *generation = target;
                 Some(Ok(()))
@@ -2021,9 +2022,10 @@ impl App {
                         &loaded.local,
                         &loaded.remotes,
                         loaded.head.as_ref(),
+                        &loaded.worktree_branches,
                         &loaded.label,
                     );
-                    view.replace(rows);
+                    view.replace_rows(rows);
                     *label = next;
                     // The listings stayed true: only the detached row is not
                     // said, and the warning rides to the status line like
@@ -2036,7 +2038,7 @@ impl App {
                 // "empty", it is unread, and the label says so while the
                 // error rides to the status line.
                 Err(e) => {
-                    view.replace(Vec::new());
+                    view.replace_rows(Vec::new());
                     *label = branches::unavailable_label(&repo.describe());
                     error.get_or_insert(e);
                 }
