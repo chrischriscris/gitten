@@ -29,6 +29,8 @@ fn checkout_rides_the_rails_and_every_pane_reacquires(cx: &mut TestAppContext) {
                 | Screen::Diff { .. }
                 | Screen::Remotes { .. }
                 | Screen::Tags { .. }
+                | Screen::Worktrees { .. }
+                | Screen::Reflog { .. }
                 | Screen::Custom(_) => {}
             }
         }

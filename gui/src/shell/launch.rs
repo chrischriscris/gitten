@@ -603,8 +603,26 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                         ),
                     );
                     initial_panes.focus(0);
+                    initial_panes.register(
+                        "worktrees",
+                        Screen::worktrees(
+                            cx.new(|_| views::worktrees::Worktrees::new(Vec::new(), &[])),
+                            Generation::default(),
+                            STARTUP_LOADING,
+                        ),
+                    );
+                    initial_panes.focus(0);
+                    initial_panes.register(
+                        "reflog",
+                        Screen::reflog(
+                            cx.new(|_| views::reflog::Reflog::new(Vec::new())),
+                            Generation::default(),
+                            STARTUP_LOADING,
+                        ),
+                    );
+                    initial_panes.focus(0);
                     start::mark("skeleton panes built");
-                } else if let Some((_, handle)) = &repo {
+                } else if let Some((path, handle)) = &repo {
                     start::mark("files status begin");
                     let described = std::thread::scope(|s| {
                         // Beside, not behind — the two loaders spawn together
@@ -617,6 +635,13 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                         let parked = s.spawn(|| gitten_app::acquire::stashes(handle.as_ref()));
                         let remotes = s.spawn(|| gitten_app::acquire::remotes(handle.as_ref()));
                         let tags = s.spawn(|| gitten_app::acquire::tags(handle.as_ref()));
+                        let worktrees = s.spawn(|| gitten_app::acquire::worktrees(handle.as_ref()));
+                        let reflog = s.spawn(|| {
+                            gitten_app::acquire::reflog(
+                                handle.as_ref(),
+                                views::reflog::REFLOG_ENTRIES,
+                            )
+                        });
                         let files_prepared = match files
                             .join()
                             .unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -673,16 +698,50 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                                     (views::tags::label(&handle.describe(), 0), Vec::new())
                                 }
                             };
+                        let worktrees_prepared = match worktrees
+                            .join()
+                            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+                        {
+                            Ok(loaded) => (
+                                views::worktrees::label(&loaded.label, loaded.worktrees.len()),
+                                loaded.worktrees,
+                            ),
+                            Err(e) => {
+                                eprintln!("gitten: worktrees failed, showing an empty pane: {e}");
+                                (views::worktrees::label(&handle.describe(), 0), Vec::new())
+                            }
+                        };
+                        let reflog_prepared = match reflog
+                            .join()
+                            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+                        {
+                            Ok(loaded) => (
+                                views::reflog::label(&loaded.label, loaded.entries.len()),
+                                loaded.entries,
+                            ),
+                            Err(e) => {
+                                eprintln!("gitten: reflog failed, showing an empty pane: {e}");
+                                (views::reflog::label(&handle.describe(), 0), Vec::new())
+                            }
+                        };
                         (
                             files_prepared,
                             stashes_prepared,
                             remotes_prepared,
                             tags_prepared,
+                            worktrees_prepared,
+                            reflog_prepared,
                         )
                     });
                     start::mark("files status done");
-                    let (files_prepared, stashes_prepared, remotes_prepared, tags_prepared) =
-                        described;
+                    let (
+                        files_prepared,
+                        stashes_prepared,
+                        remotes_prepared,
+                        tags_prepared,
+                        worktrees_prepared,
+                        reflog_prepared,
+                    ) = described;
                     // Registration order is the *startup* order — commits is
                     // the root tenant, then the three sidebar panes join it.
                     // The number keys and ctrl-j walk the design's order
@@ -775,6 +834,31 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                             cx.new(|_| views::tags::Tags::new(tags)),
                             Generation::default(),
                             tags_label,
+                        ),
+                    );
+                    initial_panes.focus(0);
+                    let here = std::fs::canonicalize(path)
+                        .unwrap_or_else(|_| path.clone())
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec();
+                    let (worktrees_label, worktrees) = worktrees_prepared;
+                    initial_panes.register(
+                        "worktrees",
+                        Screen::worktrees(
+                            cx.new(move |_| views::worktrees::Worktrees::new(worktrees, &here)),
+                            Generation::default(),
+                            worktrees_label,
+                        ),
+                    );
+                    initial_panes.focus(0);
+                    let (reflog_label, reflog) = reflog_prepared;
+                    initial_panes.register(
+                        "reflog",
+                        Screen::reflog(
+                            cx.new(move |_| views::reflog::Reflog::new(reflog)),
+                            Generation::default(),
+                            reflog_label,
                         ),
                     );
                     initial_panes.focus(0);

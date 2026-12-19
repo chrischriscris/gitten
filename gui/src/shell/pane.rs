@@ -200,6 +200,18 @@ pub(crate) enum Screen {
         generation: Rc<Cell<Generation>>,
         label: Rc<RefCell<String>>,
     },
+    /// The repository's worktrees. Repository-shaped, like branches.
+    Worktrees {
+        view: Entity<views::worktrees::Worktrees>,
+        generation: Rc<Cell<Generation>>,
+        label: Rc<RefCell<String>>,
+    },
+    /// Where HEAD has been. Repository-shaped, like branches.
+    Reflog {
+        view: Entity<views::reflog::Reflog>,
+        generation: Rc<Cell<Generation>>,
+        label: Rc<RefCell<String>>,
+    },
     Custom(Rc<dyn Pane>),
 }
 
@@ -292,6 +304,30 @@ impl Screen {
         }
     }
 
+    pub(crate) fn worktrees(
+        view: Entity<views::worktrees::Worktrees>,
+        generation: Generation,
+        label: impl Into<String>,
+    ) -> Self {
+        Self::Worktrees {
+            view,
+            generation: Rc::new(Cell::new(generation)),
+            label: Rc::new(RefCell::new(label.into())),
+        }
+    }
+
+    pub(crate) fn reflog(
+        view: Entity<views::reflog::Reflog>,
+        generation: Generation,
+        label: impl Into<String>,
+    ) -> Self {
+        Self::Reflog {
+            view,
+            generation: Rc::new(Cell::new(generation)),
+            label: Rc::new(RefCell::new(label.into())),
+        }
+    }
+
     /// Which mode's bindings were live. Test-only since the keymap driving
     /// went away; the workspace destinations name themselves. A verify run
     /// reports it too.
@@ -305,6 +341,8 @@ impl Screen {
             Screen::Branches { .. } => "branches",
             Screen::Remotes { .. } => "remotes",
             Screen::Tags { .. } => "tags",
+            Screen::Worktrees { .. } => "worktrees",
+            Screen::Reflog { .. } => "reflog",
             Screen::Custom(pane) => pane.mode(),
         }
     }
@@ -367,6 +405,20 @@ impl Screen {
                     None => base,
                 }
             }
+            Screen::Worktrees { view, label, .. } => {
+                let base = label.borrow().clone();
+                match view.read(cx).filter_note() {
+                    Some(note) => format!("{base} · {note}"),
+                    None => base,
+                }
+            }
+            Screen::Reflog { view, label, .. } => {
+                let base = label.borrow().clone();
+                match view.read(cx).filter_note() {
+                    Some(note) => format!("{base} · {note}"),
+                    None => base,
+                }
+            }
             Screen::Custom(pane) => pane.label(cx),
         }
     }
@@ -396,7 +448,9 @@ impl Screen {
             | Screen::Stashes { .. }
             | Screen::Branches { .. }
             | Screen::Remotes { .. }
-            | Screen::Tags { .. } => true,
+            | Screen::Tags { .. }
+            | Screen::Worktrees { .. }
+            | Screen::Reflog { .. } => true,
             Screen::Custom(_) => false,
         }
     }
@@ -412,6 +466,7 @@ impl Screen {
         host: &Host,
         overrides: &Overrides,
         repo: gitten_git::Handle,
+        root: &std::path::Path,
     ) -> Option<Refresh> {
         match self {
             Screen::Commits {
@@ -623,6 +678,53 @@ impl Screen {
                     cx.notify();
                 },
             ),
+            Screen::Worktrees {
+                view,
+                generation,
+                label,
+            } => {
+                // The listing spells every path resolved, so the row guard
+                // compares against the canonicalized root — an uncanonicalized
+                // one would match nothing and the guard would fail open.
+                let root = root.to_path_buf();
+                pane_refresh(
+                    target,
+                    view,
+                    generation,
+                    label,
+                    move || {
+                        let here = std::fs::canonicalize(&root).unwrap_or(root);
+                        let here = here.as_os_str().as_encoded_bytes().to_vec();
+                        let loaded = gitten_app::acquire::worktrees(repo.as_ref())?;
+                        let label = views::worktrees::label(&loaded.label, loaded.worktrees.len());
+                        Ok((label, (here, loaded.worktrees)))
+                    },
+                    |v, (here, worktrees), host, cx| {
+                        v.replace(worktrees, &here, host);
+                        cx.notify();
+                    },
+                )
+            }
+            Screen::Reflog {
+                view,
+                generation,
+                label,
+            } => pane_refresh(
+                target,
+                view,
+                generation,
+                label,
+                move || {
+                    let loaded =
+                        gitten_app::acquire::reflog(repo.as_ref(), views::reflog::REFLOG_ENTRIES)?;
+                    let label = views::reflog::label(&loaded.label, loaded.entries.len());
+                    Ok((label, loaded.entries))
+                },
+                |v, entries, host, cx| {
+                    v.replace(entries, host);
+                    cx.notify();
+                },
+            ),
             Screen::Custom(pane) => pane.refresh(target, host, overrides, repo),
         }
     }
@@ -688,6 +790,20 @@ impl Screen {
                 }
                 known
             }),
+            Screen::Worktrees { view, .. } => view.update(cx, |w, c| {
+                let known = w.run_view(command, host);
+                if known {
+                    c.notify();
+                }
+                known
+            }),
+            Screen::Reflog { view, .. } => view.update(cx, |r, c| {
+                let known = r.run_view(command, host);
+                if known {
+                    c.notify();
+                }
+                known
+            }),
             Screen::Custom(pane) => pane.run(command, host, writes, cx),
         }
     }
@@ -727,6 +843,14 @@ impl Screen {
             Screen::Tags { view, .. } => view.update(cx, |t, _| match all {
                 true => t.select_all(),
                 false => t.select_none(),
+            }),
+            Screen::Worktrees { view, .. } => view.update(cx, |w, _| match all {
+                true => w.select_all(),
+                false => w.select_none(),
+            }),
+            Screen::Reflog { view, .. } => view.update(cx, |r, _| match all {
+                true => r.select_all(),
+                false => r.select_none(),
             }),
             Screen::Custom(pane) => pane.select(all, cx),
         }

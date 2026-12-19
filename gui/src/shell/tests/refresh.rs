@@ -280,6 +280,8 @@ fn a_successful_job_bumps_the_generation_and_reacquires_through_the_pump(cx: &mu
                         Screen::Stashes { .. } => "stashes",
                         Screen::Remotes { .. } => "remotes",
                         Screen::Tags { .. } => "tags",
+                        Screen::Worktrees { .. } => "worktrees",
+                        Screen::Reflog { .. } => "reflog",
                         Screen::Commits { .. } | Screen::Files { .. } | Screen::Branches { .. } =>
                             unreachable!(),
                     }

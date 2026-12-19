@@ -266,34 +266,34 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `remotes.focus` |  |  | — | [main.rs](../tui/src/main.rs) | — | focus the remotes pane |
+| `remotes.focus` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the remotes pane |
 | `remotes.fetch` | `remotes: f` | yes | — | [main.rs](../tui/src/main.rs) | — | update the selected remote's tracking branches |
-| `remotes.new` | `remotes: n` | yes | — | [main.rs](../tui/src/main.rs) | — | add a remote, by name and URL |
-| `remotes.edit` | `remotes: e` | yes | — | [main.rs](../tui/src/main.rs) | — | point the selected remote at a new URL |
+| `remotes.new` | `remotes: n` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | add a remote, by name and URL |
+| `remotes.edit` | `remotes: e` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | point the selected remote at a new URL |
 | `remotes.remove` | `remotes: d` | yes | — | [main.rs](../tui/src/main.rs) | — | forget the selected remote, asked twice |
-| `remotes.search` | `remotes: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the remotes |
+| `remotes.search` | `remotes: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the remotes |
 
 ## tags
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `tags.focus` |  |  | — | [main.rs](../tui/src/main.rs) | — | focus the tags pane |
+| `tags.focus` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the tags pane |
 | `tags.checkout` | `tags: space` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the selected tag, detaching HEAD |
-| `tags.new` | `tags: n` | yes | — | [main.rs](../tui/src/main.rs) | — | name a commit with a new tag — annotated when the message field comes back nonempty |
+| `tags.new` | `tags: n` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | name a commit with a new tag — annotated when the message field comes back nonempty |
 | `tags.delete` | `tags: d` | yes | — | [main.rs](../tui/src/main.rs) | — | forget the selected tag, asked twice — the commits survive |
-| `tags.push` | `tags: P` | yes | — | [main.rs](../tui/src/main.rs) | — | push the selected tag to the named remote |
-| `tags.search` | `tags: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the tags |
+| `tags.push` | `tags: P` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | push the selected tag to the named remote |
+| `tags.search` | `tags: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the tags |
 | `tags.new-worktree` | `tags: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected tag's commit out into a new worktree |
 
 ## worktrees
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `worktrees.focus` |  |  | — | [main.rs](../tui/src/main.rs) | — | focus the worktrees pane |
-| `worktrees.new` | `worktrees: n` | yes | — | [main.rs](../tui/src/main.rs) | — | check a starting point out into a new worktree |
-| `worktrees.remove` | `worktrees: d` | yes | — | [main.rs](../tui/src/main.rs) | — | forget the selected checkout, asked twice — force on the third past dirt |
-| `worktrees.switch` | `worktrees: space` |  | — | [main.rs](../tui/src/main.rs) | — | open the selected checkout as a repository |
-| `worktrees.search` | `worktrees: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the worktrees |
+| `worktrees.focus` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the worktrees pane |
+| `worktrees.new` | `worktrees: n` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | check a starting point out into a new worktree |
+| `worktrees.remove` | `worktrees: d` | yes | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | forget the selected checkout, asked twice — force on the third past dirt |
+| `worktrees.switch` | `worktrees: space` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | open the selected checkout as a repository |
+| `worktrees.search` | `worktrees: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the worktrees |
 
 ## stashes
 
@@ -304,7 +304,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `stashes.apply` | `stashes: space` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
 | `stashes.pop` | `stashes: g` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
 | `stashes.drop` | `stashes: d` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
-| `stashes.search` | `stashes: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the stash stack |
+| `stashes.search` | `stashes: /` |  | [runnable.rs](../gui/src/runnable.rs) | [main.rs](../tui/src/main.rs) | — | search the stash stack |
 | `stashes.open-diff` | `stashes: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this stash's changes |
 | `stashes.rename` | `stashes: r` | yes | — | [main.rs](../tui/src/main.rs) | — | give this stash a new message — it moves to the top of the stack |
 | `stashes.new-branch` | `stashes: n` | yes | — | [main.rs](../tui/src/main.rs) | — | start a branch where this stash was made and apply it there |
@@ -313,9 +313,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | gui | tui | web | does |
 |---|---|---|---|---|---|---|
-| `reflog.focus` |  |  | — | [main.rs](../tui/src/main.rs) | — | focus the reflog pane |
+| `reflog.focus` |  |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | focus the reflog pane |
 | `reflog.recover` | `reflog: space` | yes | — | [main.rs](../tui/src/main.rs) | — | put the current branch back onto the selected entry, asked twice |
-| `reflog.search` | `reflog: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the reflog |
+| `reflog.search` | `reflog: /` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | search the reflog |
 
 ## history
 

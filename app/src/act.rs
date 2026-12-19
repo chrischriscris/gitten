@@ -2085,6 +2085,12 @@ pub trait WorktreeClient: Client {
     /// submitted for it: the refusal it comes back with is what the next
     /// press spends. A no-op unless the arm stands unforced on this path.
     fn upgrade_worktree_force(&mut self, path: &[u8]);
+    /// Whether `path` is the checkout this client stands in: removing it
+    /// would pull the floor out from under every pane.
+    fn worktree_is_here(&self, path: &[u8]) -> bool;
+    /// Whether the arm on `path` already carries the force spelling — a
+    /// plain removal came back dirty, and this press means `--force`.
+    fn worktree_armed_force(&self, path: &[u8]) -> bool;
 }
 
 /// `worktrees.new`: check a starting point out into a new worktree.
@@ -2126,17 +2132,24 @@ pub fn create_worktree(
 /// second press runs the plain removal and stands the force upgrade — and
 /// when that comes back refused for dirt, the third press is the confirmed
 /// force rather than a second surprise: the refusal sentence offers it.
-pub fn remove_worktree(client: &mut (impl WorktreeClient + ?Sized), force: bool) {
+pub fn remove_worktree(client: &mut (impl WorktreeClient + ?Sized)) {
     let Some(path) = client.worktree_target() else {
         client.say("nothing selected on the worktree list".into());
         return;
     };
+    if client.worktree_is_here(&path) {
+        client.say("cannot remove the checkout this client stands in".into());
+        return;
+    }
     if client.repo().is_none() {
         client.say("a fixture has no worktrees to remove".into());
         return;
     }
+    // The force upgrade standing means a plain removal was submitted for
+    // this exact path and came back dirty: this press spends it.
+    let force = client.worktree_armed_force(&path);
     if !client.confirm_or_arm_worktree(&path, force) {
-        client.say(format!(
+        client.ask(format!(
             "remove {}? press again to confirm",
             String::from_utf8_lossy(&path)
         ));

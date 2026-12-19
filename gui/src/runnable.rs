@@ -44,6 +44,8 @@ const ANSWERED: &[&str] = &[
     "branches.focus",
     "remotes.focus",
     "tags.focus",
+    "worktrees.focus",
+    "reflog.focus",
     "commits.open-diff",
     "commits.search",
     "files.search",
@@ -51,6 +53,8 @@ const ANSWERED: &[&str] = &[
     "stashes.search",
     "remotes.search",
     "tags.search",
+    "worktrees.search",
+    "reflog.search",
     "workspace.changes",
     "workspace.history",
     "workspace.toggle-sidebar",
@@ -111,6 +115,14 @@ const NEEDS_REPO: &[(&str, &str)] = &[
     ("remotes.edit", "a fixture has no repository to edit in"),
     ("tags.new", NO_TAG),
     ("tags.push", "a fixture has no repository to push from"),
+    (
+        "worktrees.new",
+        "a fixture has no repository to branch a worktree from",
+    ),
+    (
+        "worktrees.switch",
+        "a fixture has no repository to switch from",
+    ),
 ];
 
 /// The window's availability: `repo` is whether a repository stands behind
@@ -244,6 +256,31 @@ impl gitten_app::act::TagClient for CapabilityProbe {
     }
 }
 
+impl gitten_app::act::WorktreeClient for CapabilityProbe {
+    fn worktree_target(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn confirm_or_arm_worktree(&mut self, _: &[u8], _: bool) -> bool {
+        false
+    }
+    fn upgrade_worktree_force(&mut self, _: &[u8]) {}
+    fn worktree_is_here(&self, _: &[u8]) -> bool {
+        false
+    }
+    fn worktree_armed_force(&self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+impl gitten_app::act::ReflogClient for CapabilityProbe {
+    fn reflog_target(&self) -> Option<gitten_core::refs::ReflogEntry> {
+        None
+    }
+    fn confirm_or_arm_reflog(&mut self, _: &str) -> bool {
+        false
+    }
+}
+
 impl gitten_app::session::Session for CapabilityProbe {
     fn as_files(&mut self) -> Option<&mut dyn gitten_app::act::FileClient> {
         Some(self)
@@ -261,6 +298,12 @@ impl gitten_app::session::Session for CapabilityProbe {
         Some(self)
     }
     fn as_tags(&mut self) -> Option<&mut dyn gitten_app::act::TagClient> {
+        Some(self)
+    }
+    fn as_worktrees(&mut self) -> Option<&mut dyn gitten_app::act::WorktreeClient> {
+        Some(self)
+    }
+    fn as_reflog(&mut self) -> Option<&mut dyn gitten_app::act::ReflogClient> {
         Some(self)
     }
 }
@@ -379,7 +422,7 @@ mod tests {
         assert_eq!(window(true, []).state("remotes.fetch"), &Usable::Available);
         // Strict: a registered name nothing here answers is unsupported in
         // both kinds of launch.
-        assert_eq!(a.state("worktrees.remove"), &Usable::Unsupported);
+        assert_eq!(a.state("patch.menu"), &Usable::Unsupported);
     }
 
     #[test]

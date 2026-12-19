@@ -90,6 +90,14 @@ fn refs_shell(
             crate::views::remotes::Remotes::new(repo.remotes_fixture.lock().unwrap().clone())
         });
         let tags = cx.new(|_| crate::views::tags::Tags::new(repo.tags.lock().unwrap().clone()));
+        let worktrees = cx.new(|_| {
+            crate::views::worktrees::Worktrees::new(
+                repo.worktrees.lock().unwrap().clone(),
+                b"/recorded",
+            )
+        });
+        let reflog =
+            cx.new(|_| crate::views::reflog::Reflog::new(repo.reflog.lock().unwrap().clone()));
         shell.panes.register(
             "remotes",
             Screen::remotes(
@@ -104,6 +112,22 @@ fn refs_shell(
                 tags,
                 Generation::default(),
                 crate::views::tags::label("recorded", 2),
+            ),
+        );
+        shell.panes.register(
+            "worktrees",
+            Screen::worktrees(
+                worktrees,
+                Generation::default(),
+                crate::views::worktrees::label("recorded", 3),
+            ),
+        );
+        shell.panes.register(
+            "reflog",
+            Screen::reflog(
+                reflog,
+                Generation::default(),
+                crate::views::reflog::label("recorded", 2),
             ),
         );
         shell.panes.focus(0);
@@ -133,6 +157,8 @@ fn the_ref_panes_load_rows_from_a_fake_repo_and_refresh_on_the_generation(cx: &m
     shell.update(cx, |shell, cx| {
         let remotes = cx.new(|_| crate::views::remotes::Remotes::new(Vec::new()));
         let tags = cx.new(|_| crate::views::tags::Tags::new(Vec::new()));
+        let worktrees = cx.new(|_| crate::views::worktrees::Worktrees::new(Vec::new(), &[]));
+        let reflog = cx.new(|_| crate::views::reflog::Reflog::new(Vec::new()));
         shell.panes.register(
             "remotes",
             Screen::remotes(remotes, Generation::default(), "loading"),
@@ -140,6 +166,14 @@ fn the_ref_panes_load_rows_from_a_fake_repo_and_refresh_on_the_generation(cx: &m
         shell
             .panes
             .register("tags", Screen::tags(tags, Generation::default(), "loading"));
+        shell.panes.register(
+            "worktrees",
+            Screen::worktrees(worktrees, Generation::default(), "loading"),
+        );
+        shell.panes.register(
+            "reflog",
+            Screen::reflog(reflog, Generation::default(), "loading"),
+        );
         shell.panes.focus(0);
         shell.repo = Some((PathBuf::from("/recorded"), handle.clone()));
         cx.set_global(config::Active(Rc::new(Host::new())));
@@ -181,6 +215,35 @@ fn the_ref_panes_load_rows_from_a_fake_repo_and_refresh_on_the_generation(cx: &m
         assert_eq!(
             view.read(cx).current().as_ref().map(|n| n.as_bytes()),
             Some(b"v2.0".as_slice())
+        );
+    });
+    focus(&shell, "worktrees", cx);
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.active_label(cx).as_ref(), "recorded · 3 worktrees");
+        let Some(Screen::Worktrees {
+            view, generation, ..
+        }) = shell.active()
+        else {
+            panic!("worktrees pane lost");
+        };
+        assert_eq!(generation.get(), shell.generation);
+        let view = view.read(cx);
+        assert_eq!(view.current(), Some(b"/recorded".to_vec()));
+        assert!(view.current_is_here());
+    });
+    focus(&shell, "reflog", cx);
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.active_label(cx).as_ref(), "recorded · 2 entries");
+        let Some(Screen::Reflog {
+            view, generation, ..
+        }) = shell.active()
+        else {
+            panic!("reflog pane lost");
+        };
+        assert_eq!(generation.get(), shell.generation);
+        assert_eq!(
+            view.read(cx).current().map(|e| e.selector),
+            Some("HEAD@{0}".to_string())
         );
     });
 }
@@ -395,6 +458,123 @@ fn tag_verbs_reach_act_and_deletion_asks_twice(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn worktree_new_prompt_from_the_palette_reaches_act(cx: &mut TestAppContext) {
+    let (shell, repo, _handle) = refs_shell(cx);
+    shell.update(cx, |shell, cx| {
+        shell.open_palette(cx);
+        shell.palette_query = "worktrees.new".into();
+        shell.run_palette_selection(cx);
+    });
+    shell.read_with(cx, |shell, _| {
+        assert!(matches!(shell.prompt, Some(Prompt::WorktreeBase)));
+    });
+    enter_text(&shell, "main", cx);
+    shell.read_with(cx, |shell, _| {
+        assert!(matches!(shell.prompt, Some(Prompt::WorktreePath { .. })));
+    });
+    enter_text(&shell, "/recorded/new", cx);
+    pump_write(&shell, cx);
+    assert_eq!(repo.wrote(), vec!["worktree add /recorded/new from main"]);
+}
+
+#[gpui::test]
+fn worktree_removal_asks_and_refuses_the_current_checkout(cx: &mut TestAppContext) {
+    let (shell, repo, _handle) = refs_shell(cx);
+    focus(&shell, "worktrees", cx);
+
+    // The row this window stands in refuses before arming.
+    shell.update(cx, |shell, cx| shell.run_command("worktrees.remove", cx));
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.notice.as_deref(),
+            Some("cannot remove the checkout this client stands in")
+        );
+    });
+    pump_until(&shell, cx, |_| true);
+    assert!(repo.wrote().is_empty());
+
+    // A different checkout asks in the question band.
+    shell.update(cx, |shell, cx| shell.run_command("view.down", cx));
+    shell.update(cx, |shell, cx| shell.run_command("worktrees.remove", cx));
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.notice.as_ref().map(Notice::text),
+            Some("remove /recorded/feature? press again to confirm")
+        );
+        assert!(matches!(shell.notice, Some(Notice::Question { .. })));
+    });
+    pump_until(&shell, cx, |_| true);
+    assert!(repo.wrote().is_empty());
+
+    // Moving the selection re-arms onto the new row instead of spending the
+    // old question.
+    shell.update(cx, |shell, cx| shell.run_command("view.down", cx));
+    shell.update(cx, |shell, cx| shell.run_command("worktrees.remove", cx));
+    shell.read_with(cx, |shell, _| {
+        assert!(shell
+            .notice
+            .as_ref()
+            .map(Notice::text)
+            .unwrap_or_default()
+            .contains("/recorded/held"));
+    });
+    pump_until(&shell, cx, |_| true);
+    assert!(repo.wrote().is_empty());
+
+    // Back on feature, two presses remove exactly it once.
+    shell.update(cx, |shell, cx| shell.run_command("view.up", cx));
+    shell.update(cx, |shell, cx| shell.run_command("worktrees.remove", cx));
+    shell.update(cx, |shell, cx| shell.run_command("worktrees.remove", cx));
+    pump_write(&shell, cx);
+    assert_eq!(repo.wrote(), vec!["worktree remove /recorded/feature"]);
+}
+
+#[gpui::test]
+fn reflog_recover_asks_twice_and_reaches_act(cx: &mut TestAppContext) {
+    let (shell, repo, _handle) = refs_shell(cx);
+    focus(&shell, "reflog", cx);
+
+    // The palette runs the same verb; the first press asks in the band.
+    shell.update(cx, |shell, cx| {
+        shell.open_palette(cx);
+        shell.palette_query = "reflog.recover".into();
+        shell.run_palette_selection(cx);
+    });
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.notice.as_ref().map(Notice::text),
+            Some(
+                "move main from abc1234def onto bbb222 (commit: third)? index and worktree untouched — press again to confirm"
+            )
+        );
+        assert!(matches!(shell.notice, Some(Notice::Question { .. })));
+    });
+    pump_until(&shell, cx, |_| true);
+    assert!(repo.wrote().is_empty());
+
+    // A moved row re-arms rather than retargeting the old entry.
+    shell.update(cx, |shell, cx| shell.run_command("view.down", cx));
+    shell.update(cx, |shell, cx| shell.run_command("reflog.recover", cx));
+    shell.read_with(cx, |shell, _| {
+        assert!(shell
+            .notice
+            .as_ref()
+            .map(Notice::text)
+            .unwrap_or_default()
+            .contains("aaa111"));
+    });
+    pump_until(&shell, cx, |_| true);
+    assert!(repo.wrote().is_empty());
+
+    // Back on HEAD@{0}, the second press moves the branch softly.
+    shell.update(cx, |shell, cx| shell.run_command("view.top", cx));
+    shell.update(cx, |shell, cx| shell.run_command("reflog.recover", cx));
+    shell.update(cx, |shell, cx| shell.run_command("reflog.recover", cx));
+    pump_write(&shell, cx);
+    assert_eq!(repo.wrote(), vec!["reset --soft bbb222"]);
+}
+
+#[gpui::test]
 fn the_palette_lists_the_ref_verbs_now(cx: &mut TestAppContext) {
     let (shell, _repo, _handle) = refs_shell(cx);
     shell.read_with(cx, |shell, _| {
@@ -412,6 +592,14 @@ fn the_palette_lists_the_ref_verbs_now(cx: &mut TestAppContext) {
             "tags.push",
             "tags.focus",
             "tags.search",
+            "worktrees.focus",
+            "worktrees.search",
+            "worktrees.new",
+            "worktrees.switch",
+            "worktrees.remove",
+            "reflog.focus",
+            "reflog.search",
+            "reflog.recover",
         ] {
             assert_eq!(
                 a.state(name),

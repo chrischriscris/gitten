@@ -4786,19 +4786,7 @@ impl App {
                 if !self.worktrees_focused("worktrees.remove") {
                     return;
                 }
-                let Some(path) = self.worktree_target() else {
-                    self.message = "nothing selected on the worktree list".into();
-                    return;
-                };
-                if self.worktree_is_here(&path) {
-                    self.message = "cannot remove the checkout this client stands in".into();
-                    return;
-                }
-                // The force upgrade standing means a plain removal was
-                // submitted for this exact path and came back dirty —
-                // this press spends it. Anything else arms or re-arms.
-                let forced = self.worktree_armed_force(&path);
-                gitten_app::act::remove_worktree(self, forced);
+                gitten_app::act::remove_worktree(self);
             }
             "worktrees.switch" => self.switch_worktree(),
             // The bisect door, on lazygit's commits-pane key: with a
@@ -6767,6 +6755,12 @@ impl gitten_app::act::WorktreeClient for TuiCapabilityProbe {
         false
     }
     fn upgrade_worktree_force(&mut self, _: &[u8]) {}
+    fn worktree_is_here(&self, _: &[u8]) -> bool {
+        false
+    }
+    fn worktree_armed_force(&self, _: &[u8]) -> bool {
+        false
+    }
 }
 
 impl gitten_app::act::ReflogClient for TuiCapabilityProbe {
@@ -7159,6 +7153,14 @@ impl gitten_app::act::WorktreeClient for App {
 
     fn upgrade_worktree_force(&mut self, path: &[u8]) {
         self.upgrade_worktree_force(path)
+    }
+
+    fn worktree_is_here(&self, path: &[u8]) -> bool {
+        self.worktree_is_here(path)
+    }
+
+    fn worktree_armed_force(&self, path: &[u8]) -> bool {
+        self.worktree_armed_force(path)
     }
 }
 

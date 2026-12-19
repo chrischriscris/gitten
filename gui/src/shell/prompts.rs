@@ -47,6 +47,11 @@ pub(crate) enum Prompt {
     TagCreateMessage { name: String, at: String },
     /// `tags.push`'s field: the remote to push the selected tag to.
     TagPush { name: Vec<u8> },
+    /// `worktrees.new`'s first field: the starting point, empty meaning
+    /// HEAD. Accept opens the path field and carries the base along.
+    WorktreeBase,
+    /// `worktrees.new`'s second field: where the new checkout lives.
+    WorktreePath { base: Vec<u8> },
     /// A repository path gathered over the window: accepting switches the
     /// whole window onto that repository in place. Opened by `project.open`
     /// and by the project menu's `Open other…` row.
@@ -106,6 +111,8 @@ pub(crate) enum SearchPane {
     Stashes(Entity<views::stashes::Stashes>),
     Remotes(Entity<views::remotes::Remotes>),
     Tags(Entity<views::tags::Tags>),
+    Worktrees(Entity<views::worktrees::Worktrees>),
+    Reflog(Entity<views::reflog::Reflog>),
 }
 
 impl SearchPane {
@@ -119,6 +126,8 @@ impl SearchPane {
             SearchPane::Stashes(view) => view.update(cx, |v, _| v.reconcile(host)),
             SearchPane::Remotes(view) => view.update(cx, |v, _| v.reconcile(host)),
             SearchPane::Tags(view) => view.update(cx, |v, _| v.reconcile(host)),
+            SearchPane::Worktrees(view) => view.update(cx, |v, _| v.reconcile(host)),
+            SearchPane::Reflog(view) => view.update(cx, |v, _| v.reconcile(host)),
         }
     }
 
@@ -132,6 +141,8 @@ impl SearchPane {
             SearchPane::Stashes(view) => view.update(cx, |v, _| v.apply_query(query)),
             SearchPane::Remotes(view) => view.update(cx, |v, _| v.apply_query(query)),
             SearchPane::Tags(view) => view.update(cx, |v, _| v.apply_query(query)),
+            SearchPane::Worktrees(view) => view.update(cx, |v, _| v.apply_query(query)),
+            SearchPane::Reflog(view) => view.update(cx, |v, _| v.apply_query(query)),
         }
     }
 }
@@ -197,6 +208,10 @@ impl DevShell {
                 self.tag_message_entered(&name, at, text, cx)
             }
             (true, Some(Prompt::TagPush { name })) => self.tag_push_entered(name, text, cx),
+            (true, Some(Prompt::WorktreeBase)) => self.worktree_base_entered(text, cx),
+            (true, Some(Prompt::WorktreePath { base })) => {
+                self.worktree_path_entered(base, text, cx)
+            }
             // A repository path is spent only on accept. The switch validates
             // before it moves anything, so a typo costs a sentence, never the
             // window's contents.
@@ -768,6 +783,55 @@ impl DevShell {
         gitten_app::act::push_tag(&mut client, name, remote);
     }
 
+    /// `worktrees.new`: gather the starting point first — empty means
+    /// HEAD — then the path, the way `remotes.new` gathers name then URL.
+    pub(crate) fn begin_worktrees_new(&mut self, cx: &mut Context<Self>) {
+        if self.repo.is_none() {
+            self.set_notice("a fixture has no repository to branch a worktree from");
+            return;
+        }
+        let input =
+            cx.new(|cx| input::Input::new("new worktree", "worktree from (empty = HEAD)", "", cx));
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::WorktreeBase);
+    }
+
+    pub(crate) fn worktree_base_entered(&mut self, base: String, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| input::Input::new("new worktree", "worktree path", "", cx));
+        self.open_input(input, cx);
+        self.prompt = Some(Prompt::WorktreePath {
+            base: base.into_bytes(),
+        });
+    }
+
+    pub(crate) fn worktree_path_entered(
+        &mut self,
+        base: Vec<u8>,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut client = WindowActs { shell: self, cx };
+        gitten_app::act::create_worktree(&mut client, base, path, None);
+    }
+
+    /// `worktrees.switch`: open the selected checkout as a repository in
+    /// place, the same road the project menu's own open takes.
+    pub(crate) fn switch_worktree(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active(), Some(Screen::Worktrees { .. })) {
+            self.set_notice("worktrees.switch is not supported here");
+            return;
+        }
+        let Some(path) = (match self.active() {
+            Some(Screen::Worktrees { view, .. }) => view.read(cx).current(),
+            _ => None,
+        }) else {
+            self.set_notice("nothing selected on the worktree list");
+            return;
+        };
+        let text = String::from_utf8_lossy(&path).into_owned();
+        self.switch_repo(std::path::PathBuf::from(text), cx);
+    }
+
     /// `*.search`: gather a query over the focused list pane — commits,
     /// files, branches or stashes; the one verb every list answers.
     ///
@@ -800,6 +864,12 @@ impl DevShell {
                 view.read(cx).query().unwrap_or_default().to_string()
             }
             Some(Screen::Tags { view, .. }) => {
+                view.read(cx).query().unwrap_or_default().to_string()
+            }
+            Some(Screen::Worktrees { view, .. }) => {
+                view.read(cx).query().unwrap_or_default().to_string()
+            }
+            Some(Screen::Reflog { view, .. }) => {
                 view.read(cx).query().unwrap_or_default().to_string()
             }
             _ => {
@@ -880,6 +950,8 @@ impl DevShell {
             Screen::Stashes { view, .. } => Some(SearchPane::Stashes(view.clone())),
             Screen::Remotes { view, .. } => Some(SearchPane::Remotes(view.clone())),
             Screen::Tags { view, .. } => Some(SearchPane::Tags(view.clone())),
+            Screen::Worktrees { view, .. } => Some(SearchPane::Worktrees(view.clone())),
+            Screen::Reflog { view, .. } => Some(SearchPane::Reflog(view.clone())),
             _ => None,
         }
     }

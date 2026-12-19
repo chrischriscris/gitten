@@ -399,6 +399,12 @@ fn the_palette_lists_only_what_the_window_runs(cx: &mut TestAppContext) {
         let remotes = row("remotes.fetch").expect("a fixture still lists its capability");
         assert!(remotes.disabled);
         assert_eq!(remotes.doc, "a fixture has no repository to fetch into");
+        let worktrees = row("worktrees.new").expect("a fixture still lists worktrees.new");
+        assert!(worktrees.disabled);
+        assert_eq!(
+            worktrees.doc,
+            "a fixture has no repository to branch a worktree from"
+        );
         assert!(row("patch.menu").is_none(), "an unanswered name is listed");
         let push = row("repo.push").expect("a fixture still lists push");
         assert!(push.disabled);
@@ -497,7 +503,13 @@ fn a_repository_enables_what_a_fixture_turned_away(cx: &mut TestAppContext) {
                 .unwrap_or_else(|| panic!("{name} is missing from the palette"));
             assert!(!row.disabled, "{name}: {:?}", row.doc);
         }
-        assert!(rows.iter().all(|r| r.name != "worktrees.remove"));
+        for name in ["worktrees.remove", "reflog.recover"] {
+            let row = rows
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("{name} is missing from the palette"));
+            assert!(!row.disabled, "{name}: {:?}", row.doc);
+        }
     });
 }
 
@@ -506,25 +518,22 @@ fn capabilities_the_window_lacks_leave_their_verbs_absent(cx: &mut TestAppContex
     let (shell, _repo, _handle) = files_shell(cx);
     shell.read_with(cx, |shell, _| {
         let a = shell.availability();
+        for name in [
+            "remotes.fetch",
+            "tags.delete",
+            "worktrees.remove",
+            "reflog.recover",
+            "files.stage",
+        ] {
+            assert_eq!(
+                a.state(name),
+                &gitten_core::command::Usable::Available,
+                "{name}"
+            );
+        }
         assert_eq!(
-            a.state("remotes.fetch"),
-            &gitten_core::command::Usable::Available
-        );
-        assert_eq!(
-            a.state("tags.delete"),
-            &gitten_core::command::Usable::Available
-        );
-        assert_eq!(
-            a.state("worktrees.remove"),
+            a.state("patch.menu"),
             &gitten_core::command::Usable::Unsupported
-        );
-        assert_eq!(
-            a.state("reflog.recover"),
-            &gitten_core::command::Usable::Unsupported
-        );
-        assert_eq!(
-            a.state("files.stage"),
-            &gitten_core::command::Usable::Available
         );
     });
 }

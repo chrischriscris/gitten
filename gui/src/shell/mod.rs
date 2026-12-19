@@ -91,6 +91,8 @@ pub(crate) fn question_answers(command: &str) -> &'static [(&'static str, &'stat
         "commits.rebase-onto" => &[("Rebase", "commits.rebase-onto")],
         "remotes.remove" => &[("Remove", "remotes.remove")],
         "tags.delete" => &[("Delete", "tags.delete")],
+        "worktrees.remove" => &[("Remove", "worktrees.remove")],
+        "reflog.recover" => &[("Recover", "reflog.recover")],
         _ => &[],
     }
 }
@@ -566,6 +568,75 @@ impl gitten_app::act::TagClient for WindowActs<'_, '_, '_> {
     }
 }
 
+impl gitten_app::act::WorktreeClient for WindowActs<'_, '_, '_> {
+    fn worktree_target(&self) -> Option<Vec<u8>> {
+        match self.shell.active() {
+            Some(Screen::Worktrees { view, .. }) => view.read(self.cx).current(),
+            _ => None,
+        }
+    }
+
+    fn confirm_or_arm_worktree(&mut self, path: &[u8], force: bool) -> bool {
+        match self.shell.active() {
+            Some(Screen::Worktrees { view, .. }) => view.update(self.cx, |worktrees, _| {
+                worktrees.confirm_or_arm_remove(path, force)
+            }),
+            _ => false,
+        }
+    }
+
+    fn upgrade_worktree_force(&mut self, path: &[u8]) {
+        if let Some(Screen::Worktrees { view, .. }) = self.shell.active() {
+            view.update(self.cx, |worktrees, _| worktrees.upgrade_to_force(path));
+        }
+    }
+
+    fn worktree_is_here(&self, path: &[u8]) -> bool {
+        match self.shell.active() {
+            Some(Screen::Worktrees { view, .. }) => {
+                let view = view.read(self.cx);
+                view.current().as_deref() == Some(path) && view.current_is_here()
+            }
+            _ => false,
+        }
+    }
+
+    fn worktree_armed_force(&self, path: &[u8]) -> bool {
+        match self.shell.active() {
+            Some(Screen::Worktrees { view, .. }) => view
+                .read(self.cx)
+                .armed()
+                .is_some_and(|(armed, force)| force && armed == path),
+            _ => false,
+        }
+    }
+}
+
+impl gitten_app::act::ReflogClient for WindowActs<'_, '_, '_> {
+    fn reflog_target(&self) -> Option<gitten_core::refs::ReflogEntry> {
+        match self.shell.active() {
+            Some(Screen::Reflog { view, .. }) => view.read(self.cx).current(),
+            _ => None,
+        }
+    }
+
+    fn confirm_or_arm_reflog(&mut self, selector: &str) -> bool {
+        match self.shell.active() {
+            Some(Screen::Reflog { view, .. }) => {
+                view.update(self.cx, |reflog, _| reflog.confirm_or_arm_reflog(selector))
+            }
+            _ => false,
+        }
+    }
+
+    fn head_state(&self) -> Option<gitten_core::refs::HeadState> {
+        self.shell
+            .repo
+            .as_ref()
+            .and_then(|(_, repo)| repo.head().ok())
+    }
+}
+
 impl gitten_app::act::FileClient for WindowActs<'_, '_, '_> {
     fn selected_file(&self) -> Option<gitten_app::act::SelectedFile> {
         let Some(Screen::Files { view, .. }) = self.shell.active() else {
@@ -721,6 +792,14 @@ impl gitten_app::session::Session for WindowActs<'_, '_, '_> {
     fn as_tags(&mut self) -> Option<&mut dyn gitten_app::act::TagClient> {
         Some(self)
     }
+
+    fn as_worktrees(&mut self) -> Option<&mut dyn gitten_app::act::WorktreeClient> {
+        Some(self)
+    }
+
+    fn as_reflog(&mut self) -> Option<&mut dyn gitten_app::act::ReflogClient> {
+        Some(self)
+    }
 }
 
 /// A rail-resize gesture in flight: the rail, the x it was grabbed at and
@@ -799,11 +878,29 @@ impl DevShell {
     /// extension panes in registration order. Both pane walking and cycling
     /// read this table.
     pub(crate) fn list_order(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = ["files", "branches", "commits", "stashes", "remotes", "tags"]
-            .into_iter()
-            .filter(|name| self.panes.position(name).is_some())
-            .collect();
-        let builtins = ["files", "branches", "stashes", "commits", "remotes", "tags"];
+        let mut names: Vec<&str> = [
+            "files",
+            "branches",
+            "commits",
+            "stashes",
+            "remotes",
+            "tags",
+            "worktrees",
+            "reflog",
+        ]
+        .into_iter()
+        .filter(|name| self.panes.position(name).is_some())
+        .collect();
+        let builtins = [
+            "files",
+            "branches",
+            "stashes",
+            "commits",
+            "remotes",
+            "tags",
+            "worktrees",
+            "reflog",
+        ];
         names.extend(self.panes.names().filter(|name| !builtins.contains(name)));
         names
     }
@@ -845,6 +942,8 @@ impl DevShell {
                 Screen::Stashes { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Remotes { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Tags { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
+                Screen::Worktrees { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
+                Screen::Reflog { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Commits { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Diff { view, .. } => view.update(cx, |v, _| v.set_focused(focused)),
                 Screen::Custom(_) => {}

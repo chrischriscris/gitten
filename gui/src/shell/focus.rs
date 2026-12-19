@@ -323,6 +323,16 @@ impl DevShell {
                 view.clone().into_any_element(),
                 view.read(cx).is_empty(),
             ),
+            Screen::Worktrees { view, .. } => (
+                "Worktrees".into(),
+                view.clone().into_any_element(),
+                view.read(cx).is_empty(),
+            ),
+            Screen::Reflog { view, .. } => (
+                "Reflog".into(),
+                view.clone().into_any_element(),
+                view.read(cx).is_empty(),
+            ),
             Screen::Files { view, .. } => ("Files".into(), view.clone().into_any_element(), false),
             Screen::Commits { view, .. } => {
                 ("Commits".into(), view.clone().into_any_element(), false)

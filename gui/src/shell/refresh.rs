@@ -195,7 +195,7 @@ impl DevShell {
     }
 
     pub(crate) fn refresh_stale(&mut self, cx: &mut Context<Self>) {
-        let Some((_, repo)) = self.repo.as_ref().cloned() else {
+        let Some((path, repo)) = self.repo.as_ref().cloned() else {
             return;
         };
         self.sync_operation();
@@ -211,7 +211,7 @@ impl DevShell {
             // in the main view is exactly as stale as any pane's after a
             // write. Commit-sha sources pay one cheap no-op re-acquire.
             .chain(std::iter::once(&self.main))
-            .filter_map(|screen| screen.refresh(target, &host, &self.over, repo.clone()))
+            .filter_map(|screen| screen.refresh(target, &host, &self.over, repo.clone(), &path))
             .collect();
         if refreshes.is_empty() {
             return;

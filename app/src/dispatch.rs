@@ -366,7 +366,7 @@ capability_verb!(recover_reflog, as_reflog, reflog, {
 // ---------------------------------------------------------------- worktrees
 
 capability_verb!(remove_worktree, as_worktrees, worktrees, {
-    act::remove_worktree(worktrees, false);
+    act::remove_worktree(worktrees);
 });
 
 // ------------------------------------------------------------------- bisect
@@ -1200,6 +1200,12 @@ mod tests {
             false
         }
         fn upgrade_worktree_force(&mut self, _: &[u8]) {}
+        fn worktree_is_here(&self, _: &[u8]) -> bool {
+            false
+        }
+        fn worktree_armed_force(&self, _: &[u8]) -> bool {
+            false
+        }
     }
 
     impl ReflogClient for Fake {

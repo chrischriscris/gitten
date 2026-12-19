@@ -56,6 +56,7 @@ fn render_row(row: &RenderRow, host: &Host, current: bool, focused: bool, armed:
         },
     };
     list_row(host, current, focused, ROW_H)
+        .w_full()
         .child(
             div()
                 .flex_none()
@@ -72,6 +73,7 @@ fn render_row(row: &RenderRow, host: &Host, current: bool, focused: bool, armed:
         .child(
             div()
                 .ml(px(GAP_CHARS * ch))
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(detail_ink))
