@@ -29,6 +29,21 @@ fn soft_and_mixed_resets_ask_twice_too(cx: &mut TestAppContext) {
             shell.notice
         );
     });
+    // After the menu, a strength asks its own question before acting, and
+    // the second press on that strength is the yes.
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-soft", cx));
+    shell.read_with(cx, |shell, _| {
+        assert!(repo.wrote().is_empty(), "the first soft press ran");
+        assert!(
+            shell
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("reset --soft to abc000? press again to confirm"),
+            "the strength question went unsaid: {:?}",
+            shell.notice
+        );
+    });
     shell.update(cx, |shell, cx| shell.run_command("commits.reset-soft", cx));
     pump_write(&shell, cx);
     assert_eq!(repo.wrote(), vec![format!("reset --soft {target}")]);
@@ -54,6 +69,19 @@ fn soft_and_mixed_resets_ask_twice_too(cx: &mut TestAppContext) {
     });
     shell.update(cx, |shell, cx| shell.run_command("commits.reset-menu", cx));
     shell.update(cx, |shell, cx| shell.run_command("commits.reset-mixed", cx));
+    shell.read_with(cx, |shell, _| {
+        assert!(repo.wrote().len() == 1, "the first mixed press ran");
+        assert!(
+            shell
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("reset --mixed to abc000? press again to confirm"),
+            "the mixed question went unsaid: {:?}",
+            shell.notice
+        );
+    });
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-mixed", cx));
     pump_write(&shell, cx);
     assert_eq!(
         repo.wrote(),
@@ -62,6 +90,46 @@ fn soft_and_mixed_resets_ask_twice_too(cx: &mut TestAppContext) {
             format!("reset --mixed {target}")
         ],
         "the second command of each strength is the yes"
+    );
+}
+
+#[gpui::test]
+fn a_soft_arm_does_not_answer_a_hard_reset(cx: &mut TestAppContext) {
+    // The arm is keyed by the verb as well as the commit: asking soft and
+    // then pressing hard asks hard's own question instead of firing.
+    let (shell, repo) = history_shell(cx);
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-menu", cx));
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-soft", cx));
+    shell.read_with(cx, |shell, _| {
+        assert!(shell
+            .notice
+            .as_deref()
+            .unwrap_or_default()
+            .contains("reset --soft to abc000? press again to confirm"));
+    });
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-hard", cx));
+    std::thread::sleep(Duration::from_millis(50));
+    shell.read_with(cx, |shell, _| {
+        assert!(
+            repo.wrote().is_empty(),
+            "hard spent the soft arm: {:?}",
+            repo.wrote()
+        );
+        assert!(
+            shell
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("reset --hard to abc000? press again to confirm"),
+            "hard did not ask its own question: {:?}",
+            shell.notice
+        );
+    });
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-hard", cx));
+    pump_write(&shell, cx);
+    assert_eq!(
+        repo.wrote(),
+        vec![format!("reset --hard {}", "0".repeat(40))]
     );
 }
 
@@ -94,10 +162,23 @@ fn a_hard_reset_asks_twice_then_rides_the_pump(cx: &mut TestAppContext) {
         assert_eq!(v.armed_sha(), Some("0".repeat(40)));
     });
 
-    // The answering command runs the whole production path: job queued
-    // by dispatch, drained by the same pump the window runs, generation
-    // bumped, panes re-acquired. The asking was the menu; the answer is
-    // the yes.
+    // The answering command asks its own question: the menu asked what
+    // strength, not yet this verb on this commit; the second hard press
+    // is the yes that rides the pump.
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-hard", cx));
+    std::thread::sleep(Duration::from_millis(50));
+    shell.read_with(cx, |shell, _| {
+        assert!(repo.wrote().is_empty(), "one hard press reset already");
+        assert!(
+            shell
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("reset --hard to abc000? press again to confirm"),
+            "the hard question went unsaid: {:?}",
+            shell.notice
+        );
+    });
     shell.update(cx, |shell, cx| shell.run_command("commits.reset-hard", cx));
     pump_write(&shell, cx);
     assert_eq!(
@@ -111,6 +192,7 @@ fn a_hard_reset_asks_twice_then_rides_the_pump(cx: &mut TestAppContext) {
 fn a_cursor_move_disarms_a_hard_reset_before_any_yes_can_land(cx: &mut TestAppContext) {
     let (shell, repo) = history_shell(cx);
     shell.update(cx, |shell, cx| shell.run_command("commits.reset-menu", cx));
+    shell.update(cx, |shell, cx| shell.run_command("commits.reset-hard", cx));
     shell.update(cx, |shell, cx| shell.run_command("commits.reset-hard", cx));
     pump_write(&shell, cx);
     assert_eq!(

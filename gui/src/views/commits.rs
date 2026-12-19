@@ -1,9 +1,9 @@
-use super::{accept_deferred_scroll, vertical_scrollbar, DeferredScrollbar, PendingScroll};
+use super::ref_list::RefListUi;
+use super::{vertical_scrollbar, DeferredScrollbar};
 use crate::chrome;
 use crate::graph;
+use gitten_app::panes::commits::Commits as Model;
 use gitten_core::host::Host;
-use gitten_core::list::{self, Armed};
-use gitten_core::search;
 use gitten_core::theme;
 use gitten_core::view::Viewport;
 use gitten_core::{assign_lanes, initials, Commit};
@@ -19,15 +19,13 @@ struct Who {
     initials: SharedString,
 }
 
+/// The window's per-load drawing cache. The commits, the search index, the
+/// filter, the visible table, the cursor, the range, the marks and the arm
+/// live in the shared model; this holds only what the window derived for its
+/// own paint — the graph plan and the author initials — and the harness keeps
+/// it aligned with the model's source rows.
 struct Data {
-    commits: Vec<Commit>,
     draws: Vec<graph::Draw>,
-    /// Each row's commit timestamp, stored at flatten. The age *strings* are
-    /// derived from these on demand — at load, and again whenever the
-    /// re-band timer sees a band move — so an hour after load `5m` is not
-    /// still on screen. Formatting is load work, never frame work; see
-    /// [`rel_time`] for the bands.
-    stamps: Vec<i64>,
     /// The sha column's width, in *characters*: the longest `%h` this
     /// repository actually produced plus one of air. Twelve was the constant —
     /// `%h` is seven in a young repository and eleven in git/git — but the
@@ -36,59 +34,36 @@ struct Data {
     /// was looking at. Still fixed within a load, unlike the graph: the eye
     /// scans it vertically, so it has to *be* a column.
     sha_chars: usize,
-    /// One line per commit, the way `copy.selection` copies it — the sha and the
-    /// subject, and neither the graph nor the clock beside them. Built at load
-    /// with everything else that is derived once.
-    lines: Vec<String>,
     /// The two-letter author initials per commit, solved once at load — see
     /// [`Who`]. The colour beside them reads the theme per frame on purpose.
     who: Vec<Who>,
-    /// The same list folded for substring search — see
-    /// [`gitten_core::search::Index`] for why this is load work and not
-    /// keystroke work.
-    search: search::Index,
 }
 
-/// Repository data with every view-independent graph and row derivation already
-/// completed. Pane refresh builds this on the background executor; applying it
-/// only restores semantic viewport anchors and swaps one `Rc`.
+/// Repository data with every view-independent graph derivation and the
+/// shared model's folded search index already completed. Pane refresh builds
+/// this on the background executor; applying it only restores semantic
+/// viewport anchors and swaps one `Rc`.
 pub(crate) struct Prepared {
+    model: gitten_app::panes::commits::Prepared,
     data: Data,
     load: String,
 }
 
+/// The commit list in the window.
 pub struct Commits {
+    model: Model,
     data: Rc<Data>,
-    /// Row → index into `data.commits`, ascending. Identity until a query
-    /// filters it, rebuilt only when the query changes — never per frame —
-    /// which is why the full vector is kept and this is all the list draws
-    /// from.
-    visible: Rc<Vec<usize>>,
-    /// The live filter, as the prompt last left it. `None` — or an empty
-    /// string, which [`Commits::apply_query`] folds into `None` — is every
-    /// row; kept so a second `/` edits the query rather than starting over,
-    /// and so clearing restores in one keystroke.
-    query: Option<String>,
-    scroll: UniformListScrollHandle,
-    /// The cursor, the top row and the height — [`gitten_core::view::Viewport`],
-    /// the same model the terminal's commit list holds. Behind a shared cell so
-    /// the render closure can read which row is the cursor's without a second
-    /// source of truth.
-    view: Rc<Cell<Viewport>>,
-    /// The vertical offset this view last wrote — see the diff view's note.
-    synced: Rc<Cell<f32>>,
-    /// A strict row waiting for prepaint, plus exact wheel pixels meanwhile.
-    pending_scroll: PendingScroll,
+    list: RefListUi,
     /// Instrumentation the view owns and anyone may read. The view does not
     /// know the stats overlay exists.
     pub rendered: Rc<Cell<usize>>,
     /// First visible row, for the session — see the note in the diff view.
     pub top: Rc<Cell<usize>>,
     pub load: String,
-    /// The age column, one string per commit, re-derived from
-    /// [`Data::stamps`] at load and whenever the re-band timer sees a band
-    /// move — see [`REBAND`]. Behind the same kind of `Rc` as `data`, so a
-    /// re-band swaps one refcount instead of mutating what a frame reads.
+    /// The age column, one string per commit, re-derived from the loaded
+    /// commits at load and whenever the re-band timer sees a band move — see
+    /// [`REBAND`]. Behind the same kind of `Rc` as `data`, so a re-band swaps
+    /// one refcount instead of mutating what a frame reads.
     ages: Rc<Vec<SharedString>>,
     /// The clock the ages in [`Commits::ages`] were banded against, in Unix
     /// seconds. The timer compares each visible stamp's band against this
@@ -97,12 +72,6 @@ pub struct Commits {
     /// Whether the re-band timer is already running. Spawned once, from the
     /// first render; it dies with the view.
     clock_armed: bool,
-    /// The hard reset awaiting its second press: the sha of the commit that
-    /// asked. One slot — arming a different row moves the question. Any
-    /// cursor move, wheel or refresh drops it, because a stale yes waiting
-    /// on a sha the list may no longer hold is exactly the accident the
-    /// double press exists to prevent.
-    armed: Armed<String>,
     /// Whether this pane holds the keyboard, as the shell last told it. A
     /// row's bar is accent only when its pane is focused, and the view cannot
     /// ask the shell during render — so the shell writes it here when focus
@@ -126,8 +95,8 @@ impl Commits {
     /// the height last measured, and `[view] scrolloff` as the file has it
     /// *now* — see the diff view's `live_view`.
     fn live_view(&self, host: &Host) -> Viewport {
-        let mut v = self.view.get();
-        v.set_len(self.visible.len());
+        let mut v = self.model.view;
+        v.set_len(self.model.visible_len());
         v.set_height(self.rendered.get());
         v.set_scrolloff(host.view.scrolloff);
         v
@@ -142,21 +111,21 @@ impl Commits {
     /// is already inside the initial viewport, which is exactly where a saved
     /// row near the top of the graph lands — GPUI would stay at row zero while
     /// everything else claims the restore worked.
-    pub fn scroll_to(&self, row: usize, host: &Host) {
-        if self.visible.is_empty() {
+    pub fn scroll_to(&mut self, row: usize, host: &Host) {
+        if self.model.visible_len() == 0 {
             return;
         }
-        let row = row.min(self.visible.len() - 1);
+        let row = row.min(self.model.visible_len() - 1);
         let mut v = self.live_view(host);
         v.scroll_to(row);
-        self.view.set(v);
-        self.defer_show(v);
+        self.model.view = v;
+        self.defer_show();
     }
 
     /// Every commit loaded — the filter narrows what is *shown*, never what
     /// the repository holds. What the stats overlay calls total.
     pub fn total(&self) -> usize {
-        self.data.commits.len()
+        self.model.total()
     }
 
     /// Rows the list draws right now: [`Commits::total`] until a query
@@ -166,7 +135,7 @@ impl Commits {
     /// in this window needs it yet.
     #[allow(dead_code)]
     pub fn rows(&self) -> usize {
-        self.visible.len()
+        self.model.visible_len()
     }
 
     /// The commit under the keyboard, for whatever opens a diff from it.
@@ -176,9 +145,7 @@ impl Commits {
     /// vector position. Everything that acts on "this commit" — open-diff,
     /// copy — reads through here, which is why filtering cannot desync them.
     pub fn current(&self) -> Option<&Commit> {
-        self.data
-            .commits
-            .get(*self.visible.get(self.view.get().cursor())?)
+        self.model.current()
     }
 
     /// The whole loaded window, newest first, and the source index of the
@@ -187,41 +154,39 @@ impl Commits {
     /// window, and a plan built from one would not cover what the rebase
     /// touches.
     pub(crate) fn history_window(&self) -> Option<(&[Commit], usize)> {
-        if self.query.is_some() {
-            return None;
-        }
-        let cursor = *self.visible.get(self.view.get().cursor())?;
-        (cursor < self.data.commits.len()).then_some((self.data.commits.as_slice(), cursor))
+        self.model.history_window()
     }
 
     /// The commit at a *visible* row — the History timeline's read. Through
     /// the indirection like [`Commits::current`], so a filter cannot make the
     /// timeline name a different commit than the keyboard is on.
     pub(crate) fn commit_at(&self, row: usize) -> Option<&Commit> {
-        self.data.commits.get(*self.visible.get(row)?)
+        self.model.at(row)
     }
 
     /// The relative age at a visible row, derived at load and re-banded by
     /// the clock — the timeline's dim half, read by the same row index.
     pub(crate) fn age_at(&self, row: usize) -> Option<&SharedString> {
-        self.ages.get(*self.visible.get(row)?)
+        let source = *self.model.visible().get(row)?;
+        self.ages.get(source)
     }
 
     /// The graph plan at a *visible* row — the History timeline's read, through
     /// the indirection like [`Commits::commit_at`], so a filtered list draws the
     /// topology of the commits it is actually showing.
     pub(crate) fn draw_at(&self, row: usize) -> Option<&graph::Draw> {
-        self.data.draws.get(*self.visible.get(row)?)
+        let source = *self.model.visible().get(row)?;
+        self.data.draws.get(source)
     }
 
     /// The visible cursor row — what the History timeline tints as selected.
     pub(crate) fn cursor(&self) -> usize {
-        self.view.get().cursor()
+        self.model.cursor()
     }
 
     /// The live query, for pre-filling an edit of it. Empty means none.
     pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
+        self.model.query()
     }
 
     /// What the pane's label appends while filtered: shown over loaded,
@@ -230,33 +195,37 @@ impl Commits {
     /// note; the old stack's headers were the last production reader.
     #[cfg(any(test, feature = "verify"))]
     pub fn filter_note(&self) -> Option<String> {
-        list::filter_note(
-            self.query.as_deref(),
-            self.visible.len(),
-            self.data.commits.len(),
-        )
+        self.model.filter_note()
     }
 
     /// Meets the list where it actually is: a scrollbar drag moves the offset
     /// without touching the selection, and the next key acts from the offset
-    /// now on screen. [`Commits::synced`] separates "the list moved under us"
+    /// now on screen. [`RefListUi::synced`] separates "the list moved under us"
     /// from "we moved the list" — see the diff view's `reconcile`.
     pub fn reconcile(&mut self, host: &Host) {
-        if self.scroll.0.borrow().deferred_scroll_to_item.is_some() {
+        self.list.apply_pending(&mut self.model.view);
+        if self
+            .list
+            .scroll
+            .0
+            .borrow()
+            .deferred_scroll_to_item
+            .is_some()
+        {
             return;
         }
-        let shown_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
-        if (shown_y - self.synced.get()).abs() < 0.5 {
+        let shown_y = f32::from(self.list.scroll.0.borrow().base_handle.offset().y);
+        if (shown_y - self.list.synced.get()).abs() < 0.5 {
             return;
         }
-        self.synced.set(shown_y);
+        self.list.synced.set(shown_y);
         let shown = (-shown_y / graph::ROW_H).round().max(0.0) as usize;
         let mut v = self.live_view(host);
         if v.top() == shown {
             return;
         }
         v.pan_to(shown);
-        self.view.set(v);
+        self.model.view = v;
     }
 
     /// Runs one of the `view.*` commands. The same names the terminal
@@ -267,27 +236,24 @@ impl Commits {
     /// that resolves is worth naming rather than swallowing.
     pub fn run_view(&mut self, command: &str, host: &Host) -> bool {
         self.reconcile(host);
-        let mut v = self.live_view(host);
+        if matches!(command, "view.left" | "view.right") {
+            return true;
+        }
+        self.model.view = self.live_view(host);
         match command {
-            "view.down" => v.down(),
-            "view.up" => v.up(),
-            "view.page-down" => v.page(1),
-            "view.page-up" => v.page(-1),
-            "view.scroll-down" => v.pan_by(host.view.rows as isize),
-            "view.scroll-up" => v.pan_by(-(host.view.rows as isize)),
-            "view.top" => v.to_top(),
-            "view.bottom" => v.to_bottom(),
+            "view.down" => self.model.down(),
+            "view.up" => self.model.up(),
+            "view.page-down" => self.model.page(1),
+            "view.page-up" => self.model.page(-1),
+            "view.scroll-down" => self.model.scroll_y(host.view.rows as isize),
+            "view.scroll-up" => self.model.scroll_y(-(host.view.rows as isize)),
+            "view.top" => self.model.to_top(),
+            "view.bottom" => self.model.to_bottom(),
             // No sideways half: see `pan_pixels`. Answered without moving
             // anything, so an armed reset stands.
-            "view.left" | "view.right" => return true,
             _ => return false,
         }
-        // The keyboard moved — including the two scrolls above, which leave
-        // the cursor but not the question's row in view. Whatever was armed
-        // was armed to what the keyboard used to be on.
-        self.armed.disarm();
-        self.view.set(v);
-        self.show(v);
+        self.show();
         true
     }
 
@@ -296,38 +262,22 @@ impl Commits {
     /// row clamps like [`Viewport::go_to`] does; this list has no headings.
     pub fn select_row(&mut self, index: usize, host: &Host) {
         self.reconcile(host);
-        let mut v = self.live_view(host);
-        v.go_to(index);
-        // The mouse moved — whatever was armed was armed to what the mouse
-        // used to be on.
-        self.armed.disarm();
-        self.view.set(v);
-        self.show(v);
+        self.model.view = self.live_view(host);
+        self.model.go_to(index);
+        self.show();
     }
 
-    /// Puts row `v.top()` at the top of the viewport, exactly. If the list still
-    /// has a deferred position, its geometry is not current yet; replace that
-    /// target instead of clamping against stale bounds.
-    fn show(&self, v: Viewport) {
-        let target = v.top();
-        if self.scroll.0.borrow().deferred_scroll_to_item.is_some() {
-            self.defer_show(v);
-            return;
-        }
-        let s = self.scroll.0.borrow();
-        let cur = s.base_handle.offset();
-        let y = -(target as f32 * graph::ROW_H).clamp(0.0, f32::from(s.base_handle.max_offset().y));
-        s.base_handle.set_offset(point(cur.x, px(y)));
-        self.synced.set(y);
-        self.top.set(target);
+    /// Puts the model's top row at the top of the viewport, exactly. If the
+    /// list still has a deferred position, its geometry is not current yet;
+    /// replace that target instead of clamping against stale bounds.
+    fn show(&self) {
+        self.list.show(&self.model.view);
+        self.top.set(self.model.view.top());
     }
 
-    fn defer_show(&self, v: Viewport) {
-        let target = v.top();
-        self.pending_scroll.begin();
-        self.scroll
-            .scroll_to_item_strict(target, ScrollStrategy::Top);
-        self.top.set(target);
+    fn defer_show(&self) {
+        self.list.defer_show(&self.model.view);
+        self.top.set(self.model.view.top());
     }
 
     /// What `copy.selection` copies here: the dragged range or, until this view
@@ -335,12 +285,7 @@ impl Commits {
     /// the two fields that name the commit to git and to a person. Through the
     /// indirection, like [`Commits::current`].
     pub fn cursor_text(&self) -> String {
-        let v = self.view.get();
-        self.visible
-            .get(v.cursor())
-            .and_then(|i| self.data.lines.get(*i))
-            .cloned()
-            .unwrap_or_default()
+        self.model.copy_text()
     }
 
     /// Whether this view took part in `select.all` / `select.none`. It did not:
@@ -354,40 +299,42 @@ impl Commits {
         false
     }
 
-    /// The hard reset's two-press dance, shared with every destructive verb:
-    /// first press on a row arms it and asks through the notice band; the
-    /// second press on the *same* commit executes. True means the press was
-    /// the second one and the arm is spent. Addressed by sha — the thing
-    /// `current` hands the shell and git will be aimed at.
-    pub(crate) fn confirm_or_arm_reset(&mut self, sha: &str) -> bool {
-        self.arm(sha)
+    /// Arms — or spends — the history question aimed at `sha` by `command`.
+    /// The model keys the slot on `(command, sha)`: a soft reset and a hard
+    /// reset are different questions even on the same commit.
+    pub(crate) fn confirm_or_arm_reset(&mut self, command: &str, sha: &str) -> bool {
+        self.model.confirm_or_arm(command, sha)
     }
 
     /// The same dance for the history rewrites — squash-up, fixup-up,
-    /// drop-commit — over the one arm slot a pane holds. Arming anything
+    /// drop-commit — over the one arm slot the model holds. Arming anything
     /// else moves the question rather than queueing a second one.
-    pub(crate) fn confirm_or_arm_rewrite(&mut self, sha: &str) -> bool {
-        self.arm(sha)
+    pub(crate) fn confirm_or_arm_rewrite(&mut self, command: &str, sha: &str) -> bool {
+        self.model.confirm_or_arm(command, sha)
     }
 
-    fn arm(&mut self, sha: &str) -> bool {
-        self.armed.confirm_or_arm(sha.to_string())
+    pub(crate) fn confirm_or_arm_commit(&mut self, command: &str, sha: &str) -> bool {
+        self.model.confirm_or_arm(command, sha)
     }
 
-    /// Whether a reset is waiting for its second press — the render's tint of
-    /// the row the question is about, and the shell's signal that the
-    /// question's mode ([`reset`]) is live.
+    /// Whether a history question is waiting for its second press — the
+    /// render's tint of the row the question is about, and the shell's signal
+    /// that the question's mode is live.
     pub fn armed(&self) -> bool {
-        self.armed.is_armed()
+        self.model.armed()
     }
 
     /// Drops the question — what `esc` and every disarm path reach. Idempotent.
     pub fn disarm(&mut self) {
-        self.armed.disarm();
+        self.model.disarm();
     }
 
     pub(crate) fn armed_sha(&self) -> Option<String> {
-        self.armed.get().cloned()
+        self.model.armed_sha()
+    }
+
+    pub(crate) fn armed_is(&self, command: &str, sha: &str) -> bool {
+        self.model.armed_is(command, sha)
     }
 
     // ----------------------------------------------------------------- search
@@ -406,50 +353,16 @@ impl Commits {
     /// the next prepaint, and writing an offset against it would clamp in the
     /// wrong place.
     pub fn apply_query(&mut self, query: &str) {
-        let next = list::normalize_query(query);
-        if self.query.as_deref() == next.as_deref() {
+        if !self.model.apply_query(query) {
             return;
         }
-        // A changed filter can move the cursor by clamping, and a question
-        // aimed at yesterday's row is the thing the arm exists to prevent.
-        self.armed.disarm();
-        // Anchor first: named by sha, like every other re-anchor in this file,
-        // because row numbers are about to stop meaning anything.
-        let anchored = self
-            .visible
-            .get(self.view.get().cursor())
-            .and_then(|i| self.data.commits.get(*i))
-            .map(|c| c.sha.clone());
-
-        self.query = next;
-        self.visible = Rc::new(match &self.query {
-            Some(q) => self.data.search.indices(q),
-            None => list::identity(&self.data.commits),
-        });
-
-        let mut v = self.view.get();
-        let cursor = anchored
-            .as_deref()
-            .and_then(|sha| {
-                self.visible
-                    .iter()
-                    .position(|i| self.data.commits[*i].sha == sha)
-            })
-            .unwrap_or_else(|| v.cursor().min(self.visible.len().saturating_sub(1)));
-        v.set_len(self.visible.len());
-        v.go_to(cursor);
-        self.view.set(v);
-        if self.visible.is_empty() {
+        if self.model.visible_len() == 0 {
             // Nothing survives the query; park nothing and leave no stale
             // offset for a later keystroke to reconcile against.
-            self.pending_scroll.cancel();
-            let mut state = self.scroll.0.borrow_mut();
-            state.deferred_scroll_to_item = None;
-            state.base_handle.set_offset(point(px(0.0), px(0.0)));
-            self.synced.set(0.0);
+            self.list.reset();
             self.top.set(0);
         } else {
-            self.defer_show(v);
+            self.defer_show();
         }
     }
 }
@@ -464,111 +377,64 @@ impl Commits {
 ///
 impl Commits {
     pub fn new(commits: Vec<Commit>, host: Rc<Host>) -> Self {
-        let Prepared { data, load } = prepare(commits, &host);
+        let Prepared { model, data, load } = prepare(commits, &host);
+        let model = Model::from_prepared(model);
         let banded_at = unix_now();
         let ages = Rc::new(
-            data.stamps
+            model
+                .commits()
                 .iter()
-                .map(|&ts| rel_time(ts, banded_at).into())
+                .map(|c| rel_time(c.timestamp, banded_at).into())
                 .collect(),
         );
+        let list = RefListUi::new();
+        let rendered = list.rendered.clone();
         Self {
-            visible: Rc::new(list::identity(&data.commits)),
-            query: None,
+            model,
             data: Rc::new(data),
+            list,
+            rendered,
+            top: Rc::new(Cell::new(0)),
+            load,
             ages,
             banded_at,
             clock_armed: false,
-            scroll: UniformListScrollHandle::new(),
-            view: Rc::new(Cell::new(Viewport::new())),
-            synced: Rc::new(Cell::new(0.0)),
-            pending_scroll: PendingScroll::default(),
-            rendered: Rc::new(Cell::new(0)),
-            top: Rc::new(Cell::new(0)),
-            load,
-            armed: Armed::new(),
             focused: false,
         }
     }
 
-    /// Replaces repository data while keeping semantic commit anchors.
-    #[cfg(test)]
-    pub fn replace(&mut self, commits: Vec<Commit>, host: &Host) {
-        let prepared = prepare(commits, host);
-        self.replace_prepared(prepared, host);
-    }
-
     pub(crate) fn replace_prepared(&mut self, prepared: Prepared, host: &Host) {
-        // A refresh is the repository saying things moved; an armed reset was
-        // a promise about how they were, so it dies here first.
-        self.armed.disarm();
         self.reconcile(host);
-        let old = self.view.get();
-        let cursor_sha = self
-            .visible
-            .get(old.cursor())
-            .and_then(|i| self.data.commits.get(*i))
-            .map(|c| c.sha.clone());
-        let top_sha = self
-            .visible
-            .get(old.top())
-            .and_then(|i| self.data.commits.get(*i))
-            .map(|c| c.sha.clone());
-        let old_cursor = old.cursor();
-        let old_top = old.top();
-        let Prepared { data, load } = prepared;
-        // The new rows under the *current* query — a refresh must not drop the
-        // filter the user is looking through, and the anchors below are found
-        // in this space, not in the full list's.
-        let visible = Rc::new(match &self.query {
-            Some(q) => data.search.indices(q),
-            None => list::identity(&data.commits),
-        });
-        let find = |sha: &str| visible.iter().position(|i| data.commits[*i].sha == sha);
-        let cursor = cursor_sha
-            .as_deref()
-            .and_then(find)
-            .unwrap_or_else(|| old_cursor.min(visible.len().saturating_sub(1)));
-        let top = top_sha
-            .as_deref()
-            .and_then(find)
-            .unwrap_or_else(|| old_top.min(visible.len().saturating_sub(1)));
+        let Prepared { model, data, load } = prepared;
+        self.model.replace_prepared(model);
         self.data = Rc::new(data);
-        self.visible = visible;
         self.load = load;
         // A refresh is a fresh load: the ages re-band against the clock it
         // read, the same rule the first load followed.
         self.banded_at = unix_now();
         self.ages = Rc::new(
-            self.data
-                .stamps
+            self.model
+                .commits()
                 .iter()
-                .map(|&ts| rel_time(ts, self.banded_at).into())
+                .map(|c| rel_time(c.timestamp, self.banded_at).into())
                 .collect(),
         );
-        let mut view = old;
-        view.set_len(self.visible.len());
-        view.scroll_to(top);
-        view.go_to(cursor);
-        self.view.set(view);
-        if self.visible.is_empty() {
-            self.pending_scroll.cancel();
-            let mut state = self.scroll.0.borrow_mut();
-            state.deferred_scroll_to_item = None;
-            state.base_handle.set_offset(point(px(0.0), px(0.0)));
-            self.synced.set(0.0);
+        let len = self.model.visible_len();
+        self.list.prepare(&mut self.model.view, len, host);
+        if len == 0 {
+            self.list.reset();
             self.top.set(0);
         } else {
-            self.defer_show(view);
+            self.defer_show();
         }
     }
 
     /// Puts the keyboard on a row, as a restore does: the row at the top of the
     /// viewport when you left it, which is where the cursor belongs too.
-    pub fn go_to(&self, row: usize, host: &Host) {
+    pub fn go_to(&mut self, row: usize, host: &Host) {
         let mut v = self.live_view(host);
         v.go_to(row);
-        self.view.set(v);
+        self.model.view = v;
     }
 }
 
@@ -576,19 +442,19 @@ impl Commits {
 /// the theme again; nothing does today, since the widest-row measurement
 /// went with the sideways scroll.
 pub(crate) fn prepare(commits: Vec<Commit>, _host: &Host) -> Prepared {
+    // Folds the three-field search index once, beside the rest of the load; it
+    // runs on the background thread during a refresh, never per frame.
+    let model = gitten_app::panes::commits::prepare(commits);
+    let commits = model.commits();
     let t = std::time::Instant::now();
-    let rows = assign_lanes(&commits);
+    let rows = assign_lanes(commits);
     let t_lanes = t.elapsed();
 
     let t = std::time::Instant::now();
-    let draws = graph::row_draws(&commits, &rows);
+    let draws = graph::row_draws(commits, &rows);
     let lanes = graph::lane_count(&rows);
     let t_draws = t.elapsed();
 
-    // Each row's timestamp is stored at flatten — [`Data::stamps`] — and the
-    // age strings are derived where they are drawn from: at load, and again
-    // on the re-band timer, never per frame.
-    let stamps: Vec<i64> = commits.iter().map(|c| c.timestamp).collect();
     let load = format!(
         "{} commits · {} lanes · lanes {:.0?} draws {:.0?}",
         commits.len(),
@@ -609,26 +475,17 @@ pub(crate) fn prepare(commits: Vec<Commit>, _host: &Host) -> Prepared {
         .unwrap_or(0)
         + 1;
 
-    Prepared {
-        data: Data {
-            lines: commits
-                .iter()
-                .map(|c| format!("{} {}", c.short, c.subject))
-                .collect(),
-            search: search::Index::new(&commits),
-            who: commits
-                .iter()
-                .map(|c| Who {
-                    initials: initials(&c.author).into(),
-                })
-                .collect(),
-            sha_chars,
-            commits,
-            draws,
-            stamps,
-        },
-        load,
-    }
+    let data = Data {
+        who: commits
+            .iter()
+            .map(|c| Who {
+                initials: initials(&c.author).into(),
+            })
+            .collect(),
+        sha_chars,
+        draws,
+    };
+    Prepared { model, data, load }
 }
 
 impl Render for Commits {
@@ -638,104 +495,85 @@ impl Render for Commits {
         // `0/4173` says how many survived, this says why nothing is drawn —
         // and without one it is simply a repository with no commits. Either
         // way [`chrome::empty_line`], like every other quiet pane.
-        if self.visible.is_empty() {
-            let text = match self.query.as_deref() {
+        if self.model.visible_len() == 0 {
+            let text = match self.model.query() {
                 Some(q) => SharedString::from(format!("no commits match \"{q}\"")),
                 None => SharedString::from("no commits"),
             };
             return chrome::empty_line(&crate::config::host(cx), text);
         }
+        self.list.apply_pending(&mut self.model.view);
         // The re-band timer is armed on the first render, when the view is an
         // entity with a context to spawn from — never at construction.
         self.arm_clock(cx);
         let data = self.data.clone();
         let ages = self.ages.clone();
-        let rendered = self.rendered.clone();
-        let top = self.top.clone();
-        let view = self.view.clone();
-        let scroll = self.scroll.clone();
-        let synced = self.synced.clone();
-        let pending_scroll = self.pending_scroll.clone();
         // Read per batch, not captured at construction — see the note in the
         // diff view: this is what makes a saved config apply on the next frame.
         //
         // The list's length is the *visible* length, and every row goes through
         // the indirection before it touches a commit: under a query, row
-        // numbers are positions in `visible`, not in `data.commits`.
-        let visible = self.visible.clone();
+        // numbers are positions in `visible`, not in `commits`.
+        let commits = self.model.commits_snapshot();
+        let visible = self.model.visible_snapshot();
+        let rendered = self.rendered.clone();
+        let top = self.top.clone();
+        let list = self.list.clone();
         // The row an armed reset is waiting on, found once per frame — the
         // same tint a discard and a drop wear.
-        let armed = self
-            .armed
-            .position_in(visible.iter().map(|&i| &data.commits[i]), |commit, sha| {
-                commit.sha == *sha
-            });
+        let armed = self.model.armed_position();
         let focused = self.focused;
+        let cursor = self.model.cursor();
         // A click on a row is the keyboard coming back — see [`Self::select_row`].
         // Built as a plain handle, not `cx.listener`: the rows are drawn in the
         // list's closure over `&mut App`, where no listener can be minted.
         let this = cx.entity().downgrade();
-        let list = uniform_list("commits", visible.len(), move |range, _, cx| {
+        let uniform = uniform_list("commits", visible.len(), move |range, _, cx| {
             rendered.set(range.len());
             top.set(range.start);
+            list.accept_scroll(cx);
             let host = crate::config::host(cx);
-            if let Some(accepted) = accept_deferred_scroll(&scroll, &pending_scroll, &synced) {
-                if accepted.wheeled {
-                    let mut v = view.get();
-                    v.set_len(visible.len());
-                    v.set_height(range.len());
-                    v.set_scrolloff(host.view.scrolloff);
-                    v.pan_to((-accepted.y / graph::ROW_H).round().max(0.0) as usize);
-                    view.set(v);
-                    top.set(v.top());
-                    cx.refresh_windows();
-                }
-            }
-            let cursor = view.get().cursor();
             range
                 .map(|i| {
                     // `visible` is ascending into the full vec, so the arrays
                     // derived at load index directly by it.
-                    let c = visible[i];
+                    let source = visible[i];
                     let this = this.clone();
-                    row(
-                        c,
-                        &data,
-                        &ages,
-                        &host,
-                        i == cursor,
+                    let look = RowLook {
+                        current: i == cursor,
                         focused,
-                        Some(i) == armed,
-                    )
-                    .id(("row", i))
-                    // Hover says clickable — but the selection tint outranks it,
-                    // so the cursor row keeps its own background. `hover` needs
-                    // identity, so it rides this id (plan 045); `chrome::list_row`
-                    // has none.
-                    .cursor_pointer()
-                    .when(i != cursor, |r| {
-                        r.hover(|s| s.bg(rgb(host.theme.chrome.fg).alpha(0.03)))
-                    })
-                    .on_mouse_down(MouseButton::Right, {
-                        let this = this.clone();
-                        move |_: &MouseDownEvent, _, cx| {
+                        armed: Some(i) == armed,
+                    };
+                    row(source, &commits, &data, &ages, &host, look)
+                        .id(("row", i))
+                        // Hover says clickable — but the selection tint outranks it,
+                        // so the cursor row keeps its own background. `hover` needs
+                        // identity, so it rides this id (plan 045); `chrome::list_row`
+                        // has none.
+                        .cursor_pointer()
+                        .when(i != cursor, |r| {
+                            r.hover(|s| s.bg(rgb(host.theme.chrome.fg).alpha(0.03)))
+                        })
+                        .on_mouse_down(MouseButton::Right, {
+                            let this = this.clone();
+                            move |_: &MouseDownEvent, _, cx| {
+                                let Some(this) = this.upgrade() else { return };
+                                let host = crate::config::host(cx);
+                                this.update(cx, |v, cx| {
+                                    v.select_row(i, &host);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                             let Some(this) = this.upgrade() else { return };
                             let host = crate::config::host(cx);
                             this.update(cx, |v, cx| {
                                 v.select_row(i, &host);
                                 cx.notify();
                             });
-                        }
-                    })
-                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-                        let Some(this) = this.upgrade() else { return };
-                        let host = crate::config::host(cx);
-                        this.update(cx, |v, cx| {
-                            v.select_row(i, &host);
-                            cx.notify();
-                        });
-                    })
-                    .into_any_element()
+                        })
+                        .into_any_element()
                 })
                 .collect()
         })
@@ -745,7 +583,7 @@ impl Render for Commits {
         // right edge is always on screen. No padding on the list either:
         // `ROW_PAD` is the row's own, so the cursor bar sits on the region's
         // edge.
-        .track_scroll(&self.scroll)
+        .track_scroll(&self.list.scroll)
         .size_full();
 
         // The scrollbar overlays the list, so the container must be positioned.
@@ -756,11 +594,11 @@ impl Render for Commits {
         div()
             .relative()
             .size_full()
-            .child(list)
+            .child(uniform)
             .when(bars, |d| {
                 d.child(vertical_scrollbar(&DeferredScrollbar::new(
-                    &self.scroll,
-                    &self.pending_scroll,
+                    &self.list.scroll,
+                    &self.list.pending_scroll,
                 )))
             })
             .into_any_element()
@@ -862,18 +700,18 @@ impl Commits {
     /// notifies.
     fn reband(&mut self, cx: &mut Context<Self>) {
         let now = unix_now();
-        let data = self.data.clone();
-        let moved = self.visible.iter().any(|&i| {
-            let ts = data.stamps[i];
+        let moved = self.model.visible().iter().any(|&i| {
+            let ts = self.model.commits()[i].timestamp;
             band(now - ts) != band(self.banded_at - ts)
         });
         if !moved {
             return;
         }
         self.ages = Rc::new(
-            data.stamps
+            self.model
+                .commits()
                 .iter()
-                .map(|&ts| rel_time(ts, now).into())
+                .map(|c| rel_time(c.timestamp, now).into())
                 .collect(),
         );
         self.banded_at = now;
@@ -907,18 +745,31 @@ const TIME_CHARS: f32 = 4.0;
 /// `armed` tints the sha, subject and clock toward `chrome.error`, so the
 /// commit a second press would reset to is named by its own colour and not
 /// only by the band above it.
-fn row(
-    i: usize,
-    data: &Data,
-    ages: &[SharedString],
-    host: &Rc<Host>,
+/// The three per-row states a paint decides — the cursor, the pane's focus
+/// and the standing history arm.
+#[derive(Clone, Copy)]
+struct RowLook {
     current: bool,
     focused: bool,
     armed: bool,
+}
+
+fn row(
+    i: usize,
+    commits: &[Commit],
+    data: &Data,
+    ages: &[SharedString],
+    host: &Rc<Host>,
+    look: RowLook,
 ) -> Div {
+    let RowLook {
+        current,
+        focused,
+        armed,
+    } = look;
     // Every per-commit answer indexes straight into what load derived — see
     // `visible`'s comment: no lookup, no hashing, one array read each.
-    let c = &data.commits[i];
+    let c = &commits[i];
     let time = &ages[i];
     let who = &data.who[i];
     let d = &data.draws[i];
@@ -1002,7 +853,6 @@ mod tests {
     use gitten_core::host::Host;
     use gitten_core::Commit;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     /// One commit with everything the view needs, and nothing it reads.
     fn commit(n: usize) -> Commit {
@@ -1020,60 +870,12 @@ mod tests {
         (0..n).map(commit).collect()
     }
 
-    /// A history whose subjects alternate between two words, so half of it
-    /// survives any query the tests type and the rest does not.
-    fn mixed_history() -> Vec<Commit> {
-        (0..30usize)
-            .map(|n| {
-                let even = n.is_multiple_of(2);
-                Commit {
-                    author: Arc::from(if even { "ada" } else { "grace" }),
-                    subject: if even {
-                        format!("engine note {n}")
-                    } else {
-                        format!("compiler pass {n}")
-                    },
-                    ..commit(n)
-                }
-            })
-            .collect()
-    }
-
     fn with_height(c: &mut Commits, n: usize) {
         c.rendered.set(n);
-        let mut v = c.view.get();
-        v.set_len(c.visible.len());
+        let mut v = c.model.view;
+        v.set_len(c.model.visible_len());
         v.set_height(n);
-        c.view.set(v);
-    }
-
-    #[test]
-    fn navigation_moves_the_cursor_and_the_view_follows_with_a_margin() {
-        let mut c = Commits::new(commits(100), Rc::new(Host::new()));
-        with_height(&mut c, 20);
-        assert!(c.run_view("view.down", &Host::new()));
-        assert_eq!(c.view.get().cursor(), 1);
-        for _ in 0..19 {
-            c.run_view("view.down", &Host::new());
-        }
-        assert_eq!(c.view.get().cursor(), 20);
-        assert!(c.top.get() > 0, "the margin pushed the viewport");
-    }
-
-    #[test]
-    fn top_and_bottom_reach_both_ends_and_clamp() {
-        let mut c = Commits::new(commits(100), Rc::new(Host::new()));
-        with_height(&mut c, 20);
-        assert!(c.run_view("view.bottom", &Host::new()));
-        assert_eq!(c.view.get().cursor(), 99);
-        assert_eq!(c.top.get(), 80, "no screen of blank rows below");
-        for _ in 0..3 {
-            assert!(c.run_view("view.up", &Host::new()));
-        }
-        assert_eq!(c.view.get().cursor(), 96);
-        assert!(c.run_view("view.top", &Host::new()));
-        assert_eq!((c.view.get().cursor(), c.view.get().top()), (0, 0));
-        assert_eq!(c.total(), 100);
+        c.model.view = v;
     }
 
     #[test]
@@ -1111,58 +913,20 @@ mod tests {
         let mut host = Host::new();
         host.view.scrolloff = 5;
         let host = Rc::new(host);
-        let c = Commits::new(commits(100), host.clone());
-        assert_eq!(c.view.get().len(), 0);
+        let mut c = Commits::new(commits(100), host.clone());
+        assert_eq!(c.model.view.len(), 100);
 
         c.scroll_to(40, &host);
         c.go_to(40, &host);
-        let v = c.view.get();
+        let v = c.model.view;
         assert_eq!(v.cursor(), 40, "the keyboard came back where it left off");
         assert_eq!(v.top(), 40);
         assert_eq!(v.len(), 100);
         // First real height settles with the file's margin above the cursor,
         // not the built-in's.
-        let mut v = c.view.get();
+        let mut v = c.model.view;
         v.set_height(30);
         assert_eq!((v.cursor(), v.top()), (40, 35));
-    }
-
-    #[test]
-    fn replacement_follows_commit_identity_across_insertions() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(commits(30), host.clone());
-        with_height(&mut c, 10);
-        let selected = c.data.commits[12].sha.clone();
-        let visible = c.data.commits[8].sha.clone();
-        let mut view = c.view.get();
-        view.scroll_to(8);
-        view.go_to(12);
-        c.view.set(view);
-
-        let mut refreshed = vec![commit(99)];
-        refreshed.extend(commits(30));
-        c.replace(refreshed, &host);
-
-        let view = c.view.get();
-        assert_eq!(c.data.commits[view.cursor()].sha, selected);
-        assert_eq!(c.data.commits[view.top()].sha, visible);
-    }
-
-    #[test]
-    fn replacement_clamps_missing_anchors_and_accepts_empty_history() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(commits(30), host.clone());
-        with_height(&mut c, 10);
-        let mut view = c.view.get();
-        view.go_to(25);
-        c.view.set(view);
-
-        c.replace(commits(3), &host);
-        assert_eq!(c.view.get().cursor(), 2);
-        c.replace(Vec::new(), &host);
-        assert_eq!(c.total(), 0);
-        assert_eq!((c.view.get().cursor(), c.view.get().top()), (0, 0));
-        assert!(c.scroll.0.borrow().deferred_scroll_to_item.is_none());
     }
 
     #[test]
@@ -1177,19 +941,27 @@ mod tests {
         c.scroll_to(40, &host);
         c.go_to(40, &host);
         {
-            let mut state = c.scroll.0.borrow_mut();
+            let mut state = c.list.scroll.0.borrow_mut();
             state.deferred_scroll_to_item = None;
             state
                 .base_handle
                 .set_offset(gpui::point(gpui::px(0.0), gpui::px(-40.0 * 22.0)));
         }
-        crate::views::accept_deferred_scroll(&c.scroll, &c.pending_scroll, &c.synced)
-            .expect("prepaint's offset was not accepted");
-        assert_eq!(c.synced.get(), -40.0 * 22.0, "this view's own sync marker");
+        crate::views::accept_deferred_scroll(
+            &c.list.scroll,
+            &c.list.pending_scroll,
+            &c.list.synced,
+        )
+        .expect("prepaint's offset was not accepted");
+        assert_eq!(
+            c.list.synced.get(),
+            -40.0 * 22.0,
+            "this view's own sync marker"
+        );
 
         c.rendered.set(20);
         assert!(c.run_view("view.down", &host));
-        assert_eq!(c.view.get().cursor(), 41);
+        assert_eq!(c.model.view.cursor(), 41);
     }
 
     #[test]
@@ -1208,7 +980,7 @@ mod tests {
             tight.run_view("view.down", &tight_host);
             loose.run_view("view.down", &loose_host);
         }
-        assert_eq!(tight.view.get().cursor(), loose.view.get().cursor());
+        assert_eq!(tight.model.view.cursor(), loose.model.view.cursor());
         assert_eq!(tight.top.get(), 0, "a three-row margin holds at cursor 16");
         assert!(loose.top.get() > 0, "an eight-row margin scrolled already");
     }
@@ -1223,15 +995,16 @@ mod tests {
         with_height(&mut c, 20);
         // Ten rows of drag, written straight into the handle the way a paint
         // pass writes it: −220 px at 22 px a row.
-        c.scroll
+        c.list
+            .scroll
             .0
             .borrow()
             .base_handle
             .set_offset(gpui::point(gpui::px(0.), gpui::px(-220.)));
-        assert_eq!(c.view.get().cursor(), 0, "the stale cursor is the bug");
+        assert_eq!(c.model.view.cursor(), 0, "the stale cursor is the bug");
 
         c.reconcile(&host);
-        let v = c.view.get();
+        let v = c.model.view;
         assert_eq!(v.top(), 10);
         assert_eq!(v.cursor(), 0, "a drag pans; it does not select");
         // And the commit under that cursor is the one open/copy now name.
@@ -1241,167 +1014,23 @@ mod tests {
 
         // Meeting the list twice is not moving it twice.
         c.reconcile(&host);
-        assert_eq!((c.view.get().top(), c.view.get().cursor()), (10, 0));
-    }
-
-    // ----------------------------------------------------------------- search
-
-    #[test]
-    fn a_query_filters_live_and_the_keyboard_stays_on_its_commit() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(mixed_history(), host.clone());
-        with_height(&mut c, 10);
-        // The keyboard sits on an *even* commit — one that survives "ENGINE".
-        for _ in 0..4 {
-            c.run_view("view.down", &host);
-        }
-        let anchored_sha = c.current().expect("a commit under the cursor").sha.clone();
-
-        c.apply_query("  ENGINE  ");
-        let v = c.view.get();
-        assert_eq!(v.len(), 15, "half the history matches, folded");
-        assert_eq!(c.filter_note().as_deref(), Some("15/30"));
-        // Through the indirection: `current` is the anchored commit, not
-        // whatever now happens to sit at row 4 of a shorter list.
-        assert_eq!(
-            c.current().map(|cm| cm.sha.as_str()),
-            Some(anchored_sha.as_str())
-        );
-        // And what copy falls back to is still that same commit.
-        assert!(
-            c.cursor_text().contains("engine note"),
-            "{:?}",
-            c.cursor_text()
-        );
-    }
-
-    #[test]
-    fn narrowing_past_the_anchor_clamps_instead_of_pointing_nowhere() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(mixed_history(), host.clone());
-        with_height(&mut c, 10);
-        // Bottom row under "compiler": odd commits only, so the anchor below…
-        c.run_view("view.bottom", &host);
-        // …then a query no compiler row survives.
-        c.apply_query("engine");
-        let v = c.view.get();
-        assert!(v.cursor() < v.len(), "the cursor outlived its own list");
-        assert!(c.current().is_some());
-        assert_eq!(c.filter_note().as_deref(), Some("15/30"));
-    }
-
-    #[test]
-    fn a_query_matching_nothing_empties_the_list_and_holds_together() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(commits(20), host.clone());
-        with_height(&mut c, 10);
-        c.apply_query("nothing matches this");
-        assert_eq!(
-            c.total(),
-            20,
-            "the filter narrows what is shown, never what is loaded"
-        );
-        assert_eq!(c.view.get().len(), 0);
-        assert!(c.current().is_none());
-        assert_eq!(c.filter_note().as_deref(), Some("0/20"));
-
-        // Clearing puts every row back where it started.
-        c.apply_query("");
-        assert_eq!(c.view.get().len(), 20);
-        assert!(c.query().is_none());
-        assert_eq!(c.filter_note(), None);
-    }
-
-    #[test]
-    fn clearing_restores_the_full_list_under_the_same_commit() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(mixed_history(), host.clone());
-        with_height(&mut c, 10);
-        for _ in 0..6 {
-            c.run_view("view.down", &host);
-        }
-        let before = c.current().map(|cm| cm.sha.clone()).unwrap();
-
-        c.apply_query("ada");
-        assert_eq!(c.view.get().len(), 15);
-        c.apply_query("");
-        assert_eq!(c.view.get().len(), 30);
-        assert_eq!(
-            c.current().map(|cm| cm.sha.as_str()),
-            Some(before.as_str()),
-            "empty restores instantly, cursor included"
-        );
+        assert_eq!((c.model.view.top(), c.model.view.cursor()), (10, 0));
     }
 
     #[test]
     fn an_empty_list_is_a_state_the_render_reads_with_the_query_standing() {
         let host = Rc::new(Host::new());
         let mut c = Commits::new(commits(20), host.clone());
-        assert!(!c.visible.is_empty());
+        assert!(c.rows() > 0);
         // The empty pane renders from this state — no visible rows — and the
         // sentence it draws echoes the query, so the state must still hold it.
         c.apply_query("only staged files");
-        assert!(c.visible.is_empty());
+        assert_eq!(c.rows(), 0);
         assert_eq!(c.query(), Some("only staged files"));
         // And the other honest blank: a repository with no commits at all.
         let none = Commits::new(Vec::new(), host);
-        assert!(none.visible.is_empty());
+        assert_eq!(none.rows(), 0);
         assert!(none.query().is_none());
-    }
-
-    #[test]
-    fn a_second_search_finds_the_query_standing() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(mixed_history(), host.clone());
-        with_height(&mut c, 10);
-        assert!(c.query().is_none());
-
-        c.apply_query("compiler");
-        assert_eq!(
-            c.query(),
-            Some("compiler"),
-            "the prompt pre-fills from here"
-        );
-
-        // The same query again is no change at all — and rebuilds nothing.
-        let before = Rc::as_ptr(&c.visible);
-        let rows = c.view.get().len();
-        c.apply_query("compiler ");
-        assert_eq!(c.query(), Some("compiler"), "trimmed before comparing");
-        assert_eq!(c.view.get().len(), rows);
-        assert_eq!(
-            Rc::as_ptr(&c.visible),
-            before,
-            "a no-op query did not rebuild the index"
-        );
-    }
-
-    #[test]
-    fn a_refresh_keeps_the_filter_and_reanchors_within_it() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(mixed_history(), host.clone());
-        with_height(&mut c, 10);
-        c.apply_query("engine");
-        let anchored = c.current().map(|cm| cm.sha.clone()).unwrap();
-
-        // A refresh prepends one new engine commit; the query re-runs against
-        // the *new* data rather than dropping what the user looks through.
-        let mut refreshed = mixed_history();
-        refreshed.insert(
-            0,
-            Commit {
-                subject: "engine note fresh".into(),
-                ..commit(99)
-            },
-        );
-        c.replace(refreshed, &host);
-
-        assert_eq!(c.view.get().len(), 16, "still filtered, over the new data");
-        assert_eq!(
-            c.current().map(|cm| cm.sha.as_str()),
-            Some(anchored.as_str())
-        );
-        assert_eq!(c.filter_note().as_deref(), Some("16/31"));
     }
 
     // ----------------------------------------------------------------- clock
@@ -1491,78 +1120,6 @@ mod tests {
         assert_eq!(rel_time(ts, NOW + 120), "1h", "and the column re-bands");
     }
 
-    // ------------------------------------------------------------ arming
-
-    #[test]
-    fn a_hard_reset_arms_its_row_and_spends_on_the_same_commit() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(commits(4), host.clone());
-        with_height(&mut c, 10);
-        c.run_view("view.top", &host);
-        let sha = c.current().expect("a commit").sha.clone();
-
-        // First press: asked, not acted. The arm names the commit by sha.
-        assert!(!c.confirm_or_arm_reset(&sha));
-        assert_eq!(c.armed_sha(), Some(sha.clone()));
-
-        // Second press on the same row: act, and the slot is spent.
-        assert!(c.confirm_or_arm_reset(&sha));
-        assert_eq!(c.armed_sha(), None);
-
-        // And a third press starts over: there is no latched yes.
-        assert!(!c.confirm_or_arm_reset(&sha));
-    }
-
-    #[test]
-    fn arming_a_different_commit_moves_the_question_rather_than_confirming_it() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(commits(4), Rc::clone(&host));
-        with_height(&mut c, 10);
-        let (first, second) = (c.data.commits[0].sha.clone(), c.data.commits[1].sha.clone());
-
-        assert!(!c.confirm_or_arm_reset(&first));
-        assert!(!c.confirm_or_arm_reset(&second));
-        assert_eq!(c.armed_sha(), Some(second), "one slot: the question moved");
-        assert!(
-            !c.confirm_or_arm_reset(&first),
-            "the old arm was already gone"
-        );
-    }
-
-    #[test]
-    fn a_cursor_move_a_wheel_and_a_refresh_all_disarm_a_reset() {
-        let host = Rc::new(Host::new());
-        let mut c = Commits::new(commits(20), host.clone());
-        with_height(&mut c, 5);
-        c.run_view("view.top", &host);
-        let sha0 = c.data.commits[0].sha.clone();
-        let armed = |c: &Commits| c.armed_sha().is_some();
-
-        // The keyboard moved.
-        assert!(!c.confirm_or_arm_reset(&sha0));
-        c.run_view("view.down", &host);
-        assert!(!armed(&c), "the cursor move disarmed");
-
-        // view.left/right move nothing, so the question stands — and a
-        // wheel over a list that cannot move changes nothing either, so
-        // neither gesture spends what is armed.
-        assert!(!c.confirm_or_arm_reset(&sha0));
-        c.run_view("view.right", &host);
-        assert!(
-            armed(&c),
-            "gestures that moved nothing must not spend the question"
-        );
-
-        // The repository moved too.
-        c.replace(mixed_history(), &host);
-        assert!(!armed(&c), "a refresh disarmed");
-
-        // And a changed filter is a movement of attention as well.
-        assert!(!c.confirm_or_arm_reset(&sha0));
-        c.apply_query("engine");
-        assert!(!armed(&c), "a changed query disarmed");
-    }
-
     #[test]
     fn a_click_moves_the_cursor_to_the_row_it_hit() {
         let host = Rc::new(Host::new());
@@ -1574,13 +1131,13 @@ mod tests {
         // move does.
         c.select_row(42, &host);
         assert_eq!(
-            c.view.get().cursor(),
+            c.model.view.cursor(),
             42,
             "the keyboard is on the clicked row"
         );
 
         // The list was written back to meet the model, so they agree.
-        let v = c.view.get();
+        let v = c.model.view;
         assert!(
             v.top() <= 42 && 42 < v.top() + 20,
             "the clicked row is visible"

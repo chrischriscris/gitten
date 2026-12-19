@@ -365,9 +365,10 @@ impl DevShell {
         let host = config::host(cx);
         if let Some(Screen::Commits { view, .. }) = self.panes.get("commits") {
             let view = view.clone();
-            let held = view.read(cx);
-            held.scroll_to(top, &host);
-            held.go_to(top, &host);
+            view.update(cx, |held, _| {
+                held.scroll_to(top, &host);
+                held.go_to(top, &host);
+            });
         } else if let Screen::Diff { view, .. } = &self.main {
             let view = view.clone();
             let held = view.read(cx);

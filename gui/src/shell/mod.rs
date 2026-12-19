@@ -239,7 +239,7 @@ pub struct DevShell {
     /// The commit marked as the base of an `--onto` rebase, if any.
     pub(crate) rebase_base: Option<gitten_app::act::SelectedCommit>,
     /// The last non-pane confirmation armed through `Client::confirm_or_arm`.
-    pub(crate) history_arm: Option<(String, Vec<u8>)>,
+    pub(crate) client_arm: Option<(String, Vec<u8>)>,
     pub(crate) jobs: Runner,
     pub(crate) submitter: Submitter,
     pub(crate) generation: Generation,
@@ -503,11 +503,11 @@ impl gitten_app::act::Client for WindowActs<'_, '_, '_> {
 
     fn confirm_or_arm(&mut self, command: &str, target: &[u8]) -> bool {
         let armed = (command.to_string(), target.to_vec());
-        if self.shell.history_arm.as_ref() == Some(&armed) {
-            self.shell.history_arm = None;
+        if self.shell.client_arm.as_ref() == Some(&armed) {
+            self.shell.client_arm = None;
             true
         } else {
-            self.shell.history_arm = Some(armed);
+            self.shell.client_arm = Some(armed);
             false
         }
     }
@@ -697,25 +697,10 @@ impl gitten_app::act::HistoryClient for WindowActs<'_, '_, '_> {
         target: &gitten_app::act::SelectedCommit,
     ) -> bool {
         let sha = String::from_utf8_lossy(&target.sha).into_owned();
-        match command {
-            "commits.reset-soft" | "commits.reset-mixed" | "commits.reset-hard" => {
-                match self.shell.active() {
-                    Some(Screen::Commits { view, .. }) => {
-                        view.update(self.cx, |view, _| view.confirm_or_arm_reset(&sha))
-                    }
-                    _ => false,
-                }
-            }
-            "commits.squash-up" | "commits.fixup-up" | "commits.drop-commit" => {
-                match self.shell.active() {
-                    Some(Screen::Commits { view, .. }) => {
-                        view.update(self.cx, |view, _| view.confirm_or_arm_rewrite(&sha))
-                    }
-                    _ => false,
-                }
-            }
-            _ => gitten_app::act::Client::confirm_or_arm(self, command, &target.sha),
-        }
+        let Some(Screen::Commits { view, .. }) = self.shell.active() else {
+            return false;
+        };
+        view.update(self.cx, |view, _| view.confirm_or_arm_commit(command, &sha))
     }
 
     fn history_window(&self) -> Option<(&[Commit], usize)> {

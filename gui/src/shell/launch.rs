@@ -406,15 +406,17 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
             ) = match data {
                 Some(Data::Commits(commits)) => {
                     let e = cx.new(|_| views::commits::Commits::new(commits, host.clone()));
-                    let v = e.read(cx);
                     if let Some(r) = &resume {
                         // The viewport model is filled in before either
                         // call, so a saved row clamps against a list that
                         // exists and a margin from the live file — see
                         // `Commits::scroll_to`.
-                        v.scroll_to(r.top, &host);
-                        v.go_to(r.top, &host);
+                        e.update(cx, |v, _| {
+                            v.scroll_to(r.top, &host);
+                            v.go_to(r.top, &host);
+                        });
                     }
+                    let v = e.read(cx);
                     (
                         Screen::commits(e, source.clone(), Generation::default(), label.clone()),
                         v.rendered.clone(),
@@ -922,7 +924,7 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                 bisect: None,
                 clipboard: Default::default(),
                 rebase_base: None,
-                history_arm: None,
+                client_arm: None,
                 jobs,
                 submitter,
                 // The skeleton's screens register one generation below this,

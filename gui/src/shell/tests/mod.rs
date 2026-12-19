@@ -203,7 +203,7 @@ fn shell(which: Option<Open>, cx: &mut TestAppContext) -> gpui::Entity<DevShell>
             bisect: None,
             clipboard: Default::default(),
             rebase_base: None,
-            history_arm: None,
+            client_arm: None,
             submitter: jobs.submitter(),
             jobs,
             generation: Generation::default(),

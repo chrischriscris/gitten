@@ -273,7 +273,9 @@ impl DevShell {
             self.set_notice("nothing selected to reset to");
             return;
         };
-        if view.update(cx, |v, _| v.confirm_or_arm_reset(&commit.sha)) {
+        if view.update(cx, |v, _| {
+            v.confirm_or_arm_reset("commits.reset-menu", &commit.sha)
+        }) {
             // The question was standing and this press spent it.
             self.set_notice("reset cancelled");
             return;
@@ -334,7 +336,7 @@ impl DevShell {
             // without a command running to drop the arm. The row moved; the
             // question asks again rather than landing on the wrong sha.
             view.update(cx, |v, _| {
-                v.confirm_or_arm_reset(&commit.sha);
+                v.confirm_or_arm_reset("commits.reset-menu", &commit.sha);
             });
             self.set_question(Self::reset_question(&commit));
             return;
@@ -388,10 +390,10 @@ impl DevShell {
             gitten_app::act::rewrite_commit(&mut client, command, kind);
             return;
         }
-        let armed = view.read(cx).armed_sha().as_deref() == Some(commit.sha.as_str());
+        let armed = view.read(cx).armed_is(command, &commit.sha);
         if !armed {
             view.update(cx, |v, _| {
-                v.confirm_or_arm_rewrite(&commit.sha);
+                v.confirm_or_arm_rewrite(command, &commit.sha);
             });
             let asked = match kind {
                 Rewrite::SquashUp => {
@@ -469,7 +471,7 @@ impl DevShell {
             return;
         }
         self.notice = None; // the question is spent; the running band speaks next
-        self.history_arm = Some(("commits.rebase-onto".into(), upstream.clone()));
+        self.client_arm = Some(("commits.rebase-onto".into(), upstream.clone()));
         let mut client = WindowActs { shell: self, cx };
         gitten_app::act::rebase_onto(&mut client, upstream, shown);
     }

@@ -12,6 +12,7 @@
 //! primitives do the list arithmetic.
 
 pub mod branches;
+pub mod commits;
 pub mod files;
 pub mod list;
 pub mod reflog;

@@ -1451,11 +1451,11 @@ struct App {
     /// patch a move onto the new branch wants; only `patch.clear`
     /// empties it.
     patch_clip: gitten_core::patchclip::PatchClipboard,
-    /// The armed (command, commit) a destructive history verb asked about —
-    /// spent only by the same command naming the same commit, which is what
-    /// keeps a soft reset from ever spending a hard one's question. `None`
-    /// while no history question stands.
-    history_arm: Option<(String, Vec<u8>)>,
+    /// The armed (command, target) a client-level destructive verb asked
+    /// about — branch rebase, upstream reset, patch worktree — spent only by
+    /// the same command naming the same target. History verbs keep their arm
+    /// in the shared commits model. `None` while nothing stands.
+    client_arm: Option<(String, Vec<u8>)>,
     help: bool,
     /// First key row visible in the help modal. Independent of every pane's
     /// cursor and viewport, as a modal's reading position must be.
@@ -1784,7 +1784,7 @@ impl App {
             clipboard: gitten_core::clipboard::CherryClipboard::new(),
             patch_clip: gitten_core::patchclip::PatchClipboard::new(),
             patch: None,
-            history_arm: None,
+            client_arm: None,
             panes,
             layout: Box::new(panes::BuiltinLayout),
             geometry: None,
@@ -2915,7 +2915,10 @@ impl App {
         // was given about the plan as it read a moment ago, and a confirm
         // that survived an edit would run a rewrite nobody was asked about.
         if command != "todo.run" {
-            self.history_arm = None;
+            if let Some(Screens::Commits { view, .. }) = self.panes.get_mut("commits") {
+                view.disarm();
+            }
+            self.client_arm = None;
         }
         use gitten_core::rebase::Action;
         let action = match command {
@@ -3881,7 +3884,7 @@ impl App {
         // over commits nobody can see. The same goes for an armed history
         // question: it was asked about a commit that is no longer on screen.
         self.clipboard.clear();
-        self.history_arm = None;
+        self.client_arm = None;
         // Both for the same reason the clipboard is cleared: a plan and a
         // marked base name commits of the repository that just left, and
         // neither means anything in this one.
@@ -6860,11 +6863,11 @@ impl gitten_app::act::Client for App {
         // repository switch with everything else that was asked about the
         // repository that just left.
         let armed = (command.to_string(), target.to_vec());
-        if self.history_arm.as_ref() == Some(&armed) {
-            self.history_arm = None;
+        if self.client_arm.as_ref() == Some(&armed) {
+            self.client_arm = None;
             true
         } else {
-            self.history_arm = Some(armed);
+            self.client_arm = Some(armed);
             false
         }
     }
@@ -7247,16 +7250,11 @@ impl gitten_app::act::HistoryClient for App {
         command: &str,
         target: &gitten_app::act::SelectedCommit,
     ) -> bool {
-        // The arm names the command as well as the commit: a soft reset
-        // asked, then a hard reset pressed, asks again rather than firing.
-        let armed = (command.to_string(), target.sha.clone());
-        if self.history_arm.as_ref() == Some(&armed) {
-            self.history_arm = None;
-            true
-        } else {
-            self.history_arm = Some(armed);
-            false
-        }
+        let Some(Screens::Commits { view, .. }) = self.panes.focused_mut() else {
+            return false;
+        };
+        let sha = String::from_utf8_lossy(&target.sha).into_owned();
+        view.confirm_or_arm(command, &sha)
     }
 }
 
