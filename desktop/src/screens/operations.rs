@@ -769,10 +769,10 @@ fn detail_rail(s: &State) -> El {
     let restore = Button::new("restore-entry", "Restore entry")
         .primary()
         .keys("⌘⇧Z")
+        .unavailable("Not built yet")
         .build()
         .w_full()
-        .h(34.0)
-        .layer_opacity(0.5);
+        .h(34.0);
     rail.child(head)
         .child(facts)
         .child(restore_group)

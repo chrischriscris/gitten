@@ -1509,19 +1509,40 @@ fn detail_rail(s: &State) -> El {
         );
     }
 
+    // The window reviews and works on a checkout, so a branch's actions go
+    // through its desk: the worktree it is checked out in, if any.
+    let desk = s.desks.iter().position(|d| d.name == name);
+    let here = desk.is_some_and(|i| s.desks[i].here);
+    let review = Button::new("map-review", "Review in chapters").primary();
+    let review = match desk {
+        Some(i) => review.build().on_press(move |s: &mut State, _tx: &mut Tx| {
+            if !s.desks[i].here {
+                s.switch_desk(i);
+            }
+            s.show(Screen::Review);
+        }),
+        None => review.unavailable("No checkout of this branch").build(),
+    };
+    let worktree = Button::new("map-worktree", "Open its worktree").keys("O");
+    let worktree = match desk {
+        Some(i) if !here => worktree
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.switch_desk(i);
+                s.show(Screen::Changes);
+            }),
+        Some(_) => worktree.unavailable("This window's checkout").build(),
+        None => worktree.unavailable("No worktree for this branch").build(),
+    };
+    let not_yet = "Not built yet";
     let actions = col()
         .w_full()
         .gap(6.0)
-        .child(
-            Button::new("map-review", "Review in chapters")
-                .primary()
-                .build()
-                .w_full()
-                .on_press(|s: &mut State, _tx: &mut Tx| s.show(Screen::Review)),
-        )
+        .child(review.w_full())
         .child(
             Button::new("map-rebase", "Rebase onto…")
                 .keys("R")
+                .unavailable(not_yet)
                 .build()
                 .w_full()
                 .justify_between(),
@@ -1529,19 +1550,15 @@ fn detail_rail(s: &State) -> El {
         .child(
             Button::new("map-merge", format!("Merge into {}", data.trunk.name))
                 .keys("M")
+                .unavailable(not_yet)
                 .build()
                 .w_full()
                 .justify_between(),
         )
-        .child(
-            Button::new("map-worktree", "Open its worktree")
-                .keys("O")
-                .build()
-                .w_full()
-                .justify_between(),
-        )
+        .child(worktree.w_full().justify_between())
         .child(
             Button::new("map-delete", "Delete branch")
+                .unavailable(not_yet)
                 .build()
                 .w_full()
                 .justify_between()

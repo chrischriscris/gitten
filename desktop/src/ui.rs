@@ -259,6 +259,7 @@ pub struct Button {
     small: bool,
     halo: bool,
     ai: bool,
+    unavailable: Option<String>,
 }
 
 impl Button {
@@ -272,7 +273,16 @@ impl Button {
             small: false,
             halo: false,
             ai: false,
+            unavailable: None,
         }
+    }
+
+    /// Drawn but not offered: dimmed, not focusable, no hover, and `why` on
+    /// hover. For a control the design has and the app cannot do yet, so it
+    /// never takes a click and does nothing.
+    pub fn unavailable(mut self, why: impl Into<String>) -> Self {
+        self.unavailable = Some(why.into());
+        self
     }
 
     pub fn primary(mut self) -> Self {
@@ -373,6 +383,13 @@ impl Button {
                 Weight::Primary => kbd_on_accent(&keys),
                 _ => kbd(&keys),
             });
+        }
+        if let Some(why) = self.unavailable {
+            b = b
+                .hover_fill(fill)
+                .focusable(false)
+                .layer_opacity(0.45)
+                .help(why);
         }
         b
     }

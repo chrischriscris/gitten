@@ -117,10 +117,52 @@ struct HunkItem {
     detail: Option<String>,
 }
 
+/// How the left rail groups the hunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum By {
+    #[default]
+    Kind,
+    File,
+}
+
+/// What a group is: one kind of change, or one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GroupKey {
+    Kind(Kind),
+    File(String),
+}
+
 #[derive(Clone, Debug)]
 struct Group {
-    kind: Kind,
+    key: GroupKey,
     items: Vec<HunkItem>,
+}
+
+impl Group {
+    fn kind(&self) -> Option<Kind> {
+        match self.key {
+            GroupKey::Kind(kind) => Some(kind),
+            GroupKey::File(_) => None,
+        }
+    }
+}
+
+/// The classified hunks again, one group per file in diff order. Each hunk
+/// keeps its kind, so its card still says moved or renamed.
+fn by_file(groups: Vec<Group>) -> Vec<Group> {
+    let mut items: Vec<HunkItem> = groups.into_iter().flat_map(|g| g.items).collect();
+    items.sort_by_key(|item| item.index);
+    let mut out: Vec<Group> = Vec::new();
+    for item in items {
+        match out.last_mut() {
+            Some(group) if group.key == GroupKey::File(item.path.clone()) => group.items.push(item),
+            _ => out.push(Group {
+                key: GroupKey::File(item.path.clone()),
+                items: vec![item],
+            }),
+        }
+    }
+    out
 }
 
 /// A draft comment attached to the hunk it was written on.
@@ -169,7 +211,8 @@ pub struct Model {
     rx: Option<Receiver<Loaded>>,
     groups: Vec<Group>,
     reviewed: HashSet<HunkId>,
-    selected: Option<Kind>,
+    by: By,
+    selected: Option<GroupKey>,
     current: usize,
     /// Moved hunks the person opened with `Show`.
     shown: HashSet<HunkId>,
@@ -188,20 +231,24 @@ impl Model {
     }
 
     fn rebuild(&mut self) {
-        self.groups = classify(&self.files, &self.reviewed);
+        let groups = classify(&self.files, &self.reviewed);
+        self.groups = match self.by {
+            By::Kind => groups,
+            By::File => by_file(groups),
+        };
         self.normalize();
     }
 
     fn normalize(&mut self) {
-        if let Some(kind) = self.selected
-            && let Some(group) = self.groups.iter().find(|g| g.kind == kind)
+        if let Some(key) = &self.selected
+            && let Some(group) = self.groups.iter().find(|g| &g.key == key)
         {
             self.current = self.current.min(group.items.len().saturating_sub(1));
             return;
         }
         match self.groups.first() {
             Some(group) => {
-                self.selected = Some(group.kind);
+                self.selected = Some(group.key.clone());
                 self.current = 0;
             }
             None => {
@@ -232,26 +279,46 @@ impl Model {
     }
 
     fn group(&self) -> Option<&Group> {
-        let kind = self.selected?;
-        self.groups.iter().find(|g| g.kind == kind)
+        let key = self.selected.as_ref()?;
+        self.groups.iter().find(|g| &g.key == key)
     }
 
     fn current_item(&self) -> Option<&HunkItem> {
         self.group()?.items.get(self.current)
     }
 
-    fn select_group(&mut self, kind: Kind) {
-        if self.groups.iter().any(|g| g.kind == kind) {
-            self.selected = Some(kind);
+    /// Regroups by kind or by file, keeping the hunk the person was on.
+    fn group_by(&mut self, by: By) {
+        if self.by == by {
+            return;
+        }
+        let at = self.current_item().map(|item| item.id.clone());
+        self.by = by;
+        self.selected = None;
+        self.rebuild();
+        if let Some(id) = at
+            && let Some(group) = self
+                .groups
+                .iter()
+                .find(|g| g.items.iter().any(|i| i.id == id))
+        {
+            let key = group.key.clone();
+            self.select_item(key, &id);
+        }
+    }
+
+    fn select_group(&mut self, key: GroupKey) {
+        if self.groups.iter().any(|g| g.key == key) {
+            self.selected = Some(key);
             self.current = 0;
         }
     }
 
-    fn select_item(&mut self, kind: Kind, id: &HunkId) {
-        if let Some(group) = self.groups.iter().find(|g| g.kind == kind)
+    fn select_item(&mut self, key: GroupKey, id: &HunkId) {
+        if let Some(group) = self.groups.iter().find(|g| g.key == key)
             && let Some(pos) = group.items.iter().position(|item| &item.id == id)
         {
-            self.selected = Some(kind);
+            self.selected = Some(key);
             self.current = pos;
         }
     }
@@ -275,7 +342,8 @@ impl Model {
         }
         let cur = self
             .selected
-            .and_then(|kind| self.groups.iter().position(|g| g.kind == kind))
+            .as_ref()
+            .and_then(|key| self.groups.iter().position(|g| &g.key == key))
             .unwrap_or(0);
         let next = if step >= 0 {
             (cur + 1).min(self.groups.len() - 1)
@@ -283,16 +351,13 @@ impl Model {
             cur.saturating_sub(1)
         };
         if next != cur {
-            self.selected = Some(self.groups[next].kind);
+            self.selected = Some(self.groups[next].key.clone());
             self.current = 0;
         }
     }
 
     fn move_hunk(&mut self, step: isize) {
-        let Some(kind) = self.selected else {
-            return;
-        };
-        let Some(group) = self.groups.iter().find(|g| g.kind == kind) else {
+        let Some(group) = self.group() else {
             return;
         };
         let len = group.items.len();
@@ -500,16 +565,16 @@ fn left_rail(s: &State) -> El {
     let m = &s.review;
     let mut list = col().w_full().gap(2.0);
     for group in &m.groups {
-        let selected = m.selected == Some(group.kind);
-        list = list.child(group_row(group, selected));
+        let selected = m.selected.as_ref() == Some(&group.key);
+        list = list.child(group_row(group, selected, &m.reviewed));
         if selected {
             for (pos, item) in group.items.iter().enumerate() {
                 let current = pos == m.current;
-                list = list.child(hunk_row(group.kind, item, current));
+                list = list.child(hunk_row(group.key.clone(), item, current));
             }
         }
-        match group.kind {
-            Kind::Renamed => {
+        match group.kind() {
+            Some(Kind::Renamed) => {
                 let mut seen: Vec<&str> = Vec::new();
                 for item in &group.items {
                     if let Some(detail) = item.detail.as_deref()
@@ -521,7 +586,7 @@ fn left_rail(s: &State) -> El {
                     }
                 }
             }
-            Kind::Generated => {
+            Some(Kind::Generated) => {
                 let mut seen: Vec<&str> = Vec::new();
                 for item in &group.items {
                     if !seen.contains(&item.path.as_str()) {
@@ -538,7 +603,7 @@ fn left_rail(s: &State) -> El {
     ui::rail("review-groups", LEFT_W, true)
         .px(10.0)
         .py(12.0)
-        .child(kind_switcher())
+        .child(kind_switcher(m.by))
         .child(list.scroll(Default::default()).grow(1.0).min_h(0.0))
         .child(hints())
 }
@@ -558,10 +623,14 @@ fn is_one_identifier(detail: &str) -> bool {
     ident(old) && ident(new)
 }
 
-/// `Kind · File · Commit · ✦ Topic`, the same segmented look as `ui::segmented`
-/// with the topic's star in the AI hue. Only Kind is wired for now.
-fn kind_switcher() -> El {
-    let items = ["Kind", "File", "Commit"];
+/// `Kind · File · Commit · ✦ Topic`, the same segmented look as
+/// `ui::segmented` with the topic's star in the AI hue.
+///
+/// Commit and Topic are drawn but not offered: grouping by commit needs each
+/// commit's own diff, and Topic needs an AI extension. They read as
+/// unavailable and say why on hover, rather than taking a click and doing
+/// nothing.
+fn kind_switcher(by: By) -> El {
     let mut well = row()
         .key("review-kind")
         .mx(2.0)
@@ -572,47 +641,51 @@ fn kind_switcher() -> El {
         .radius(t::RADIUS_CONTROL)
         .fill(t::well())
         .border(1.0, t::line());
-    for (i, item) in items.iter().enumerate() {
-        let on = i == 0;
-        let mut segment = el()
-            .key(format!("review-kind-{i}"))
+    let segment = |i: usize| {
+        el().key(format!("review-kind-{i}"))
             .h(t::SEGMENT_H)
             .grow(1.0)
             .px(12.0)
             .items_center()
             .justify_center()
             .radius(t::RADIUS_SEGMENT)
-            .fill(if on {
-                t::on()
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .focusable(true)
-            .on_press(|_s: &mut State, _tx: &mut Tx| {});
-        if on {
-            segment = segment.child(ui::words(*item, t::caption(), t::text_strong()));
-        } else {
-            segment = segment.child(ui::words(*item, t::caption(), t::idle()));
-        }
-        well = well.child(segment);
+    };
+    for (i, (label, choice)) in [("Kind", By::Kind), ("File", By::File)]
+        .into_iter()
+        .enumerate()
+    {
+        let on = by == choice;
+        well = well.child(
+            segment(i)
+                .fill(if on {
+                    t::on()
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover_fill(if on { t::on() } else { t::row_on() })
+                .focusable(true)
+                .on_press(move |s: &mut State, _tx: &mut Tx| s.review.group_by(choice))
+                .child(ui::words(
+                    label,
+                    t::caption(),
+                    if on { t::text_strong() } else { t::idle() },
+                )),
+        );
     }
     well.child(
-        el().key("review-kind-3")
-            .h(t::SEGMENT_H)
-            .grow(1.0)
-            .px(12.0)
-            .items_center()
-            .justify_center()
-            .radius(t::RADIUS_SEGMENT)
-            .fill(rune::Color::TRANSPARENT)
-            .focusable(true)
-            .on_press(|_s: &mut State, _tx: &mut Tx| {})
+        segment(2)
+            .help("Needs per-commit diffs: not built yet")
+            .child(ui::words("Commit", t::caption(), t::faint())),
+    )
+    .child(
+        segment(3)
+            .help("Needs an AI extension: not built yet")
             .child(
                 row()
                     .gap(4.0)
                     .items_center()
-                    .child(ui::words("✦", t::caption(), t::ai()))
-                    .child(ui::words("Topic", t::caption(), t::idle())),
+                    .child(ui::words("✦", t::caption(), t::ai().alpha(0.5)))
+                    .child(ui::words("Topic", t::caption(), t::faint())),
             ),
     )
 }
@@ -631,10 +704,30 @@ fn marker(kind: Kind) -> El {
     }
 }
 
-fn group_row(group: &Group, selected: bool) -> El {
-    let kind = group.kind;
+fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>) -> El {
+    let (slug, label, mark) = match &group.key {
+        GroupKey::Kind(kind) => (
+            kind.slug().to_string(),
+            kind.name().to_string(),
+            marker(*kind),
+        ),
+        GroupKey::File(path) => {
+            let done = group.items.iter().all(|item| reviewed.contains(&item.id));
+            let mark = if done {
+                marker(Kind::Reviewed)
+            } else {
+                marker(Kind::Unreviewed)
+            };
+            (format!("file-{path}"), path.clone(), mark)
+        }
+    };
+    let label = match &group.key {
+        GroupKey::Kind(_) => ui::words(label, t::ui(), t::text()),
+        GroupKey::File(path) => ui::path(path).shrink().min_w(0.0),
+    };
+    let key = group.key.clone();
     row()
-        .key(format!("group-{}", kind.slug()))
+        .key(format!("group-{slug}"))
         .w_full()
         .px(10.0)
         .py(7.0)
@@ -648,9 +741,9 @@ fn group_row(group: &Group, selected: bool) -> El {
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(kind))
-        .child(marker(kind))
-        .child(ui::words(kind.name(), t::ui(), t::text()))
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(key.clone()))
+        .child(mark)
+        .child(label)
         .child(ui::spring())
         .child(ui::words(
             group.items.len().to_string(),
@@ -659,7 +752,7 @@ fn group_row(group: &Group, selected: bool) -> El {
         ))
 }
 
-fn hunk_row(kind: Kind, item: &HunkItem, current: bool) -> El {
+fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
     let path_color = if current {
         t::selected_text()
     } else {
@@ -723,7 +816,7 @@ fn hunk_row(kind: Kind, item: &HunkItem, current: bool) -> El {
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_item(kind, &id))
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_item(group.clone(), &id))
         .child(label)
         .child(stats)
 }
@@ -988,6 +1081,7 @@ fn right_rail(s: &State) -> El {
         row().w_full().pt(10.0).child(
             Button::new("review-send", send_label)
                 .primary()
+                .unavailable("Not built yet")
                 .build()
                 .w_full()
                 .h(32.0),
@@ -1348,7 +1442,7 @@ fn classify(files: &[FileDiff], reviewed: &HashSet<HunkId>) -> Vec<Group> {
     for slot in 0..DISPLAY_ORDER.len() {
         if !buckets[slot].is_empty() {
             groups.push(Group {
-                kind: DISPLAY_ORDER[slot],
+                key: GroupKey::Kind(DISPLAY_ORDER[slot]),
                 items: std::mem::take(&mut buckets[slot]),
             });
         }
@@ -1395,7 +1489,10 @@ mod tests {
     }
 
     fn kinds(groups: &[Group]) -> Vec<(Kind, usize)> {
-        groups.iter().map(|g| (g.kind, g.items.len())).collect()
+        groups
+            .iter()
+            .map(|g| (g.kind().expect("grouped by kind"), g.items.len()))
+            .collect()
     }
 
     #[test]
@@ -1448,6 +1545,45 @@ mod tests {
         assert_eq!(kinds(&groups), vec![(Kind::Renamed, 2)]);
         assert_eq!(groups[0].items[0].detail.as_deref(), Some("foo → bar"));
         assert_eq!(groups[0].items[1].detail.as_deref(), Some("foo → bar"));
+    }
+
+    #[test]
+    fn by_file_regroups_in_diff_order_and_keeps_each_kind() {
+        let moved = hunk(
+            "@@ -1,1 +10,1 @@",
+            vec![
+                line(LineKind::Removed, "x", true),
+                line(LineKind::Added, "x", true),
+            ],
+        );
+        let plain = |h: &str| {
+            hunk(
+                h,
+                vec![
+                    line(LineKind::Removed, "a", false),
+                    line(LineKind::Added, "b c", false),
+                ],
+            )
+        };
+        let files = [
+            file("b.rs", vec![plain("@@ -1 +1 @@"), moved]),
+            file("a.rs", vec![plain("@@ -2 +2 @@")]),
+        ];
+        let groups = by_file(classify(&files, &HashSet::new()));
+        let shape: Vec<(GroupKey, Vec<Kind>)> = groups
+            .iter()
+            .map(|g| (g.key.clone(), g.items.iter().map(|i| i.kind).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (
+                    GroupKey::File("b.rs".into()),
+                    vec![Kind::Unreviewed, Kind::Moved]
+                ),
+                (GroupKey::File("a.rs".into()), vec![Kind::Unreviewed]),
+            ]
+        );
     }
 
     #[test]
@@ -1617,7 +1753,7 @@ mod tests {
         ];
         let groups = classify(&files, &HashSet::new());
         assert_eq!(
-            groups.iter().map(|g| g.kind).collect::<Vec<_>>(),
+            groups.iter().filter_map(Group::kind).collect::<Vec<_>>(),
             vec![Kind::Unreviewed, Kind::Generated]
         );
     }
