@@ -1,0 +1,205 @@
+# Linux releases: a `v*` tag builds the window and the terminal client for
+# x86_64 and aarch64 and attaches the artifacts to a GitHub Release. A
+# manual run (workflow_dispatch) is the dry run: same builds, same
+# packaging, artifacts on the run page, no release created.
+#
+#   build    — per architecture: release binaries (the window without
+#              `tooling`, the shipping feature set), packaged by
+#              desktop/scripts/package-linux.sh into a .tar.gz (binaries, a
+#              .desktop launcher, hicolor icons, install.sh) and a .deb,
+#              smoke-tested by extracting the tarball and installing it,
+#              with per-architecture SHA-256 checksums.
+#   release  — tag runs only: gather both architectures, write the combined
+#              SHA256SUMS, and create (or, on a re-run, overwrite) the
+#              GitHub Release for the tag with generated notes.
+#
+# The tag is the version: every Cargo package is 0.0.0, so v1.2.3 ships as
+# version 1.2.3 in the artifact names and the .deb. See docs/releasing.md.
+#
+# No AppImage, deliberately: Rune dlopens the host's Wayland, X11, Vulkan
+# and fontconfig libraries, and an AppImage that bundles some of them
+# fights the user's GPU drivers. The .deb declares them; the tarball's
+# install.sh names them. macOS releases are not this workflow's business —
+# ./export on a Mac is still how Gitten.app ships.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp (default: 0.0.0~dev.<sha>). Tag runs take the tag."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # CI artifacts are never debugged; see check.yml.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  build:
+    name: linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned to 24.04 (not -latest) so the glibc floor is a deliberate,
+          # documented constant — docs/releasing.md states it — rather than
+          # whatever -latest rolls to.
+          - arch: x86_64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      # librsvg2-bin renders the hicolor icons (desktop/scripts/linux-icons.sh);
+      # dpkg-dev provides dpkg-deb. The window's libraries themselves are
+      # dlopen'd at runtime (see check.yml's desktop job), so building
+      # needs no -dev packages.
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin dpkg-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            desktop -> target
+          key: release-${{ matrix.arch }}
+
+      - name: Resolve the release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version="0.0.0~dev.$(git rev-parse --short=12 HEAD)"
+          fi
+          case "$version" in
+            *[[:space:]/*]*|"")
+              echo "not a usable version: $version" >&2
+              exit 1
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version: $version"
+
+      - name: Build the terminal client (release)
+        run: cargo build --release --locked -p gitten-tui
+
+      # --no-default-features: the shipping set (desktop/Cargo.toml — the
+      # `tooling` feature, Rune's --snap/--tree/--script headless flags, is
+      # for a dev build). ./export's macOS build takes the default set; a
+      # Linux release is a shipped binary, so it takes the lean one.
+      - name: Build the window (release, shipping feature set)
+        working-directory: desktop
+        run: cargo build --release --locked --no-default-features
+
+      - name: Smoke-test the terminal binary
+        run: ./target/release/gitten-tui config >/dev/null
+
+      - name: Package the tarball and the .deb
+        run: >
+          desktop/scripts/package-linux.sh
+          --version "${{ steps.version.outputs.version }}"
+          --arch "${{ matrix.arch }}"
+          --desktop-bin "$PWD/desktop/target/release/gitten-desktop"
+          --tui-bin "$PWD/target/release/gitten-tui"
+          --out dist
+
+      # Unpack what a user would get, install it somewhere empty, and run
+      # the dispatcher from there — the tarball layout, the sibling
+      # resolution and the install script are worth more checked than
+      # assumed. The window itself is not opened: no display on a runner,
+      # and the binary's own --help path needs none.
+      - name: Smoke-test the packaged tarball
+        run: |
+          set -euo pipefail
+          tarball=$(ls dist/gitten-*-linux-${{ matrix.arch }}.tar.gz)
+          deb=$(ls dist/gitten_*_${{ matrix.deb_arch }}.deb)
+          dpkg-deb --info "$deb" >/dev/null
+          mkdir -p "$RUNNER_TEMP/smoke"
+          tar -xzf "$tarball" -C "$RUNNER_TEMP/smoke"
+          ls "$RUNNER_TEMP/smoke"/gitten-*-linux-${{ matrix.arch }}
+          "$RUNNER_TEMP/smoke"/gitten-*-linux-${{ matrix.arch }}/install.sh \
+            --prefix "$RUNNER_TEMP/prefix"
+          "$RUNNER_TEMP/prefix/bin/gitten" --help >/dev/null
+          "$RUNNER_TEMP/prefix/bin/gitten" tui config >/dev/null
+          # Exits 0 before any window is asked for (verified headless), so
+          # this is an assertion, not a shrug.
+          "$RUNNER_TEMP/prefix/bin/gitten-desktop" --help >/dev/null
+          echo "tarball smoke test passed"
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum gitten-*-linux-${{ matrix.arch }}.tar.gz gitten_*_*.deb > "SHA256SUMS-${{ matrix.arch }}.txt"
+          cat "SHA256SUMS-${{ matrix.arch }}.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: publish the GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Combine the checksums
+        run: |
+          cd dist
+          sha256sum gitten-*-linux-*.tar.gz gitten_*_*.deb > SHA256SUMS
+          cat SHA256SUMS
+
+      # `gh release create` refuses an existing release, and a re-run of a
+      # tag workflow should repair its assets, not fail on them: upload
+      # with --clobber when the release is already there.
+      # No checkout in this job, so gh gets the repository from GH_REPO
+      # rather than looking for one in a .git that is not there.
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          files=(dist/gitten-*-linux-*.tar.gz dist/gitten_*_*.deb dist/SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" \
+              --title "$tag" --generate-notes
+          fi

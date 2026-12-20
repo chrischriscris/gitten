@@ -1,5 +1,8 @@
 /target
 
+# Local release packaging output (desktop/scripts/package-linux.sh --out dist):
+/dist/
+
 # Worktree checkouts. See docs/worktrees.md — nested inside the repo by
 # convention, never committed:
 /.worktrees/

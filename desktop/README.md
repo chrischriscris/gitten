@@ -46,6 +46,17 @@ the Dock. `./export` installs `Gitten.app` into `~/Applications`
 Rune has no app-icon hook; the bundle plist is the icon and the app-menu
 name, and `AppSpec`'s title stays `"gitten"`.
 
+On Linux the counterpart is a `.desktop` launcher (`assets/gitten.desktop`,
+icon name `dev.gitten.desktop`) plus hicolor PNGs rendered from the same
+two masters by `scripts/linux-icons.sh` — 16/32 px from `small.svg`, the
+rest from `gitten.svg`. `./export` installs both (into
+`${XDG_DATA_HOME:-~/.local/share}`); `scripts/package-linux.sh` assembles
+the release tarball and `.deb` around built binaries, and CI builds the
+window on Linux (`.github/workflows/check.yml`'s `desktop` job) and
+publishes those artifacts on version tags
+([../docs/releasing.md](../docs/releasing.md)). Off macOS `./dev app` runs
+the bare binary; there is no Linux bundle, on purpose.
+
 ## How a screen is built
 
 - **`src/tokens.rs` is the only place a colour, size or font is written.**

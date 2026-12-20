@@ -142,20 +142,20 @@ pub fn poll(s: &mut State) -> bool {
                 let sha = s.history.files_pending.take();
                 changed = true;
                 let current = s.commits.current().map(|c| c.sha.clone());
-                if let (Some(sha), Some(current)) = (sha, current) {
-                    if current == sha {
-                        match result {
-                            Ok(files) => {
-                                s.history.files = Some(files);
-                                s.history.files_error = None;
-                            }
-                            Err(error) => {
-                                s.history.files = Some(Vec::new());
-                                s.history.files_error = Some(error);
-                            }
+                if let (Some(sha), Some(current)) = (sha, current)
+                    && current == sha
+                {
+                    match result {
+                        Ok(files) => {
+                            s.history.files = Some(files);
+                            s.history.files_error = None;
                         }
-                        s.history.files_for = Some(sha);
+                        Err(error) => {
+                            s.history.files = Some(Vec::new());
+                            s.history.files_error = Some(error);
+                        }
                     }
+                    s.history.files_for = Some(sha);
                 }
             }
             Err(TryRecvError::Empty) => {

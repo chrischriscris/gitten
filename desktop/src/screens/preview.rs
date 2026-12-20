@@ -57,6 +57,7 @@ impl<T> Default for Cache<T> {
 
 /// What this screen keeps between frames: which popover is open, whether the
 /// pointer or focus is keeping it there, and the last reads.
+#[derive(Default)]
 pub struct Model {
     open: Option<Kind>,
     hover_button: [bool; 2],
@@ -66,21 +67,6 @@ pub struct Model {
     pull: Cache<PullLoaded>,
     running: Option<Kind>,
     last_pending: usize,
-}
-
-impl Default for Model {
-    fn default() -> Self {
-        Model {
-            open: None,
-            hover_button: [false; 2],
-            hover_popover: [false; 2],
-            focus_button: [false; 2],
-            push: Cache::default(),
-            pull: Cache::default(),
-            running: None,
-            last_pending: 0,
-        }
-    }
 }
 
 impl Kind {
@@ -438,7 +424,10 @@ fn action(s: &State, kind: Kind, reason: Option<&str>) -> El {
         None => (label, reason),
     };
     if let Some(why) = reason {
-        ui::Button::new(key, label).primary().unavailable(why).build()
+        ui::Button::new(key, label)
+            .primary()
+            .unavailable(why)
+            .build()
     } else {
         ui::Button::new(key, label)
             .primary()

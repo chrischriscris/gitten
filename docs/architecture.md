@@ -292,11 +292,15 @@ Listed so nobody reads an intention as a description:
   the ABI problem entirely; that is the direction to watch.
 - **Extension loading.** Every seam takes an implementation today; nothing loads
   one from outside the binary yet. See [extending.md](extending.md).
-- **A Linux build.** CI compiles the workspace and runs every crate's tests on
-  Linux, and the tree keeps itself portable — no `cfg(target_os)`, no
-  macOS-only crate, OSC 52 for the clipboard — under that gate. What nobody
-  has done is *develop* there, and `./dev bundle` is macOS-only on purpose,
-  with no counterpart.
+- **Developing on Linux.** The build half has landed: CI compiles and tests
+  the root workspace *and* the desktop workspace (`desktop/` has its own
+  `[workspace]`, so it needed its own job) on Linux, clippy-gated in both
+  of the window's feature sets, and a `v*` tag publishes Linux tarballs
+  and `.deb`s — see [releasing.md](releasing.md). The window has rendered
+  headless on Linux; no real Wayland/X11 session has opened it, and nobody
+  develops there day-to-day. `./dev bundle` stays macOS-only on purpose
+  (it assembles the `.app`); its Linux counterpart is the packaging in
+  `desktop/scripts/package-linux.sh` and `./export`'s `.desktop` install.
 - **`\ No newline at end of file`.** Content is split into lines, so a file with
   and without a trailing newline produce the same list and the distinction is
   lost. Needs a per-side flag on `Pair` and somewhere in `DiffLine` for a note.

@@ -123,6 +123,8 @@ struct Loaded {
 
 const COMMIT_LIMIT: usize = 100;
 type CommitBatch = Result<Vec<(CommitDiff, Prepared)>, &'static str>;
+type TopicBatch = Result<Vec<Topic>, String>;
+type NoteBatch = Result<Vec<Note>, String>;
 
 /// What this screen keeps between frames. Its loads and selection live here,
 /// not in `State`.
@@ -136,14 +138,14 @@ pub struct Model {
     fingerprint: u64,
     topics: Vec<Topic>,
     topics_at: Option<u64>,
-    topic_rx: Option<Receiver<(u64, Result<Vec<Topic>, String>)>>,
+    topic_rx: Option<Receiver<(u64, TopicBatch)>>,
     topic_error: Option<String>,
     /// The ✦ notes for `fingerprint`'s diff, and the generation in
     /// flight for them. Asked for by the In view rail's button (or the
     /// `review.notes` key), cached beside the topics by diff.
     notes: Vec<Note>,
     notes_at: Option<u64>,
-    notes_rx: Option<Receiver<(u64, Result<Vec<Note>, String>)>>,
+    notes_rx: Option<Receiver<(u64, NoteBatch)>>,
     notes_error: Option<String>,
     /// Notes the reader dismissed, by identity. Session state like the
     /// reviewed set: a fresh diff starts un-dismissed, and a regenerate
@@ -2647,10 +2649,12 @@ fn moved_card(
 fn row_number(row: &diff::Row) -> Option<u32> {
     match row {
         diff::Row::Unified(line) => line.number(),
-        diff::Row::Split(left, right) => left
-            .as_ref()
-            .and_then(|l| l.number())
-            .or_else(|| right.as_ref().and_then(|l| l.number())),
+        diff::Row::Split(pair) => {
+            let (left, right) = &**pair;
+            left.as_ref()
+                .and_then(|l| l.number())
+                .or_else(|| right.as_ref().and_then(|l| l.number()))
+        }
     }
 }
 

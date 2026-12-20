@@ -256,10 +256,10 @@ impl Model {
             if selected == &data.trunk.name {
                 return;
             }
-            if let Some((_, branch)) = data.branch(selected) {
-                if self.branch_visible(branch) {
-                    return;
-                }
+            if let Some((_, branch)) = data.branch(selected)
+                && self.branch_visible(branch)
+            {
+                return;
             }
         }
         let selected = default_selection(data, |b| self.branch_visible(b)).filter(|name| {
@@ -1493,169 +1493,6 @@ fn detail_rail(s: &State) -> El {
 
 // -------------------------------------------------------------------- tests
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gitten_core::branchmap::{CommitView, RawBranch, assemble_map};
-
-    fn cv(
-        sha: &str,
-        _parent: Option<&str>,
-        timestamp: i64,
-        author: &str,
-        subject: &str,
-    ) -> CommitView {
-        CommitView {
-            sha: sha.to_string(),
-            short: gitten_core::short_sha(sha).to_string(),
-            subject: subject.to_string(),
-            author: author.to_string(),
-            timestamp,
-        }
-    }
-
-    fn raw(
-        name: &str,
-        kind: Kind,
-        commits: Vec<CommitView>,
-        fork: Option<&str>,
-        behind: u32,
-    ) -> RawBranch {
-        RawBranch {
-            name: name.to_string(),
-            kind,
-            commits,
-            fork: fork.map(str::to_string),
-            behind,
-        }
-    }
-
-    #[test]
-    fn filters_hide_stale_by_default_and_pick_newest_trunk_branch() {
-        let now = 1_000_000_000;
-        let day = 86_400;
-        let data = assemble_map(
-            "main",
-            vec![cv("t", None, now - 10, "me", "tip")],
-            None,
-            vec![
-                raw(
-                    "older",
-                    Kind::Mine,
-                    vec![cv("a1", Some("t"), now - 100, "me", "a")],
-                    Some("t"),
-                    0,
-                ),
-                raw(
-                    "newer",
-                    Kind::Agent,
-                    vec![cv("b1", Some("t"), now - 20, "Claude", "b")],
-                    Some("t"),
-                    0,
-                ),
-                raw(
-                    "stale-one",
-                    Kind::Mine,
-                    vec![cv("c1", Some("t"), now - 31 * day, "me", "c")],
-                    Some("t"),
-                    0,
-                ),
-            ],
-            now,
-        );
-        let mut model = Model {
-            data: Some(data.clone()),
-            ..Model::default()
-        };
-        assert!(!model.show_stale);
-        assert_eq!(
-            default_selection(&data, |b| model.branch_visible(b)).as_deref(),
-            Some("newer")
-        );
-        assert!(model.branch_visible(&data.branches[1]));
-        assert!(!model.branch_visible(&data.branches[2]));
-
-        let lanes = model.scene(&data).branches.as_ptr();
-        model.view.origin[1] += BAND;
-        assert_eq!(model.scene(&data).branches.as_ptr(), lanes);
-        assert_eq!(model.scene(&data).branches.len(), 2);
-        model.toggle(Filter::Stale);
-        assert_eq!(model.scene(&data).branches.len(), 3);
-        assert!(model.show_stale);
-        assert!(model.branch_visible(&data.branches[2]));
-
-        model.toggle(Filter::Agent);
-        assert!(!model.branch_visible(&data.branches[1]));
-        model.selected = Some("newer".into());
-        model.ensure_selection();
-        assert_eq!(model.selected.as_deref(), Some("older"));
-    }
-
-    #[test]
-    fn lanes_alternate_above_and_below_and_stacked_branches_follow_their_parent() {
-        let now = 1_000_000_000;
-        let data = assemble_map(
-            "main",
-            vec![
-                cv("t3", Some("t2"), now - 10, "me", "tip"),
-                cv("t2", Some("t1"), now - 20, "me", "two"),
-                cv("t1", None, now - 30, "me", "one"),
-            ],
-            None,
-            vec![
-                raw(
-                    "a",
-                    Kind::Mine,
-                    vec![cv("a1", Some("t1"), now - 15, "me", "a")],
-                    Some("t1"),
-                    2,
-                ),
-                raw(
-                    "b",
-                    Kind::Mine,
-                    vec![cv("b1", Some("t2"), now - 14, "me", "b")],
-                    Some("t2"),
-                    1,
-                ),
-                raw(
-                    "c",
-                    Kind::Agent,
-                    vec![cv("c1", Some("a1"), now - 12, "Claude", "c")],
-                    Some("a1"),
-                    0,
-                ),
-            ],
-            now,
-        );
-        let model = Model {
-            data: Some(data.clone()),
-            ..Model::default()
-        };
-        let scene = layout(&data, &model);
-        let trunk_y = scene.trunk_y;
-        let ys: Vec<f32> = scene
-            .branches
-            .iter()
-            .map(|b| (b.y - trunk_y) / model.scale)
-            .collect();
-        // Order: b forks newest on trunk, then a (trunk) then c (stacked on a).
-        assert_eq!(ys, vec![-100.0, 100.0, -200.0]);
-        let c = scene
-            .branches
-            .iter()
-            .find(|b| data.branches[b.index].name == "c")
-            .unwrap();
-        let a = scene
-            .branches
-            .iter()
-            .find(|b| data.branches[b.index].name == "a")
-            .unwrap();
-        // c leaves from a's head commit, the commit it forks from.
-        assert!((c.fork.0 - a.head_x).abs() < 0.001);
-        assert!((c.fork.1 - a.y).abs() < 0.001);
-    }
-}
-
 pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('f') {
         tx.focus("map-search", true);
@@ -1823,5 +1660,168 @@ fn list_row(s: &State, i: usize) -> El {
             }
             r
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitten_core::branchmap::{CommitView, RawBranch, assemble_map};
+
+    fn cv(
+        sha: &str,
+        _parent: Option<&str>,
+        timestamp: i64,
+        author: &str,
+        subject: &str,
+    ) -> CommitView {
+        CommitView {
+            sha: sha.to_string(),
+            short: gitten_core::short_sha(sha).to_string(),
+            subject: subject.to_string(),
+            author: author.to_string(),
+            timestamp,
+        }
+    }
+
+    fn raw(
+        name: &str,
+        kind: Kind,
+        commits: Vec<CommitView>,
+        fork: Option<&str>,
+        behind: u32,
+    ) -> RawBranch {
+        RawBranch {
+            name: name.to_string(),
+            kind,
+            commits,
+            fork: fork.map(str::to_string),
+            behind,
+        }
+    }
+
+    #[test]
+    fn filters_hide_stale_by_default_and_pick_newest_trunk_branch() {
+        let now = 1_000_000_000;
+        let day = 86_400;
+        let data = assemble_map(
+            "main",
+            vec![cv("t", None, now - 10, "me", "tip")],
+            None,
+            vec![
+                raw(
+                    "older",
+                    Kind::Mine,
+                    vec![cv("a1", Some("t"), now - 100, "me", "a")],
+                    Some("t"),
+                    0,
+                ),
+                raw(
+                    "newer",
+                    Kind::Agent,
+                    vec![cv("b1", Some("t"), now - 20, "Claude", "b")],
+                    Some("t"),
+                    0,
+                ),
+                raw(
+                    "stale-one",
+                    Kind::Mine,
+                    vec![cv("c1", Some("t"), now - 31 * day, "me", "c")],
+                    Some("t"),
+                    0,
+                ),
+            ],
+            now,
+        );
+        let mut model = Model {
+            data: Some(data.clone()),
+            ..Model::default()
+        };
+        assert!(!model.show_stale);
+        assert_eq!(
+            default_selection(&data, |b| model.branch_visible(b)).as_deref(),
+            Some("newer")
+        );
+        assert!(model.branch_visible(&data.branches[1]));
+        assert!(!model.branch_visible(&data.branches[2]));
+
+        let lanes = model.scene(&data).branches.as_ptr();
+        model.view.origin[1] += BAND;
+        assert_eq!(model.scene(&data).branches.as_ptr(), lanes);
+        assert_eq!(model.scene(&data).branches.len(), 2);
+        model.toggle(Filter::Stale);
+        assert_eq!(model.scene(&data).branches.len(), 3);
+        assert!(model.show_stale);
+        assert!(model.branch_visible(&data.branches[2]));
+
+        model.toggle(Filter::Agent);
+        assert!(!model.branch_visible(&data.branches[1]));
+        model.selected = Some("newer".into());
+        model.ensure_selection();
+        assert_eq!(model.selected.as_deref(), Some("older"));
+    }
+
+    #[test]
+    fn lanes_alternate_above_and_below_and_stacked_branches_follow_their_parent() {
+        let now = 1_000_000_000;
+        let data = assemble_map(
+            "main",
+            vec![
+                cv("t3", Some("t2"), now - 10, "me", "tip"),
+                cv("t2", Some("t1"), now - 20, "me", "two"),
+                cv("t1", None, now - 30, "me", "one"),
+            ],
+            None,
+            vec![
+                raw(
+                    "a",
+                    Kind::Mine,
+                    vec![cv("a1", Some("t1"), now - 15, "me", "a")],
+                    Some("t1"),
+                    2,
+                ),
+                raw(
+                    "b",
+                    Kind::Mine,
+                    vec![cv("b1", Some("t2"), now - 14, "me", "b")],
+                    Some("t2"),
+                    1,
+                ),
+                raw(
+                    "c",
+                    Kind::Agent,
+                    vec![cv("c1", Some("a1"), now - 12, "Claude", "c")],
+                    Some("a1"),
+                    0,
+                ),
+            ],
+            now,
+        );
+        let model = Model {
+            data: Some(data.clone()),
+            ..Model::default()
+        };
+        let scene = layout(&data, &model);
+        let trunk_y = scene.trunk_y;
+        let ys: Vec<f32> = scene
+            .branches
+            .iter()
+            .map(|b| (b.y - trunk_y) / model.scale)
+            .collect();
+        // Order: b forks newest on trunk, then a (trunk) then c (stacked on a).
+        assert_eq!(ys, vec![-100.0, 100.0, -200.0]);
+        let c = scene
+            .branches
+            .iter()
+            .find(|b| data.branches[b.index].name == "c")
+            .unwrap();
+        let a = scene
+            .branches
+            .iter()
+            .find(|b| data.branches[b.index].name == "a")
+            .unwrap();
+        // c leaves from a's head commit, the commit it forks from.
+        assert!((c.fork.0 - a.head_x).abs() < 0.001);
+        assert!((c.fork.1 - a.y).abs() < 0.001);
     }
 }

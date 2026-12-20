@@ -23,7 +23,8 @@ use rune::{App, AppSpec, MenuItem, Shortcut, Titlebar};
 use crate::state::{Args, Screen, State};
 
 /// Named starting states for snapshots: `--scene review`.
-const SCENES: &[(&str, fn(&mut State))] = &[
+type SceneFn = fn(&mut State);
+const SCENES: &[(&str, SceneFn)] = &[
     ("changes", |s| s.show(Screen::Changes)),
     ("review", |s| s.show(Screen::Review)),
     ("history", |s| s.show(Screen::History)),

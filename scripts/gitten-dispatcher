@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Production default: no stats readout overlay
+export GITTEN_STATS="${GITTEN_STATS:-0}"
+
+# Where ./export installed Gitten.app (empty when it installed none, e.g.
+# off macOS). GITTEN_APP_BUNDLE overrides it: point it at a bundle moved
+# by hand and `gitten app` launches that one instead.
+GITTEN_APP_BUNDLE="${GITTEN_APP_BUNDLE:-__GITTEN_APP_BUNDLE__}"
+
+usage() {
+  cat <<'HELP'
+gitten — a git client
+
+Usage:
+  gitten [PATH] [--screen NAME]            the desktop window (default)
+  gitten app|desktop|window [PATH]         the desktop window, detached
+  gitten tui [commits|diff] [args...]      the terminal client
+  gitten [commits|diff|config] [args...]   the terminal client
+
+Direct commands:
+  gitten-desktop commits [PATH] [LIMIT]   the desktop window
+  gitten-tui     [commits|diff] [args...]   the terminal client
+
+Commands & Views:
+  commits [REPO] [LIMIT]      history graph      (default: . , 5000)
+  diff    [REPO] [REVSPEC]    a diff             (default: . , working tree)
+  diff    --patch FILE        review a patch     (--patch - or diff - = stdin)
+  config                      print theme and font as TOML
+
+Options:
+  --help, -h                  show this help message
+
+From 'gitten' and 'gitten app' the window opens detached, so the terminal
+comes straight back. GITTEN_DEFAULT_CLIENT=tui|desktop overrides the default
+for a bare 'gitten' or 'gitten PATH'; 'commits', 'diff' and 'config' always
+mean the terminal.
+
+Run 'gitten tui --help' for client-specific options.
+HELP
+  exit "${1:-0}"
+}
+
+# A sibling binary next to this script wins over PATH: an install into a
+# directory not (yet) on PATH — a tarball's `--prefix`, an `./export`
+# --bin-dir — launches its own window and terminal, not whatever else
+# happens to share the name. PATH is the fallback, for a dispatcher
+# symlinked or copied somewhere alone.
+resolve_sibling() {
+  local dir
+  dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)
+  if [ -n "$dir" ] && [ -x "$dir/$1" ]; then
+    printf '%s/%s\n' "$dir" "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# The window, detached: the terminal comes straight back, like `code .`.
+# REPO resolves to an absolute path (default `.`), with `.`/`..` folded by
+# the cd that proves it exists.
+launch_desktop() {
+  local repo=$1
+  shift
+  case "$repo" in
+    /*) ;;
+    *) repo="$PWD/$repo" ;;
+  esac
+  if [ ! -d "$repo" ]; then
+    echo "gitten: no such directory: $repo" >&2
+    return 1
+  fi
+  repo=$(cd "$repo" && pwd)
+  # From inside the bundle when there is one: that is what puts the real
+  # icon in the Dock instead of the generic exec one. The binary beside
+  # this script (or on PATH) is the fallback — a moved or missing bundle —
+  # and is the same binary either way. Executed directly, not via `open`:
+  # a second `gitten app` opens a second window on its repo, as it always has.
+  if [ -n "$GITTEN_APP_BUNDLE" ] && [ -x "$GITTEN_APP_BUNDLE/Contents/MacOS/gitten-desktop" ]; then
+    nohup "$GITTEN_APP_BUNDLE/Contents/MacOS/gitten-desktop" commits "$repo" "$@" >/dev/null 2>&1 &
+  else
+    nohup "$(resolve_sibling gitten-desktop)" commits "$repo" "$@" >/dev/null 2>&1 &
+  fi
+}
+
+CLIENT=""
+case "${1:-}" in
+  tui|terminal)
+    CLIENT="tui"
+    shift
+    ;;
+  app|desktop|window)
+    CLIENT="desktop"
+    shift
+    ;;
+  -h|--help|help)
+    usage 0
+    ;;
+  commits|diff|config)
+    # The view words have always meant the terminal. The window becoming
+    # the default must not quietly take them away from anyone scripting
+    # `gitten diff .`.
+    CLIENT="tui"
+    ;;
+  *)
+    # No client word: the window, unless GITTEN_DEFAULT_CLIENT names one.
+    # Only a bare `gitten` or a `gitten PATH` naming an existing directory
+    # means the window on its own; anything else keeps the terminal
+    # (and its help) it had before.
+    if [ -n "${GITTEN_DEFAULT_CLIENT:-}" ]; then
+      case "$GITTEN_DEFAULT_CLIENT" in
+        tui|terminal) CLIENT="tui" ;;
+        app|desktop|window) CLIENT="desktop" ;;
+        *) CLIENT="$GITTEN_DEFAULT_CLIENT" ;;
+      esac
+    elif [ -z "${1:-}" ] || [ -d "${1:-}" ]; then
+      CLIENT="desktop"
+    else
+      CLIENT="tui"
+    fi
+    ;;
+esac
+
+case "$CLIENT" in
+  tui)
+    exec "$(resolve_sibling gitten-tui)" "$@"
+    ;;
+  desktop)
+    # The first bare word is the repository (default `.`); the rest -- a
+    # LIMIT, --screen NAME -- passes through to the window.
+    repo=""
+    rest=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --screen|--script|--snap|--tree|--scene|--scale)
+          if [ $# -ge 2 ]; then rest+=("$1" "$2"); shift 2; else rest+=("$1"); shift; fi
+          ;;
+        --screen=*)
+          rest+=("$1"); shift ;;
+        -*)
+          rest+=("$1"); shift ;;
+        *)
+          if [ -z "$repo" ]; then repo=$1; else rest+=("$1"); fi
+          shift ;;
+      esac
+    done
+    # ${rest[@]+...}: an empty array under `set -u` is an error on bash < 4.4
+    # (stock macOS bash is 3.2), and `gitten app repo` with no extra flags is
+    # exactly that case.
+    launch_desktop "${repo:-.}" ${rest[@]+"${rest[@]}"}
+    ;;
+  *)
+    echo "gitten: unknown client '$CLIENT'" >&2
+    exit 1
+    ;;
+esac
