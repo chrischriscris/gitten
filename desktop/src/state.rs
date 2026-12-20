@@ -9,12 +9,12 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use gitten_app::Startup;
 use gitten_app::act::SelectedCommit;
 use gitten_app::cli::{Source, View};
 use gitten_app::jobs::{Event as JobEvent, Runner, Submitter};
 use gitten_app::panes::{branches, commits::Commits, files};
 use gitten_app::refresh::{self, Reload, Reloaded};
+use gitten_app::{Exit, GitOpener, Opener, Startup};
 use gitten_core::FileDiff;
 use gitten_core::clipboard::CherryClipboard;
 use gitten_core::differ::Overrides;
@@ -167,51 +167,32 @@ pub struct State {
     waker: Option<Waker>,
 }
 
-/// What the command line asked for.
+/// What the command line asked for: the shared words (`commits [REPO]
+/// [LIMIT]`, read by `gitten_app::cli` like every client's) and the screen
+/// this window opens on.
 pub struct Args {
-    pub repo: PathBuf,
+    pub words: Vec<String>,
     pub screen: Screen,
-    pub limit: String,
 }
 
 impl Args {
-    /// `gitten-desktop [--repo PATH] [--screen NAME] [--limit N]`. Every
-    /// other flag is Rune's (`--snap`, `--scene`, `--script`…) and is left
-    /// for it to read.
-    pub fn parse() -> Result<Args, String> {
-        let mut args = Args {
-            repo: PathBuf::from("."),
-            screen: Screen::Changes,
-            limit: "5000".into(),
-        };
-        let argv: Vec<String> = std::env::args().skip(1).collect();
-        let mut i = 0;
-        while i < argv.len() {
-            let value = |i: usize| {
-                argv.get(i + 1)
-                    .cloned()
-                    .ok_or(format!("{} needs a value", argv[i]))
-            };
-            match argv[i].as_str() {
-                "--repo" => {
-                    args.repo = PathBuf::from(value(i)?);
-                    i += 1;
-                }
-                "--screen" => {
-                    let name = value(i)?;
-                    args.screen =
-                        Screen::parse(&name).ok_or(format!("no screen named {name:?}"))?;
-                    i += 1;
-                }
-                "--limit" => {
-                    args.limit = value(i)?;
-                    i += 1;
-                }
-                _ => {}
+    /// `--screen NAME` is this window's own flag. The words before the first
+    /// other `--flag` are the shared command line; Rune's flags (`--snap`,
+    /// `--scene`, `--script`…) come after them and are Rune's to read.
+    pub fn parse() -> Result<Args, Exit> {
+        let failed = |e: String| Exit::Failed(format!("gitten-desktop: {e}\n"));
+        let mut argv: Vec<String> = std::env::args().skip(1).collect();
+        let screen = match gitten_app::cli::take_value(&mut argv, "--screen").map_err(failed)? {
+            Some(name) => {
+                Screen::parse(&name).ok_or_else(|| failed(format!("no screen named {name:?}")))?
             }
-            i += 1;
-        }
-        Ok(args)
+            None => Screen::Changes,
+        };
+        let words = argv
+            .into_iter()
+            .take_while(|a| !a.starts_with("--") || a == "--help")
+            .collect();
+        Ok(Args { words, screen })
     }
 }
 
@@ -219,28 +200,34 @@ impl State {
     /// Opens the repository and reads everything the first frame draws. The
     /// one synchronous read: after this, every load goes through
     /// [`State::reload`].
-    pub fn open(args: Args) -> Result<State, String> {
+    pub fn open(args: Args) -> Result<State, Exit> {
         let startup = Startup::new("gitten-desktop", View::Commits)
             .theme("studio")
-            .args(vec![
-                "commits".into(),
-                args.repo.display().to_string(),
-                args.limit.clone(),
-            ]);
-        let configured = startup
-            .configure()
-            .map_err(|_| "cannot read the configuration".to_string())?;
+            .blurb("the desktop window")
+            .extra(
+                "  --screen NAME   open on changes, review, history, map or operations\n\
+                 \x20 Rune's own flags (--snap, --scene, --script…) go after the rest.",
+            )
+            .args(args.words);
+        let configured = startup.configure()?;
+        let Source::Repo { path, arg: limit } = configured.source else {
+            return Err(Exit::Failed(
+                "gitten-desktop: the window opens a repository, not a patch or fixtures\n".into(),
+            ));
+        };
         let host = configured.host;
         crate::tokens::use_theme(&host.theme);
-        let repo = configured.repo.ok_or("not a git repository")?;
+        let repo = configured
+            .repo
+            .ok_or_else(|| Exit::Failed("gitten-desktop: not a git repository\n".into()))?;
         let runner = Runner::new();
         let submitter = runner.submitter();
         let (landed_tx, landed_rx) = channel();
         let mut state = State {
             repo,
-            repo_path: args.repo,
+            repo_path: path,
             host,
-            limit: args.limit,
+            limit,
             screen: args.screen,
             desks: Vec::new(),
             files: files::Files::unavailable(),
@@ -453,21 +440,7 @@ impl State {
             self.show(Screen::Changes);
             return;
         }
-        let startup = Startup::new("gitten-desktop", View::Commits)
-            .theme("studio")
-            .args(vec![
-                "commits".into(),
-                desk.path.display().to_string(),
-                self.limit.clone(),
-            ]);
-        let repo = match startup.configure() {
-            Ok(configured) => configured.repo,
-            Err(_) => None,
-        };
-        let Some(repo) = repo else {
-            self.notice = Some(format!("{} · not readable", desk.name));
-            return;
-        };
+        let repo = GitOpener.open(&desk.path);
         self.repo = repo;
         self.repo_path = desk.path.clone();
         for d in &mut self.desks {

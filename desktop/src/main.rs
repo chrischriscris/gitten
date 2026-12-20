@@ -1,7 +1,7 @@
 #![allow(dead_code)] // The design kit (tokens, ui) is ahead of the screens using it.
 //! gitten's desktop window, on Rune.
 //!
-//! `gitten-desktop [--repo PATH] [--screen changes|review|history|map|operations]`
+//! `gitten-desktop [commits [REPO] [LIMIT]] [--screen changes|review|history|map|operations]`
 //!
 //! With the default `tooling` feature the binary also takes Rune's own
 //! flags, which is how every screen is checked without a window:
@@ -31,19 +31,9 @@ const SCENES: &[(&str, fn(&mut State))] = &[
 ];
 
 fn main() {
-    let args = match Args::parse() {
-        Ok(args) => args,
-        Err(e) => {
-            eprintln!("gitten-desktop: {e}");
-            std::process::exit(2);
-        }
-    };
-    let state = match State::open(args) {
+    let state = match Args::parse().and_then(State::open) {
         Ok(state) => state,
-        Err(e) => {
-            eprintln!("gitten-desktop: {e}");
-            std::process::exit(2);
-        }
+        Err(exit) => exit.finish(),
     };
     let spec = AppSpec::<State> {
         poll: Some(state::poll),

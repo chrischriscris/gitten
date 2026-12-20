@@ -18,8 +18,17 @@ case "$name" in
   changes|review|history|map|operations) scene="--scene $name" ;;
   *) scene="" ;;
 esac
+# --repo is this script's: the window takes the repository positionally,
+# the shared `commits [REPO]` shape, ahead of Rune's flags.
 repo=".."
-case " $* " in *" --repo "*) repo="" ;; esac
+rest=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) repo=$2; shift 2 ;;
+    *) rest="$rest $(printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/$/'/")"; shift ;;
+  esac
+done
+eval "set -- $rest"
 # Without a script the snap is the first frame, before any background read
 # lands. Six script-seconds of nothing (about one real second: script time
 # is not wall time) lets them, so a screen never needs to fetch
@@ -29,6 +38,6 @@ case " $* " in *" --script "*) ;; *)
   echo '[{"t":6.0,"type":"mark","name":"settled"}]' > shots/.settle.json
   settle="--script shots/.settle.json" ;;
 esac
-./target/debug/gitten-desktop ${repo:+--repo "$repo"} $scene $settle "$@" \
+./target/debug/gitten-desktop commits "$repo" $scene $settle "$@" \
   --snap "shots/$name.png" --tree "shots/$name.json" --scale 2
 echo "shots/$name.png shots/$name.json"
