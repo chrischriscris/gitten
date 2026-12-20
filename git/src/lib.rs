@@ -3542,7 +3542,11 @@ impl Repo for Binary {
         // because moving a branch sideways without being asked is exactly
         // what a client must never do quietly; git's refusal to move at all
         // is surfaced verbatim by [`run_bytes`], tree intact.
-        run_bytes(&self.root, &[b"pull", b"--ff-only"]).map(|_| ())
+        let argv: Vec<&[u8]> = gitten_core::sync::PULL_ARGS
+            .iter()
+            .map(|a| a.as_bytes())
+            .collect();
+        run_bytes(&self.root, &argv).map(|_| ())
     }
 
     fn fetch(&self, remote: Option<&[u8]>) -> Result<()> {

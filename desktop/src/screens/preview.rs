@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use gitten_app::panes::files::Entry;
 use gitten_core::Commit;
-use gitten_core::refs::HeadState;
+use gitten_core::refs::{HeadState, Remote};
+use gitten_core::sync::{self, PullKind, PushKind};
 use rune::{Align, El, Side, Tx, col, row};
 
 use crate::state::State;
@@ -21,6 +22,13 @@ pub enum Kind {
 }
 
 const LEAVE_DELAY: Duration = Duration::from_millis(140);
+
+struct PushLoaded {
+    /// Read only for a branch with no upstream: the push goes to
+    /// [`sync::default_remote`], and that needs the list.
+    remotes: Vec<Remote>,
+    commits: Result<Vec<Commit>, String>,
+}
 
 struct PullLoaded {
     incoming: Result<Vec<Commit>, String>,
@@ -54,7 +62,7 @@ pub struct Model {
     hover_button: [bool; 2],
     hover_popover: [bool; 2],
     focus_button: [bool; 2],
-    push: Cache<Vec<Commit>>,
+    push: Cache<PushLoaded>,
     pull: Cache<PullLoaded>,
     last_pending: usize,
 }
@@ -278,13 +286,25 @@ fn ensure(s: &mut State, kind: Kind) {
             s.preview.push = Cache::default();
             s.preview.push.key = key;
             // A new branch has no `@{u}` to count from. What it adds is what
-            // the remote's default branch lacks; with no such ref there is
+            // its remote's default branch lacks; with no such ref there is
             // no honest list, and the popover shows none.
-            let rx = if has_upstream {
-                s.spawn_read(|repo| repo.log_at(b"@{u}..HEAD", 50))
-            } else {
-                s.spawn_read(|repo| repo.log_at(b"refs/remotes/origin/HEAD..HEAD", 50))
-            };
+            let rx = s.spawn_read(move |repo| {
+                if has_upstream {
+                    let commits = repo.log_at(b"@{u}..HEAD", 50);
+                    return Ok::<_, String>(PushLoaded {
+                        remotes: Vec::new(),
+                        commits,
+                    });
+                }
+                let remotes = repo.remotes()?;
+                let commits = match sync::default_remote(&remotes) {
+                    Some(r) => {
+                        repo.log_at(format!("refs/remotes/{}/HEAD..HEAD", r.name).as_bytes(), 50)
+                    }
+                    None => Ok(Vec::new()),
+                };
+                Ok(PushLoaded { remotes, commits })
+            });
             s.preview.push.rx = Some(rx);
         }
         Kind::Pull => {
@@ -379,55 +399,78 @@ fn lower(facts: El, command: El) -> El {
 }
 
 fn push_preview(s: &State) -> El {
-    let mut root = shell(Kind::Push, "push-preview", "push");
+    let root = shell(Kind::Push, "push-preview", "push");
     let head = s.head_branch();
     let branch = head
         .map(|b| b.display().into_owned())
         .unwrap_or_else(|| "HEAD".into());
     let upstream = head.and_then(|b| b.upstream.as_ref());
     let loaded = s.preview.push.data.as_ref();
-    // A new branch is never "nothing to push": the push creates it.
-    let nothing = upstream.is_some_and(|u| u.ahead == Some(0));
-    let remote = upstream
-        .map(|u| u.remote.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "origin".into());
-    let target_branch = upstream
-        .map(|u| u.branch.to_string_lossy().into_owned())
-        .unwrap_or_else(|| branch.clone());
-    let command_text = if upstream.is_some() {
-        format!("git push {remote} {branch}")
-    } else {
-        format!("git push -u origin {branch}")
+    let remotes = match loaded {
+        Some(Ok(p)) => p.remotes.as_slice(),
+        _ => &[],
     };
-    if nothing {
+    let plan = match sync::push_plan(&branch, upstream, remotes) {
+        Ok(plan) => plan,
+        // A new branch's remote is the read's to say.
+        Err(_) if loaded.is_none() => {
+            return root
+                .child(title_row("Push new branch", None))
+                .child(ui::muted("loading").mt(10.0));
+        }
+        Err(why) => {
+            let why = match loaded {
+                Some(Err(error)) => error.clone(),
+                _ => why.to_string(),
+            };
+            return root
+                .child(title_row("Nowhere to push", None))
+                .child(ui::words(why, t::small(), t::warn()).mt(10.0));
+        }
+    };
+    let command_text = plan.command();
+    if plan.kind == PushKind::Nothing {
         return root
             .child(title_row("Nothing to push", None))
             .child(ui::command("push-cmd", &command_text).mt(12.0));
     }
-    let target = format!("→ {remote}/{target_branch}");
-    let title = match upstream {
-        Some(u) => format!(
-            "Push {}",
-            ui::count(u.ahead.unwrap_or(0) as usize, "commit")
-        ),
-        None => "Push new branch".to_string(),
+    let title = match (plan.kind, plan.ahead) {
+        (PushKind::New, _) => "Push new branch".to_string(),
+        (_, Some(n)) => format!("Push {}", ui::count(n as usize, "commit")),
+        (_, None) => "Push".to_string(),
     };
-    root = root.child(title_row(&title, Some(&target)));
-    match (loaded, upstream) {
-        (Some(Ok(list)), _) => root = root.child(commits_list(list).mt(10.0)),
-        (Some(Err(error)), Some(_)) => {
+    let mut root = root.child(title_row(&title, Some(&format!("→ {}", plan.target()))));
+    match loaded {
+        // The read counted against the upstream, which this push does not
+        // touch.
+        _ if plan.kind == PushKind::Elsewhere => {}
+        Some(Ok(p)) => match &p.commits {
+            Ok(list) => root = root.child(commits_list(list).mt(10.0)),
+            // No list for a new branch whose remote has no default branch.
+            Err(_) if plan.kind == PushKind::New => {}
+            Err(error) => {
+                root = root.child(ui::words(error.clone(), t::small(), t::warn()).mt(10.0))
+            }
+        },
+        Some(Err(error)) => {
             root = root.child(ui::words(error.clone(), t::small(), t::warn()).mt(10.0))
         }
-        (Some(Err(_)), None) => {}
-        (None, _) => root = root.child(ui::muted("loading").mt(10.0)),
+        None => root = root.child(ui::muted("loading").mt(10.0)),
     }
     let mut rows: Vec<(&str, El)> = Vec::new();
-    let kind_el = match upstream {
-        None => ui::ui("new branch"),
-        Some(u) if u.behind.unwrap_or(0) > 0 => {
-            ui::words("diverged · pull first", t::ui(), t::warn())
-        }
-        Some(_) => ui::ui("fast-forward"),
+    let kind_el = match plan.kind {
+        PushKind::New => ui::ui("new branch"),
+        PushKind::Diverged => ui::words("diverged · pull first", t::ui(), t::warn()),
+        PushKind::Unknown => ui::words("upstream gone", t::ui(), t::warn()),
+        PushKind::Elsewhere => ui::words(
+            format!(
+                "not its upstream · {}",
+                plan.upstream.as_deref().unwrap_or("")
+            ),
+            t::ui(),
+            t::warn(),
+        ),
+        PushKind::FastForward | PushKind::Nothing => ui::ui("fast-forward"),
     };
     rows.push(("Kind", kind_el));
     let changed = s.files.changed();
@@ -445,27 +488,24 @@ fn push_preview(s: &State) -> El {
 
 fn pull_preview(s: &State) -> El {
     let mut root = shell(Kind::Pull, "pull-preview", "pull");
-    let head = s.head_branch();
-    let Some(upstream) = head.and_then(|b| b.upstream.as_ref()) else {
-        return root.child(title_row("Nothing to pull", None));
-    };
-    let remote = upstream.remote.to_string_lossy().into_owned();
-    let target_branch = upstream.branch.to_string_lossy().into_owned();
-    // Pull is `git pull --ff-only` (`Repo::pull`), so a branch with commits
-    // of its own cannot take one: say so instead of promising a merge.
-    let diverged = upstream.ahead.unwrap_or(0) > 0;
-    let command_text = "git pull --ff-only";
-    if upstream.behind == Some(0) {
-        return root
-            .child(title_row("Nothing to pull", None))
-            .child(ui::command("pull-cmd", command_text).mt(12.0));
+    let upstream = s.head_branch().and_then(|b| b.upstream.as_ref());
+    let plan = sync::pull_plan(upstream);
+    let command_text = plan.command();
+    match plan.kind {
+        PullKind::NoUpstream => return root.child(title_row("Nothing to pull", None)),
+        PullKind::Nothing => {
+            return root
+                .child(title_row("Nothing to pull", None))
+                .child(ui::command("pull-cmd", &command_text).mt(12.0));
+        }
+        PullKind::FastForward | PullKind::Diverged | PullKind::Unknown => {}
     }
-    let target = format!("← {remote}/{target_branch}");
-    let behind = upstream.behind.unwrap_or(0) as usize;
-    root = root.child(title_row(
-        &format!("Pull {}", ui::count(behind, "commit")),
-        Some(&target),
-    ));
+    let target = format!("← {}", plan.source);
+    let title = match plan.behind {
+        Some(n) => format!("Pull {}", ui::count(n as usize, "commit")),
+        None => "Pull".to_string(),
+    };
+    root = root.child(title_row(&title, Some(&target)));
     let loaded = s.preview.pull.data.as_ref();
     let (incoming, conflicts) = match loaded {
         Some(Ok(p)) => (Some(&p.incoming), Some(&p.conflicts)),
@@ -491,7 +531,11 @@ fn pull_preview(s: &State) -> El {
     };
     let uncommitted_el = match touched {
         Some(Ok(paths)) => {
-            let blocked = blocked_by_worktree(s, paths);
+            let uncommitted = s.files.rows().iter().filter_map(|row| match row {
+                Entry::File(file) => Some(file.path_text.as_str()),
+                Entry::Heading { .. } => None,
+            });
+            let blocked = sync::blocked(paths, uncommitted);
             if blocked > 0 {
                 ui::words(
                     format!("{} would block", ui::count(blocked, "file")),
@@ -508,10 +552,12 @@ fn pull_preview(s: &State) -> El {
     let rows = vec![
         (
             "Kind",
-            if diverged {
-                ui::words("diverged · not a fast-forward", t::ui(), t::warn())
-            } else {
-                ui::ui("fast-forward")
+            match plan.kind {
+                PullKind::Diverged => {
+                    ui::words("diverged · not a fast-forward", t::ui(), t::warn())
+                }
+                PullKind::Unknown => ui::words("upstream gone", t::ui(), t::warn()),
+                _ => ui::ui("fast-forward"),
             },
         ),
         ("Conflicts", conflicts_el),
@@ -519,7 +565,7 @@ fn pull_preview(s: &State) -> El {
     ];
     root.child(lower(
         ui::facts(&rows, 110.0),
-        ui::command("pull-cmd", command_text),
+        ui::command("pull-cmd", &command_text),
     ))
 }
 
@@ -549,17 +595,4 @@ fn conflict_paths(paths: &[String]) -> El {
         );
     }
     c
-}
-
-/// How many of the paths a pull touches are also uncommitted here.
-fn blocked_by_worktree(s: &State, touched: &[String]) -> usize {
-    touched
-        .iter()
-        .filter(|path| {
-            s.files.rows().iter().any(|row| match row {
-                Entry::File(file) => file.path_text == path.as_str(),
-                Entry::Heading { .. } => false,
-            })
-        })
-        .count()
 }

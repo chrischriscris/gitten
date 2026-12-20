@@ -12,7 +12,7 @@
 use crate::jobs::Job;
 use gitten_core::operation::Side;
 use gitten_core::rebase::{FixupKind, Plan, TodoScript};
-use gitten_core::refs::{HeadState, Remote, ResetMode, StashId, StashScope};
+use gitten_core::refs::{HeadState, ResetMode, StashId, StashScope};
 use gitten_git::{Handle, Repo};
 
 /// The write itself: a closure over the trait, so an extension's verb and a
@@ -1040,7 +1040,9 @@ impl Write {
             .map(|u| u.remote.as_bytes().to_vec());
         let remote = match tracked {
             Some(remote) => remote,
-            None => default_remote(&repo.remotes()?)?,
+            None => gitten_core::sync::default_remote(&repo.remotes()?)
+                .map(|r| r.name.as_bytes().to_vec())
+                .ok_or(gitten_core::sync::NO_REMOTE)?,
         };
         Ok(Self::push(repo, remote, branch.as_bytes().to_vec()))
     }
@@ -1150,22 +1152,6 @@ fn shown_pair(remote: &[u8], branch: &[u8]) -> String {
         "{} {}",
         String::from_utf8_lossy(remote),
         String::from_utf8_lossy(branch)
-    )
-}
-
-/// The remote a first push means when no configuration says: `origin` if the
-/// repository has one, its only remote when exactly one, a refusal otherwise.
-fn default_remote(remotes: &[Remote]) -> Result<Vec<u8>, String> {
-    if let Some(origin) = remotes.iter().find(|r| r.name.as_bytes() == b"origin") {
-        return Ok(origin.name.as_bytes().to_vec());
-    }
-    if let [only] = remotes {
-        return Ok(only.name.as_bytes().to_vec());
-    }
-    Err(
-        "this branch has no upstream and no single remote stands out; \
-         push it from the branches panel to set one"
-            .into(),
     )
 }
 

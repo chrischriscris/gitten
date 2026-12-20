@@ -40,6 +40,7 @@ pub mod search;
 pub mod select;
 pub mod source;
 pub mod status;
+pub mod sync;
 pub mod syntax;
 pub mod theme;
 pub mod time;
