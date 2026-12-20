@@ -54,7 +54,7 @@ impl Item<RefName> for Row {
     fn search_text(&self) -> Cow<'_, str> {
         let mut text = self.name.to_string_lossy().into_owned();
         text.push_str("  ");
-        text.push_str(&self.commit.chars().take(7).collect::<String>());
+        text.push_str(gitten_core::short_sha(&self.commit));
         text.push_str("  ");
         // An annotated tag with an empty message is still annotated — only
         // a bare ref is lightweight, and the row must not confuse the two.

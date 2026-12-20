@@ -384,7 +384,7 @@ impl Commits {
             model
                 .commits()
                 .iter()
-                .map(|c| rel_time(c.timestamp, banded_at).into())
+                .map(|c| gitten_core::time::ago(c.timestamp, banded_at).into())
                 .collect(),
         );
         let list = RefListUi::new();
@@ -416,7 +416,7 @@ impl Commits {
             self.model
                 .commits()
                 .iter()
-                .map(|c| rel_time(c.timestamp, self.banded_at).into())
+                .map(|c| gitten_core::time::ago(c.timestamp, self.banded_at).into())
                 .collect(),
         );
         let len = self.model.visible_len();
@@ -610,61 +610,6 @@ impl Render for Commits {
     }
 }
 
-/// Compact relative age, the way a list glances at it: `now`, `5m`, `3h`,
-/// `2d`, `4w`, `6mo`, `1y`.
-///
-/// Pure on purpose: the caller owns what "now" is, and here that caller is
-/// the load path and the re-band timer, each of which reads the clock once
-/// per pass — a read per row would disagree with itself down the list. A
-/// timestamp in the future still reads as `now`: a committer's clock running
-/// ahead of ours must not print a minus sign into a column meant to be
-/// glanced at. The bands are what the eye already groups — minutes until
-/// they stop mattering, hours until a day starts it, days until a week
-/// does, then thirty to the month and three hundred sixty-five to the
-/// year, each folded with integer division because rough is the point:
-/// the alternative is a calendar.
-fn rel_time(timestamp: i64, now: i64) -> String {
-    let (n, unit) = band(now - timestamp);
-    if unit == "now" {
-        return "now".to_string();
-    }
-    format!("{n}{unit}")
-}
-
-/// Which band an age falls in — the number the eye reads plus its unit, one
-/// pair per band of [`rel_time`]'s vocabulary. The one home for the
-/// boundaries, so the strings the rows draw and the comparison the re-band
-/// timer makes cannot drift into two different ideas of "the same band":
-/// the timer compares this, integer against integer, and never the strings
-/// themselves.
-///
-/// Pure like [`rel_time`], and future timestamps read as `now` here too —
-/// a negative age is still under the minute band.
-fn band(age_secs: i64) -> (i64, &'static str) {
-    if age_secs < 60 {
-        return (0, "now");
-    }
-    let mins = age_secs / 60;
-    if mins < 60 {
-        return (mins, "m");
-    }
-    let hours = mins / 60;
-    if hours < 24 {
-        return (hours, "h");
-    }
-    let days = hours / 24;
-    if days < 7 {
-        return (days, "d");
-    }
-    if days < 30 {
-        return (days / 7, "w");
-    }
-    if days < 365 {
-        return (days / 30, "mo");
-    }
-    (days / 365, "y")
-}
-
 /// How often the commits view re-bands its age column: thirty seconds,
 /// because a column that reads `5m` and `3h` cannot mean anything a
 /// half-minute sharper, and a timer that woke per row of vocabulary would
@@ -707,7 +652,7 @@ impl Commits {
         let now = unix_now();
         let moved = self.model.visible().iter().any(|&i| {
             let ts = self.model.commits()[i].timestamp;
-            band(now - ts) != band(self.banded_at - ts)
+            gitten_core::time::band(now - ts) != gitten_core::time::band(self.banded_at - ts)
         });
         if !moved {
             return;
@@ -716,7 +661,7 @@ impl Commits {
             self.model
                 .commits()
                 .iter()
-                .map(|c| rel_time(c.timestamp, now).into())
+                .map(|c| gitten_core::time::ago(c.timestamp, now).into())
                 .collect(),
         );
         self.banded_at = now;
@@ -854,8 +799,8 @@ mod tests {
     // By name, not a glob: `use gpui::*` in the parent shadows `#[test]` with
     // GPUI's own attribute macro and every test in here fails to expand.
     use super::Commits;
-    use super::{band, rel_time};
     use gitten_core::host::Host;
+    use gitten_core::time::band;
     use gitten_core::Commit;
     use std::rc::Rc;
 
@@ -1038,91 +983,28 @@ mod tests {
         assert!(none.query().is_none());
     }
 
-    // ----------------------------------------------------------------- clock
-
-    /// A fixed "now", so every age under test is a function of seconds alone
-    /// — the same purity [`rel_time`]'s caller hands it a timestamp for.
-    const NOW: i64 = 1_700_000_000;
-
-    #[test]
-    fn rel_time_reads_now_for_the_recent_and_the_future_alike() {
-        assert_eq!(rel_time(NOW, NOW), "now");
-        assert_eq!(rel_time(NOW - 59, NOW), "now", "59 seconds is still now");
-        assert_eq!(
-            rel_time(NOW + 120, NOW),
-            "now",
-            "a committer's clock ahead of ours prints no minus sign"
-        );
-    }
-
-    #[test]
-    fn rel_time_climbs_through_minutes_hours_and_days() {
-        assert_eq!(
-            rel_time(NOW - 60, NOW),
-            "1m",
-            "the minute band opens at 60s"
-        );
-        assert_eq!(
-            rel_time(NOW - 3_599, NOW),
-            "59m",
-            "the last minute before an hour"
-        );
-        assert_eq!(rel_time(NOW - 3_600, NOW), "1h");
-        assert_eq!(rel_time(NOW - 86_400, NOW), "1d");
-        assert_eq!(
-            rel_time(NOW - 6 * 86_400, NOW),
-            "6d",
-            "the last day inside the week band"
-        );
-    }
-
-    #[test]
-    fn rel_time_folds_weeks_months_and_years_to_whole_numbers() {
-        assert_eq!(
-            rel_time(NOW - 7 * 86_400, NOW),
-            "1w",
-            "the week band opens at 7d"
-        );
-        assert_eq!(
-            rel_time(NOW - 29 * 86_400, NOW),
-            "4w",
-            "the last week inside the month band"
-        );
-        assert_eq!(
-            rel_time(NOW - 30 * 86_400, NOW),
-            "1mo",
-            "the month band opens at 30d"
-        );
-        assert_eq!(
-            rel_time(NOW - 364 * 86_400, NOW),
-            "12mo",
-            "and `12mo` is four characters wide"
-        );
-        assert_eq!(
-            rel_time(NOW - 365 * 86_400, NOW),
-            "1y",
-            "the year band opens at 365d"
-        );
-        assert_eq!(
-            rel_time(NOW - 800 * 86_400, NOW),
-            "2y",
-            "past three hundred sixty-five days the calendar stops being consulted"
-        );
-    }
-
     #[test]
     fn an_age_crosses_a_band_when_time_passes() {
         // The re-band timer's whole decision, driven by hand: the same
         // commit seen at two instants — the pure functions, [`band`] for
-        // the compare and [`rel_time`] for what the row then draws.
+        // the compare and [`gitten_core::time::ago`] for what the row then draws.
+        const NOW: i64 = 1_700_000_000;
         let ts = NOW - 59 * 60;
-        assert_eq!(rel_time(ts, NOW), "59m", "one minute short of an hour");
+        assert_eq!(
+            gitten_core::time::ago(ts, NOW),
+            "59m",
+            "one minute short of an hour"
+        );
         assert_ne!(
             band(NOW - ts),
             band(NOW + 120 - ts),
             "two minutes later the boundary has moved"
         );
-        assert_eq!(rel_time(ts, NOW + 120), "1h", "and the column re-bands");
+        assert_eq!(
+            gitten_core::time::ago(ts, NOW + 120),
+            "1h",
+            "and the column re-bands"
+        );
     }
 
     #[test]

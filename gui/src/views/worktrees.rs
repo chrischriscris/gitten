@@ -160,10 +160,7 @@ impl Worktrees {
                     (true, _) => "(bare)".to_string(),
                     (false, Some(branch)) => String::from_utf8_lossy(branch).into_owned(),
                     (false, None) => {
-                        format!(
-                            "(detached {})",
-                            row.head.chars().take(7).collect::<String>()
-                        )
+                        format!("(detached {})", gitten_core::short_sha(&row.head))
                     }
                 };
                 rows.push(RenderRow {
@@ -304,10 +301,7 @@ impl Worktrees {
                     (true, _) => "(bare)".to_string(),
                     (false, Some(branch)) => String::from_utf8_lossy(branch).into_owned(),
                     (false, None) => {
-                        format!(
-                            "(detached {})",
-                            row.head.chars().take(7).collect::<String>()
-                        )
+                        format!("(detached {})", gitten_core::short_sha(&row.head))
                     }
                 });
                 text

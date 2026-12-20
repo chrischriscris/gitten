@@ -179,7 +179,7 @@ pub(crate) fn render_history(deps: &HistoryDeps, cx: &mut App) -> AnyElement {
                 commit
                     .parents
                     .first()
-                    .map(|p| SharedString::from(p.chars().take(7).collect::<String>()))
+                    .map(|p| SharedString::from(gitten_core::short_sha(p).to_string()))
                     .unwrap_or_else(|| SharedString::from("\u{2014}")),
             ),
             None => (

@@ -56,6 +56,7 @@ pub mod acquire;
 pub mod act;
 pub mod blobs;
 pub mod cli;
+pub mod clock;
 pub mod config;
 pub mod dispatch;
 pub mod env;

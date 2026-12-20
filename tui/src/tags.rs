@@ -196,7 +196,7 @@ impl Tags {
 fn row_text(row: &Row) -> String {
     let mut text = row.name.to_string_lossy().into_owned();
     text.push_str("  ");
-    text.push_str(&row.commit.chars().take(7).collect::<String>());
+    text.push_str(gitten_core::short_sha(&row.commit));
     text.push_str("  ");
     // An annotated tag with an empty message is still annotated — only
     // a bare ref is lightweight, and the row must not confuse the two.

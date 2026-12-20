@@ -199,7 +199,7 @@ fn row_text(row: &Row) -> String {
         (false, Some(branch)) => text.push_str(&String::from_utf8_lossy(branch)),
         (false, None) => {
             text.push_str("(detached ");
-            text.push_str(&row.head.chars().take(7).collect::<String>());
+            text.push_str(gitten_core::short_sha(&row.head));
             text.push(')');
         }
     }

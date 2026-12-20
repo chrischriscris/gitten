@@ -41,7 +41,7 @@ impl BisectState {
 /// Seven hex digits, the way git abbreviates when it has room — display
 /// text only, never aimed at anything.
 fn short(sha: &str) -> String {
-    sha.chars().take(7).collect()
+    crate::short_sha(sha).to_string()
 }
 
 /// Builds the state from the three files' contents: `None` unless the log

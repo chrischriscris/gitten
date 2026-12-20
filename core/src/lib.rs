@@ -39,6 +39,7 @@ pub mod source;
 pub mod status;
 pub mod syntax;
 pub mod theme;
+pub mod time;
 pub mod view;
 pub mod worktrees;
 pub mod wrap;
@@ -523,6 +524,14 @@ pub fn parse_unified_diff(raw: &str) -> Vec<FileDiff> {
         });
     }
     files
+}
+
+/// The short sha a row shows: seven characters, git's own floor for `%h`,
+/// or the whole thing when it is shorter. One spelling for every client;
+/// each had its own `chars().take(7)`.
+pub fn short_sha(sha: &str) -> &str {
+    let end = sha.char_indices().nth(7).map_or(sha.len(), |(i, _)| i);
+    &sha[..end]
 }
 
 /// A hunk header split into the coordinates and the code around them:

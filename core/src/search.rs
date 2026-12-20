@@ -127,7 +127,7 @@ mod tests {
     fn commit(sha: &str, author: &str, subject: &str) -> Commit {
         Commit {
             sha: sha.into(),
-            short: sha.chars().take(7).collect(),
+            short: crate::short_sha(sha).to_string(),
             parents: Box::from(&[][..]),
             author: Arc::from(author),
             timestamp: 0,

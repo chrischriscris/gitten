@@ -520,7 +520,7 @@ fn desks(worktrees: &[Worktree], here: &[u8], trunk: Option<&str>) -> Vec<Desk> 
         .map(|w| {
             let name = match &w.branch {
                 Some(b) => String::from_utf8_lossy(b).into_owned(),
-                None => w.head.chars().take(7).collect(),
+                None => gitten_core::short_sha(&w.head).to_string(),
             };
             let kind = desk_kind(&name, trunk);
             Desk {

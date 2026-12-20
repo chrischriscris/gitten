@@ -64,7 +64,7 @@ impl Item<(Vec<u8>, bool)> for Row {
             (false, Some(branch)) => text.push_str(&String::from_utf8_lossy(branch)),
             (false, None) => {
                 text.push_str("(detached ");
-                text.push_str(&self.head.chars().take(7).collect::<String>());
+                text.push_str(gitten_core::short_sha(&self.head));
                 text.push(')');
             }
         }

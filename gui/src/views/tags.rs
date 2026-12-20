@@ -120,7 +120,7 @@ impl Tags {
         let mut rows = Vec::with_capacity(self.model.visible_len());
         for i in 0..self.model.visible_len() {
             if let Some(row) = self.model.row_at(i) {
-                let commit: SharedString = row.commit.chars().take(7).collect::<String>().into();
+                let commit: SharedString = gitten_core::short_sha(&row.commit).to_string().into();
                 let (detail, subject) = match (row.annotated, row.subject.as_deref()) {
                     (_, Some(subject)) => (SharedString::from(subject.to_string()), true),
                     (true, None) => (SharedString::from("(annotated, no message)"), false),
@@ -236,7 +236,7 @@ impl Tags {
             Some(row) => {
                 let mut text = row.name.to_string_lossy().into_owned();
                 text.push(' ');
-                text.push_str(&row.commit.chars().take(7).collect::<String>());
+                text.push_str(gitten_core::short_sha(&row.commit));
                 if let Some(subject) = &row.subject {
                     text.push(' ');
                     text.push_str(subject);

@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitten_app::dispatch::{Dispatched, dispatch};
 use gitten_app::refresh::{self, Reload, Reloaded};
@@ -116,8 +115,11 @@ impl GraphCache {
         let rows = assign_lanes(commits);
         self.lanes = lane_count(&rows);
         self.draws = plan(commits, &rows);
-        let now = unix_now();
-        self.dates = commits.iter().map(|c| rel_time(c.timestamp, now)).collect();
+        let now = gitten_app::clock::now();
+        self.dates = commits
+            .iter()
+            .map(|c| gitten_core::time::ago(c.timestamp, now))
+            .collect();
     }
 }
 
@@ -315,7 +317,14 @@ fn commit_row(s: &State, shown: usize) -> El {
         .focusable(true)
         .on_press(move |s: &mut State, _tx: &mut Tx| s.commits.go_to(shown))
         .child(graph)
-        .child(ui::words(short_sha(&c.sha), t::mono_small(), t::muted()).w(56.0));
+        .child(
+            ui::words(
+                gitten_core::short_sha(&c.sha).to_string(),
+                t::mono_small(),
+                t::muted(),
+            )
+            .w(56.0),
+        );
     let more = refs.len().saturating_sub(MAX_TAGS);
     for name in refs.into_iter().take(MAX_TAGS) {
         r = r.child(ui::tag(name, Tone::Info));
@@ -345,12 +354,6 @@ fn commit_row(s: &State, shown: usize) -> El {
 /// Branch tags a row shows before folding the rest into `+N`, so the subject
 /// keeps its room on a commit half the remote's branches point at.
 const MAX_TAGS: usize = 2;
-
-/// Seven characters, whatever `git log` abbreviated to: the column is sized
-/// for it, and git/git's ten would run into the subject.
-fn short_sha(sha: &str) -> String {
-    sha.chars().take(7).collect()
-}
 
 /// The local branch heads on this commit. `gitten_core::Commit` carries no ref
 /// names and the window loads no tags, so branches are the ref data there is.
@@ -491,7 +494,7 @@ fn detail_rail(s: &State) -> El {
         commit
             .parents
             .iter()
-            .map(|p| p.chars().take(7).collect::<String>())
+            .map(|p| gitten_core::short_sha(p).to_string())
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -502,7 +505,13 @@ fn detail_rail(s: &State) -> El {
                 ui::words(commit.sha.clone(), t::mono(), t::text_soft()).truncate(),
             ),
             ("Author", ui::ui(commit.author.to_string())),
-            ("Date", ui::ui(format_date(commit.timestamp))),
+            (
+                "Date",
+                ui::ui(gitten_core::time::date_time(
+                    commit.timestamp,
+                    gitten_app::clock::local_offset(commit.timestamp),
+                )),
+            ),
             (
                 "Parents",
                 ui::words(parents, t::mono_small(), t::text_soft()),
@@ -595,73 +604,4 @@ fn run(s: &mut State, command: &str) {
     if dispatch(s, command) == Dispatched::NotMine {
         s.notice = Some(format!("{command} is not available here"));
     }
-}
-
-// ------------------------------------------------------------------ the clock
-
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
-/// Compact relative age with a space before its unit: `now`, `3 h`, `2 d`,
-/// `5 w`, `1 y`. Future timestamps read as `now`.
-fn rel_time(timestamp: i64, now: i64) -> String {
-    let age = now - timestamp;
-    let (n, unit) = if age < 60 {
-        (0, "now")
-    } else {
-        let mins = age / 60;
-        if mins < 60 {
-            (mins, "m")
-        } else {
-            let hours = mins / 60;
-            if hours < 24 {
-                (hours, "h")
-            } else {
-                let days = hours / 24;
-                if days < 7 {
-                    (days, "d")
-                } else if days < 30 {
-                    (days / 7, "w")
-                } else if days < 365 {
-                    (days / 30, "mo")
-                } else {
-                    (days / 365, "y")
-                }
-            }
-        }
-    };
-    if unit == "now" {
-        "now".into()
-    } else {
-        format!("{n} {unit}")
-    }
-}
-
-/// Absolute timestamp in UTC as `YYYY-MM-DD HH:MM`.
-fn format_date(timestamp: i64) -> String {
-    let secs = timestamp.max(0);
-    let days = secs / 86_400;
-    let rem = secs % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
-}
-
-/// Howard Hinnant's `civil_from_days`: Unix day count to Gregorian calendar.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let y = y + if m <= 2 { 1 } else { 0 };
-    (y, m, d)
 }
