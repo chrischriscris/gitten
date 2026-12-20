@@ -233,7 +233,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     if let Some(review) = doc.get("review") {
         if let Some(table) = review.as_table() {
             for (key, value) in table {
-                if key != "topics" {
+                if key != "topics" && key != "bases" {
                     warn.push(format!("config: unknown review.{key}"));
                     continue;
                 }
@@ -242,8 +242,9 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
                         .map(|v| v.as_str().map(String::from))
                         .collect::<Option<Vec<_>>>()
                 }) {
+                    Some(args) if key == "bases" => host.review_bases = args,
                     Some(args) => host.topics = args,
-                    None => warn.push("config: review.topics expects an array of strings".into()),
+                    None => warn.push(format!("config: review.{key} expects an array of strings")),
                 }
             }
         } else {
@@ -785,9 +786,18 @@ pub fn dump(host: &Host) -> String {
     out.push_str("# A name only, never measured: diff rows keep `family` whatever this says.\n");
     out.push_str(&format!("chrome_family = {:?}\n\n", host.chrome_family));
 
-    out.push_str(
-        "[review]\n# Command reading the branch diff on stdin. Set to [] to disable Topic.\n",
-    );
+    out.push_str("[review]\n# Additional long-lived branches to compare against.\n");
+    out.push_str(&format!(
+        "bases = {}\n",
+        toml::Value::Array(
+            host.review_bases
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect()
+        )
+    ));
+    out.push_str("# Command reading the branch diff on stdin. Set to [] to disable Topic.\n");
     out.push_str(&format!(
         "topics = {}\n\n",
         toml::Value::Array(
@@ -1482,6 +1492,18 @@ mod tests {
         assert!(warn.is_empty(), "{warn:?}");
         assert_eq!(h.font.family, "Iosevka");
         assert_eq!(h.font.size, 16.0);
+    }
+
+    #[test]
+    fn review_bases_round_trip() {
+        let mut h = host();
+        assert_eq!(h.review_bases, ["staging", "develop", "dev"]);
+        assert!(apply(&mut h, "[review]\nbases=['release']").is_empty());
+        let text = dump(&h);
+        assert!(apply(&mut h, "[review]\nbases=[]").is_empty());
+        assert!(h.review_bases.is_empty());
+        assert!(apply(&mut h, &text).is_empty());
+        assert_eq!(h.review_bases, ["release"]);
     }
 
     #[test]

@@ -524,8 +524,8 @@ pub fn drift(ahead: u32, behind: u32) -> Option<String> {
 /// local copy, so a caller can still compare against `origin/<name>`.
 /// `None` when nothing says.
 ///
-/// One rule for every client: review's base, the map's spine and a desk's
-/// kind all ask the same question and must get the same answer.
+/// The map and desks use this directly. Review considers it first among
+/// its candidate bases.
 pub fn trunk(local: &[Branch], remote_head: Option<&str>) -> Option<String> {
     let has = |name: &str| local.iter().any(|b| b.name.as_bytes() == name.as_bytes());
     if let Some(head) = remote_head.filter(|h| has(h)) {
@@ -536,6 +536,38 @@ pub fn trunk(local: &[Branch], remote_head: Option<&str>) -> Option<String> {
         .find(|name| has(name))
         .map(str::to_string)
         .or_else(|| remote_head.map(str::to_string))
+}
+
+/// Existing long-lived branches in preference order, excluding HEAD.
+pub fn review_candidates(
+    trunk: Option<&str>,
+    extra: &[String],
+    local: &[Branch],
+    remotes: &[RemoteBranch],
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for name in trunk.into_iter().chain(extra.iter().map(String::as_str)) {
+        let branch = local.iter().find(|b| b.name.as_bytes() == name.as_bytes());
+        if !names.iter().any(|n| n == name)
+            && match branch {
+                Some(b) => !b.head,
+                None => remotes
+                    .iter()
+                    .any(|b| b.branch.as_bytes() == name.as_bytes()),
+            }
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// Fewest commits unique to HEAD. Input order breaks ties.
+pub fn pick_base(candidates: &[(String, u32)]) -> Option<&str> {
+    candidates
+        .iter()
+        .min_by_key(|(_, count)| count)
+        .map(|(name, _)| name.as_str())
 }
 
 /// Classifies the step from `before` (`HEAD@{1}`) to `after` (`HEAD@{0}`),
@@ -585,6 +617,42 @@ pub fn redo_selector(entries: &[ReflogEntry], head_sha: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_prefers_the_nearest_base() {
+        let mut bases = [
+            ("origin/master".into(), 5312),
+            ("origin/staging".into(), 124),
+        ];
+        assert_eq!(pick_base(&bases), Some("origin/staging"));
+        bases[0].1 = 124;
+        assert_eq!(pick_base(&bases), Some("origin/master"));
+        assert_eq!(pick_base(&[]), None);
+    }
+
+    #[test]
+    fn review_filters_names() {
+        let current = Branch {
+            name: RefName::from_bytes(b"dev"),
+            commit: String::new(),
+            upstream: None,
+            head: true,
+        };
+        let remote = |name: &str| RemoteBranch {
+            remote: RefName::from_bytes(b"origin"),
+            branch: RefName::from_bytes(name.as_bytes()),
+            commit: String::new(),
+        };
+        assert_eq!(
+            review_candidates(
+                Some("main"),
+                &["dev", "staging", "main", "gone"].map(String::from),
+                &[current],
+                &[remote("dev"), remote("main"), remote("staging")]
+            ),
+            ["main", "staging"]
+        );
+    }
 
     #[test]
     fn a_ref_name_keeps_its_bytes_like_a_path_does() {

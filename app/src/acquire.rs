@@ -596,6 +596,41 @@ pub fn branches(repo: &dyn Repo) -> Result<LoadedBranches, String> {
     })
 }
 
+/// Resolve Review's long-lived branches and count commits unique to HEAD.
+/// Prefer origin, then the first tracking ref. Keep unpublished local work.
+pub fn review_bases(repo: &dyn Repo, extra: &[String]) -> Vec<(String, u32)> {
+    let Ok(local) = repo.branches() else {
+        return Vec::new();
+    };
+    let remotes = repo.remote_branches().unwrap_or_default();
+    let trunk = gitten_core::refs::trunk(&local, repo.remote_head().ok().flatten().as_deref());
+    gitten_core::refs::review_candidates(trunk.as_deref(), extra, &local, &remotes)
+        .into_iter()
+        .filter_map(|name| {
+            let here = local.iter().find(|b| b.name.as_bytes() == name.as_bytes());
+            let remote = remotes
+                .iter()
+                .filter(|b| b.branch.as_bytes() == name.as_bytes())
+                .min_by_key(|b| b.remote.as_bytes() != b"origin");
+            let mut base = name;
+            if let Some(r) = remote {
+                let tracking = format!("{}/{}", r.remote.to_string_lossy(), base);
+                if here.is_none_or(|b| {
+                    b.commit == r.commit
+                        || matches!(
+                            repo.ahead_behind(tracking.as_bytes(), base.as_bytes()),
+                            Ok((0, _))
+                        )
+                }) {
+                    base = tracking;
+                }
+            }
+            let (ahead, _) = repo.ahead_behind(base.as_bytes(), b"HEAD").ok()?;
+            Some((base, ahead))
+        })
+        .collect()
+}
+
 /// Commits read per branch for the map's lanes and detail rail.
 const MAX_BRANCH_COMMITS: usize = 30;
 

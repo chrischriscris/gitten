@@ -162,8 +162,8 @@ pub struct State {
     pub head: Option<HeadState>,
     /// Local branches, with their upstreams' ahead/behind counts.
     pub local: Vec<Branch>,
-    /// Which branch is trunk, per `gitten_core::refs::trunk`: review's base,
-    /// the map's spine, the desk tab drawn as trunk.
+    /// Which branch is trunk, per `gitten_core::refs::trunk`: the map's
+    /// spine and the desk tab drawn as trunk.
     pub trunk: Option<String>,
     pub stashes: Vec<Stash>,
     pub diff: Option<ShownDiff>,

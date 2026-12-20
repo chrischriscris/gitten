@@ -115,6 +115,8 @@ pub struct Host {
     pub chrome_family: String,
     /// Reading guide command and its arguments. Empty disables Topic.
     pub topics: Vec<String>,
+    /// Additional long-lived branches to consider for Review.
+    pub review_bases: Vec<String>,
 }
 
 impl Default for Host {
@@ -141,6 +143,7 @@ impl Host {
             theme: Theme::dark(),
             themes: Themes::builtin(),
             font: Font::default(),
+            review_bases: ["staging", "develop", "dev"].map(String::from).to_vec(),
             topics: ["claude", "-p", "--model", "sonnet"]
                 .map(String::from)
                 .into(),

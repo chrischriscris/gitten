@@ -41,6 +41,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(picker);
         }
     }
+    if s.screen == Screen::Review {
+        root = screens::review::base_overlay(root, &s.review);
+    }
     root = root.child(titlebar(s, leading));
     if let Some(strip) = screens::strip(s) {
         root = root.child(strip);

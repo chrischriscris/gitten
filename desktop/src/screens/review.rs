@@ -1,4 +1,4 @@
-//! Review: a branch's changes before they go into main — grouped by kind,
+//! Review: a branch's changes against its selected base — grouped by kind,
 //! file, commit or topic, marked reviewed as you go, with the comments and
 //! destination for them in the right rail.
 //!
@@ -25,8 +25,8 @@ use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::tree::{self, RowKind, Tree};
 use rune::{
-    Anim, AnimExt, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, TextEdit, Tx, WakeKey,
-    col, el, icon, row, text_input,
+    Align, Anim, AnimExt, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, Side, TextEdit,
+    Tx, WakeKey, col, el, icon, row, text_input,
 };
 
 use crate::diff;
@@ -109,7 +109,8 @@ struct Rise {
 /// What the background read brings back.
 struct Loaded {
     fingerprint: u64,
-    trunk: String,
+    base: String,
+    candidates: Vec<(String, u32)>,
     files: Vec<FileDiff>,
     /// The same files through core's syntax and intraline passes, made on
     /// the worker.
@@ -124,7 +125,10 @@ type CommitBatch = Result<Vec<(CommitDiff, Prepared)>, &'static str>;
 /// not in `State`.
 #[derive(Default)]
 pub struct Model {
-    trunk: String,
+    choices: HashMap<Vec<u8>, String>,
+    menu: bool,
+    base: String,
+    candidates: Vec<(String, u32)>,
     files: Arc<Vec<FileDiff>>,
     fingerprint: u64,
     topics: Vec<Topic>,
@@ -136,8 +140,8 @@ pub struct Model {
     commit_rx: Option<Receiver<CommitBatch>>,
     commit_error: Option<&'static str>,
     loaded: bool,
-    loaded_head: Option<String>,
-    requested_head: Option<String>,
+    loaded_head: Option<HeadState>,
+    requested_head: Option<HeadState>,
     rx: Option<Receiver<Loaded>>,
     groups: Vec<Group>,
     reviewed: HashSet<HunkId>,
@@ -284,7 +288,9 @@ impl Model {
         // they named may not mean the same thing in the new files.
         self.leaving = None;
         self.rise = None;
-        self.trunk = loaded.trunk;
+        self.base = loaded.base;
+        self.candidates = loaded.candidates;
+        self.menu = false;
         self.commit_diffs.clear();
         self.painted.clear();
         self.painted_at.clear();
@@ -510,11 +516,11 @@ impl Model {
         cache.rows = rows;
     }
 
-    fn trunk_name(&self) -> &str {
-        if self.trunk.is_empty() {
-            "main"
+    fn base_name(&self) -> &str {
+        if self.base.is_empty() {
+            "—"
         } else {
-            &self.trunk
+            &self.base
         }
     }
 
@@ -967,26 +973,35 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     if s.screen == Screen::Review {
-        let head = head_commit(s);
-        let need = s.review.rx.is_none() && (!s.review.loaded || s.review.loaded_head != head);
+        let need = s.review.rx.is_none() && (!s.review.loaded || s.review.loaded_head != s.head);
         if need {
-            s.review.requested_head = head;
+            s.review.requested_head = s.head.clone();
             let host = s.host.clone();
-            let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
+            let choice = branch(&s.head)
+                .and_then(|key| s.review.choices.get(key))
+                .cloned();
             let (tx, rx) = std::sync::mpsc::channel();
             let wake = s.waker.clone();
             s.review.commit_error = None;
             s.review.commit_rx = Some(s.spawn_read(move |repo| {
-                let combined = load_review(repo, &host, trunk.clone());
+                let candidates = gitten_app::acquire::review_bases(repo, &host.review_bases);
+                let base = choice
+                    .filter(|c| candidates.iter().any(|(b, _)| b == c))
+                    .or_else(|| gitten_core::refs::pick_base(&candidates).map(str::to_owned))
+                    .unwrap_or_default();
+                let combined = load_review(repo, &host, base.clone(), candidates);
                 let count = combined.commits;
                 tx.send(combined).map_err(|_| "Review closed")?;
                 if let Some(wake) = wake {
                     wake();
                 }
+                if base.is_empty() {
+                    return Ok(Vec::new());
+                }
                 if count > COMMIT_LIMIT {
                     return Err("More than 100 commits");
                 }
-                load_commits(repo, &host, &trunk)
+                load_commits(repo, &host, &base)
             }));
             s.review.rx = Some(rx);
             changed = true;
@@ -995,16 +1010,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
-fn head_commit(s: &State) -> Option<String> {
-    match s.head.as_ref()? {
-        HeadState::Branch { commit, .. } => commit.clone(),
-        HeadState::Detached { commit } => Some(commit.clone()),
+fn branch(head: &Option<HeadState>) -> Option<&[u8]> {
+    match head.as_ref()? {
+        HeadState::Branch { name, .. } => Some(name.as_bytes()),
+        HeadState::Detached { .. } => None,
     }
 }
 
-fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, trunk: &str) -> CommitBatch {
+fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, base: &str) -> CommitBatch {
     let log = repo
-        .log_at(format!("{trunk}..HEAD").as_bytes(), COMMIT_LIMIT + 1)
+        .log_at(format!("{base}..HEAD").as_bytes(), COMMIT_LIMIT + 1)
         .map_err(|_| "Commit load failed")?;
     if log.len() > COMMIT_LIMIT {
         return Err("More than 100 commits");
@@ -1033,24 +1048,34 @@ fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, trunk: &str) -> Commit
     Ok(batch)
 }
 
-fn load_review(repo: &dyn gitten_git::Repo, host: &Host, trunk: String) -> Loaded {
+fn load_review(
+    repo: &dyn gitten_git::Repo,
+    host: &Host,
+    base: String,
+    candidates: Vec<(String, u32)>,
+) -> Loaded {
     let diff = Reload::Diff {
         source: DiffSource::Revspec {
-            arg: format!("{trunk}...HEAD"),
+            arg: format!("{base}...HEAD"),
         },
     };
-    let files = match refresh::load(&diff, repo, host, &Overrides::default()) {
-        Ok(Reloaded::Diff { files, .. }) => files,
-        _ => Vec::new(),
+    let files = if base.is_empty() {
+        Vec::new()
+    } else {
+        match refresh::load(&diff, repo, host, &Overrides::default()) {
+            Ok(Reloaded::Diff { files, .. }) => files,
+            _ => Vec::new(),
+        }
     };
-    let commits = repo
-        .ahead_behind(trunk.as_bytes(), b"HEAD")
-        .map(|(ahead, _)| ahead as usize)
-        .unwrap_or(0);
+    let commits = candidates
+        .iter()
+        .find(|(b, _)| b == &base)
+        .map_or(0, |(_, n)| *n as usize);
     let prepared = diff::prepare(&files, host);
     Loaded {
         fingerprint: topics::fingerprint(&files),
-        trunk,
+        base,
+        candidates,
         files,
         prepared,
         commits,
@@ -1058,6 +1083,64 @@ fn load_review(repo: &dyn gitten_git::Repo, host: &Host, trunk: String) -> Loade
 }
 
 // ------------------------------------------------------------------ strip
+
+/// Mount before the strip so Rune lifts the menu over the diff cards.
+pub fn base_overlay(mut root: El, m: &Model) -> El {
+    if m.menu {
+        let mut list = col().w_full();
+        for (i, (base, count)) in m.candidates.iter().enumerate() {
+            let chosen = base == &m.base;
+            let value = base.clone();
+            list = list.child(
+                row()
+                    .key(format!("review-base-{i}"))
+                    .w_full()
+                    .h(32.0)
+                    .px(8.0)
+                    .items_center()
+                    .radius(t::RADIUS_ROW)
+                    .hover_fill(t::row_on())
+                    .focusable(true)
+                    .on_press(move |s: &mut State, _: &mut Tx| {
+                        let m = &mut s.review;
+                        m.menu = false;
+                        if let Some(key) = branch(&m.loaded_head) {
+                            m.choices.insert(key.to_vec(), value.clone());
+                            m.loaded = false;
+                        }
+                    })
+                    .child(ui::ui(format!(
+                        "{base} · {}",
+                        ui::count(*count as usize, "commit")
+                    )))
+                    .child(ui::spring())
+                    .child(ui::words(
+                        if chosen { "✓" } else { "" },
+                        t::ui(),
+                        t::accent_text(),
+                    )),
+            );
+        }
+        root = root
+            .child(
+                el().key("review-base-backdrop")
+                    .w_full()
+                    .h_full()
+                    .anchored_backdrop("review-base")
+                    .on_press(|s: &mut State, _: &mut Tx| s.review.menu = false),
+            )
+            .child(
+                ui::floating("review-base-menu")
+                    .anchored_fit("review-base", Side::Bottom, Align::Start, 6.0)
+                    .w(280.0)
+                    .px(6.0)
+                    .py(6.0)
+                    .on_escape(|s: &mut State, _: &mut Tx| s.review.menu = false)
+                    .child(ui::bar(list.scroll(Default::default()).max_h(320.0))),
+            );
+    }
+    root
+}
 
 pub fn strip(s: &State) -> El {
     let m = &s.review;
@@ -1073,13 +1156,18 @@ pub fn strip(s: &State) -> El {
         ui::count(m.commits, "commit"),
         ui::count(m.files.len(), "file")
     );
-    shell::strip(s, false)
-        .child(
-            row()
-                .gap(5.0)
-                .child(ui::muted("into"))
-                .child(ui::mono(m.trunk_name().to_string())),
-        )
+    let strip = shell::strip(s, false);
+    let trigger = if m.candidates.is_empty() || branch(&m.loaded_head).is_none() || m.rx.is_some() {
+        ui::muted(format!("into {}", m.base_name()))
+    } else {
+        Button::new("review-base", format!("into {} ⌄", m.base))
+            .small()
+            .ghost()
+            .build()
+            .on_press(|s: &mut State, _: &mut Tx| s.review.menu = !s.review.menu)
+    };
+    strip
+        .child(trigger)
         .child(ui::muted(counts))
         .child(ui::spring())
         .child(ui::muted("reviewed"))
@@ -2112,7 +2200,11 @@ fn main_pane(s: &State) -> El {
         main = main
             .items_center()
             .justify_center()
-            .child(ui::muted(format!("no changes against {}", m.trunk_name())));
+            .child(ui::muted(if m.base.is_empty() {
+                "No review base".to_owned()
+            } else {
+                format!("no changes against {}", m.base_name())
+            }));
     } else if let Some(group) = m.group() {
         // One extra row while a marked card slides away: the snapshot
         // holds its old place (see `card_row`).
@@ -2543,7 +2635,12 @@ fn right_rail(s: &State) -> El {
         .child(option_card(
             m.target,
             Target::Merge,
-            "Merge into main",
+            &format!(
+                "Merge into {}",
+                m.base_name()
+                    .strip_prefix("origin/")
+                    .unwrap_or(m.base_name())
+            ),
             "undoable",
         ));
     rail = rail.child(options);
