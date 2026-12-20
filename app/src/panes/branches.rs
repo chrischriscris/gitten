@@ -26,7 +26,7 @@
 use crate::panes::list::{Item, List};
 use gitten_core::list;
 pub use gitten_core::refs::Target;
-use gitten_core::refs::{Branch, HeadState, RefName, RemoteBranch, Upstream};
+use gitten_core::refs::{self, Branch, HeadState, RefName, RemoteBranch, Upstream};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -289,8 +289,8 @@ pub fn delete_question(shown: &str) -> String {
 fn upstream_counts(u: &Upstream) -> (Option<String>, Option<String>, bool) {
     match (u.ahead, u.behind) {
         (Some(ahead), Some(behind)) => (
-            (ahead > 0).then(|| format!("↑{ahead}")),
-            (behind > 0).then(|| format!("↓{behind}")),
+            (ahead > 0).then(|| refs::ahead_text(ahead)),
+            (behind > 0).then(|| refs::behind_text(behind)),
             false,
         ),
         _ => (None, None, true),

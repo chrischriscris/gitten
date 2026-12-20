@@ -493,6 +493,20 @@ pub fn counted(n: usize, singular: &str, plural: &str) -> String {
     format!("{n} {}", if n == 1 { singular } else { plural })
 }
 
+/// `n` with a comma every three digits, `12,480`: a count a reader takes in
+/// at a glance rather than one they have to count the digits of.
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The sentence a two-press verb asks through the status line: what the
 /// second press spends, ending in the instruction — `"delete branch
 /// feature? press again to confirm"`. One wording for every armed verb, so
@@ -1014,5 +1028,14 @@ mod tests {
             (Sect::Remote, vec!["src/a.rs"]),
         ]);
         assert_eq!(count_distinct(&rows, |p| *p), 2);
+    }
+
+    #[test]
+    fn thousands_groups_by_three_from_the_right() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(12480), "12,480");
+        assert_eq!(thousands(1234567), "1,234,567");
     }
 }

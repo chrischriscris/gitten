@@ -65,10 +65,7 @@ pub fn section_row(label: &str, right: impl Into<String>) -> El {
 /// file name in full colour (`gui/src/` `view.rs`). A narrow column cuts
 /// the directory first: the name is what tells two rows apart.
 pub fn path(full: &str) -> El {
-    let (dir, name) = match full.rfind('/') {
-        Some(i) => full.split_at(i + 1),
-        None => ("", full),
-    };
+    let (dir, name) = gitten_core::path::split_dir_name(full);
     row()
         .min_w(0.0)
         .child(
@@ -100,20 +97,7 @@ pub fn count(n: usize, noun: &str) -> String {
         [.., c, b'y'] if !b"aeiou".contains(c) => format!("{}ies", &noun[..noun.len() - 1]),
         _ => format!("{noun}s"),
     };
-    format!("{} {plural}", thousands(n))
-}
-
-/// `82000` as `82,000`.
-pub fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    format!("{} {plural}", gitten_core::list::thousands(n))
 }
 
 // --------------------------------------------------------------- small marks

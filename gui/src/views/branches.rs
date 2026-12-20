@@ -162,8 +162,8 @@ pub struct Drift {
 pub(crate) fn drift(ahead: Option<u32>, behind: Option<u32>) -> Option<Drift> {
     let (up, down) = (ahead.unwrap_or(0), behind.unwrap_or(0));
     (up > 0 || down > 0).then(|| Drift {
-        up: SharedString::from(format!("↑{up}")),
-        down: SharedString::from(format!("↓{down}")),
+        up: SharedString::from(gitten_core::refs::ahead_text(up)),
+        down: SharedString::from(gitten_core::refs::behind_text(down)),
     })
 }
 

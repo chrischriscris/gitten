@@ -1043,7 +1043,7 @@ fn detail_rail(s: &State) -> El {
     } else {
         kind.fact().into_owned()
     };
-    let arrows = format!("↑{ahead} ↓{behind}");
+    let arrows = gitten_core::refs::drift(ahead, behind).unwrap_or_else(|| "even".into());
     let facts = ui::facts(
         &[
             ("Author", ui::words(author, t::ui(), t::text()).truncate()),

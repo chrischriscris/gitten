@@ -6,12 +6,12 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::clock;
 use gitten_app::refresh::{self, Reload, Reloaded};
+use gitten_core as core;
 use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
-use gitten_core::time;
-use gitten_core as core;
 use gitten_core::oplog::{Filter, Kind, Log, Row};
 use gitten_core::refs::ReflogEntry;
+use gitten_core::time;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
 
 use crate::state::{Screen, State};

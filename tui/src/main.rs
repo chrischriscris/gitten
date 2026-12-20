@@ -5186,25 +5186,9 @@ impl App {
                 _ => None,
             },
             "files" => match self.panes.get(pane) {
-                Some(Screens::Files { view, .. }) => {
-                    view.current_file().map(|file| match file.section {
-                        files::Section::Staged => DiffSource::Staged {
-                            path: file.path.clone(),
-                        },
-                        files::Section::Unstaged => DiffSource::Unstaged {
-                            path: file.path.clone(),
-                        },
-                        files::Section::Untracked => DiffSource::Untracked {
-                            path: file.path.clone(),
-                        },
-                        // A conflicted file's preview is its merging view:
-                        // the markers are the conflict, the stages are the
-                        // sides, and no diff of an index side says either.
-                        files::Section::Conflicts => DiffSource::Conflict {
-                            path: file.path.clone(),
-                        },
-                    })
-                }
+                Some(Screens::Files { view, .. }) => view
+                    .current_file()
+                    .map(|file| file.section.source(file.path.clone())),
                 _ => None,
             },
             "stashes" => match self.panes.get(pane) {

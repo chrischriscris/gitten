@@ -16,6 +16,7 @@
 use crate::panes::list::{Item, List};
 use gitten_core::groups::StageFraction;
 use gitten_core::list::{self, conflict_letters, Mark};
+use gitten_core::source::DiffSource;
 use gitten_core::status::{PathBytes, Status};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -164,6 +165,18 @@ impl Section {
             Section::Unstaged => "UNSTAGED",
             Section::Untracked => "UNTRACKED",
             Section::Conflicts => "CONFLICTS",
+        }
+    }
+
+    /// The read that previews a file listed here. A conflicted file's is its
+    /// merging view: the markers are the conflict and the stages its sides,
+    /// and no diff of an index side says either.
+    pub fn source(self, path: PathBytes) -> DiffSource {
+        match self {
+            Section::Staged => DiffSource::Staged { path },
+            Section::Unstaged => DiffSource::Unstaged { path },
+            Section::Untracked => DiffSource::Untracked { path },
+            Section::Conflicts => DiffSource::Conflict { path },
         }
     }
 

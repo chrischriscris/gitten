@@ -538,18 +538,10 @@ impl DevShell {
         }
         // Conflicts render through their own markers presentation, not a
         // diff — Phase 2 leaves the center on the last file.
-        let source = match section {
-            views::files::Section::Staged => {
-                gitten_core::source::DiffSource::Staged { path: path.clone() }
-            }
-            views::files::Section::Unstaged => {
-                gitten_core::source::DiffSource::Unstaged { path: path.clone() }
-            }
-            views::files::Section::Untracked => {
-                gitten_core::source::DiffSource::Untracked { path: path.clone() }
-            }
-            views::files::Section::Conflicts => return,
-        };
+        if section == views::files::Section::Conflicts {
+            return;
+        }
+        let source = section.source(path.clone());
         let Some((_, repo)) = self.repo.clone() else {
             return;
         };

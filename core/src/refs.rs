@@ -497,6 +497,28 @@ pub enum UndoKind {
     Move { selector: String },
 }
 
+/// `↑n`: commits this side has that the other lacks.
+pub fn ahead_text(n: u32) -> String {
+    format!("↑{n}")
+}
+
+/// `↓n`: commits the other side has that this one lacks.
+pub fn behind_text(n: u32) -> String {
+    format!("↓{n}")
+}
+
+/// `↑a ↓b` with a zero side left out, or `None` when the two are even. The
+/// one spelling of how far apart two refs are, so a desk, a branch row and
+/// the map say it the same way.
+pub fn drift(ahead: u32, behind: u32) -> Option<String> {
+    match (ahead, behind) {
+        (0, 0) => None,
+        (a, 0) => Some(ahead_text(a)),
+        (0, b) => Some(behind_text(b)),
+        (a, b) => Some(format!("{} {}", ahead_text(a), behind_text(b))),
+    }
+}
+
 /// Which local branch is trunk: the one the remote's HEAD names, when it is
 /// here; else `main`, else `master`; else the remote's choice even with no
 /// local copy, so a caller can still compare against `origin/<name>`.
@@ -862,5 +884,13 @@ mod tests {
             Some("trunk")
         );
         assert_eq!(trunk(&local(&["x"]), None), None);
+    }
+
+    #[test]
+    fn drift_leaves_out_a_zero_side_and_says_nothing_when_even() {
+        assert_eq!(drift(0, 0), None);
+        assert_eq!(drift(2, 0).as_deref(), Some("↑2"));
+        assert_eq!(drift(0, 3).as_deref(), Some("↓3"));
+        assert_eq!(drift(1, 4).as_deref(), Some("↑1 ↓4"));
     }
 }

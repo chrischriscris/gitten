@@ -9,6 +9,7 @@
 
 use gitten_app::act;
 use gitten_app::panes::files::{Entry, Section};
+use gitten_core::refs;
 use gitten_core::theme::Theme;
 use rune::{El, Key, KeyEvent, Tx, col, el, row, text_input};
 
@@ -51,7 +52,7 @@ pub fn strip(s: &State) -> El {
     let behind = upstream.and_then(|u| u.behind).unwrap_or(0);
     let pull = preview::wire(
         Button::new("pull", "Pull")
-            .detail(format!("↓{behind}"))
+            .detail(refs::behind_text(behind))
             .halo(preview::is_open(s, preview::Kind::Pull))
             .build()
             .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.pull")),
@@ -59,7 +60,7 @@ pub fn strip(s: &State) -> El {
     );
     let push = preview::wire(
         Button::new("push", "Push")
-            .detail(format!("↑{ahead}"))
+            .detail(refs::ahead_text(ahead))
             .keys("⇧⌘P")
             .halo(preview::is_open(s, preview::Kind::Push))
             .build()
@@ -84,10 +85,7 @@ pub fn body(s: &State) -> El {
 fn arrows(ahead: Option<u32>, behind: Option<u32>) -> String {
     match (ahead, behind) {
         (None, _) | (_, None) => "gone".into(),
-        (Some(0), Some(0)) => "even".into(),
-        (Some(a), Some(0)) => format!("↑{a}"),
-        (Some(0), Some(b)) => format!("↓{b}"),
-        (Some(a), Some(b)) => format!("↑{a} ↓{b}"),
+        (Some(a), Some(b)) => refs::drift(a, b).unwrap_or_else(|| "even".into()),
     }
 }
 

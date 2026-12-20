@@ -420,10 +420,11 @@ impl State {
             return;
         };
         let path = file.path.clone();
+        // No merging view here yet, so a conflicted file shows its
+        // working-tree side, markers and all.
         let source = match file.section {
-            files::Section::Staged => DiffSource::Staged { path },
-            files::Section::Untracked => DiffSource::Untracked { path },
-            files::Section::Unstaged | files::Section::Conflicts => DiffSource::Unstaged { path },
+            files::Section::Conflicts => DiffSource::Unstaged { path },
+            section => section.source(path),
         };
         if self.diff.as_ref().is_some_and(|d| d.source == source) {
             return;
