@@ -669,6 +669,9 @@ fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
     let id = item.id.clone();
     row()
         .key(format!("hunk-row-{}", item.index))
+        // Marking it reviewed moves the row to the Reviewed group.
+        .matched(format!("hunk-row-{}", item.index))
+        .matched_motion(t::motion::MOVE)
         .w_full()
         .pl(26.0)
         .pr(10.0)
@@ -762,7 +765,7 @@ fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
     if item.kind == Kind::Moved {
         return moved_card(m, item, reviewed, mark, theme);
     }
-    let mut card = ui::card(format!("hunk-{}", item.index)).child(
+    let card = ui::card(format!("hunk-{}", item.index)).child(
         ui::card_head()
             .child(ui::path(&item.path))
             .child(
@@ -774,10 +777,15 @@ fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
             .child(ui::spring())
             .child(reviewed_button(item, reviewed, mark)),
     );
-    if !reviewed {
-        card = card.children(painted_lines(m, item, theme));
-    }
-    card
+    // The lines fold away rather than vanish, so the card shrinks to its
+    // head where the eye already is.
+    card.child(
+        col()
+            .key(format!("hunk-{}-body", item.index))
+            .w_full()
+            .animated_height_auto(!reviewed, t::motion::FOLD)
+            .children(painted_lines(m, item, theme)),
+    )
 }
 
 fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Theme) -> El {

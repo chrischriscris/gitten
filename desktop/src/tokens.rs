@@ -446,6 +446,27 @@ pub fn use_theme(theme: &Theme) {
     PALETTE.with(|p| p.set(Palette::of(theme)));
 }
 
+// ------------------------------------------------------------------ motion
+
+/// What moves, and on which of Rune's springs. Every motion here shows where
+/// something went: a row to its new list, a pill to its new segment, a
+/// popover out of its button. Nothing moves at rest, so none of it costs a
+/// frame while the window is idle.
+pub mod motion {
+    use rune::Spring;
+    use rune::tok::motion as m;
+
+    /// A selection pill sliding to the segment just picked.
+    pub const SLIDE: Spring = m::SNAP;
+    /// A row leaving one list for another: a staged file, a reviewed hunk.
+    pub const MOVE: Spring = m::REFLOW;
+    /// A hunk's lines folding away once it is reviewed, or opening again.
+    pub const FOLD: Spring = m::SNAP;
+    /// A popover opening out of its button, and closing back into it.
+    pub const OPEN: Spring = m::MORPH;
+    pub const CLOSE: Spring = m::MORPH_EXIT;
+}
+
 // ------------------------------------------------------------------ sizes
 
 /// Title bar with the desk tabs.

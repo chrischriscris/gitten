@@ -8,7 +8,7 @@
 //! segments need a press handler.
 
 use rune::tok::TextStyle;
-use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Transition, Tx, col, el, icon, row, text};
 
 use crate::state::State;
 use crate::tokens as t;
@@ -400,34 +400,55 @@ pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
 /// A segmented control: the view switch, a filter, a group-by. `pick` runs
 /// with the segment's index when one is pressed.
 pub fn segmented(key: &str, items: &[&str], selected: usize, pick: fn(&mut State, usize)) -> El {
-    let mut well = row()
-        .key(key.to_string())
+    // Two rows laid out alike: the pill's behind, the labels' in front. One
+    // pill per control, matched across slots, so picking another segment
+    // slides it there; in a row of its own it flies under every label.
+    let slot = |i: usize, item: &str, color: Color| {
+        el().key(format!("{key}-{i}"))
+            .h(t::SEGMENT_H)
+            .px(12.0)
+            .items_center()
+            .justify_center()
+            .child(words(item.to_string(), t::ui(), color))
+    };
+    let mut pills = row()
+        .key(format!("{key}-pills"))
         .gap(2.0)
+        .absolute(2.0, 2.0);
+    let mut labels = row().key(format!("{key}-labels")).gap(2.0);
+    for (i, item) in items.iter().enumerate() {
+        let on = i == selected;
+        let mut under = slot(i, item, Color::TRANSPARENT).key(format!("{key}-slot-{i}"));
+        if on {
+            under = under.child(
+                el().key(format!("{key}-pill"))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(t::RADIUS_SEGMENT)
+                    .fill(t::on())
+                    .matched(format!("{key}-pill"))
+                    .matched_in_place()
+                    .matched_motion(t::motion::SLIDE),
+            );
+        }
+        pills = pills.child(under);
+        labels = labels.child(
+            slot(i, item, if on { t::text_strong() } else { t::idle() })
+                .radius(t::RADIUS_SEGMENT)
+                .focusable(true)
+                .on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i)),
+        );
+    }
+    row()
+        .key(key.to_string())
         .px(2.0)
         .py(2.0)
         .radius(9.0)
         .fill(t::well())
-        .border(1.0, hex_well_line());
-    for (i, item) in items.iter().enumerate() {
-        let on = i == selected;
-        well = well.child(
-            el().key(format!("{key}-{i}"))
-                .h(t::SEGMENT_H)
-                .px(12.0)
-                .items_center()
-                .justify_center()
-                .radius(t::RADIUS_SEGMENT)
-                .fill(if on { t::on() } else { Color::TRANSPARENT })
-                .focusable(true)
-                .on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i))
-                .child(words(
-                    *item,
-                    t::ui(),
-                    if on { t::text_strong() } else { t::idle() },
-                )),
-        );
-    }
-    well
+        .border(1.0, hex_well_line())
+        .child(pills)
+        .child(labels)
 }
 
 fn hex_well_line() -> Color {
@@ -479,6 +500,13 @@ pub fn card_head() -> El {
 pub fn floating(key: impl Into<String>) -> El {
     col()
         .key(key.into())
+        // Out of its button: a little scale and lift, on a crisp fade.
+        .transition(
+            Transition::scale(0.96)
+                .combined(Transition::offset(0.0, -4.0))
+                .combined(Transition::opacity()),
+        )
+        .transition_motion(t::motion::OPEN, t::motion::CLOSE)
         .radius(t::RADIUS_POPOVER)
         .fill(t::popover())
         .border(1.0, t::line_float())

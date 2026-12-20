@@ -162,6 +162,10 @@ pub struct State {
     wave: u64,
     latest: std::collections::HashMap<&'static str, u64>,
     pub loading: usize,
+    /// A write the reader asked for finished, so the files it moved should
+    /// move on screen too. Rune applies a commit nothing in the window caused
+    /// at once; this is what says the next files answer was caused.
+    animate_files: bool,
     landed_tx: Sender<Landed>,
     landed_rx: Receiver<Landed>,
     waker: Option<Waker>,
@@ -257,6 +261,7 @@ impl State {
             wave: 0,
             latest: Default::default(),
             loading: 0,
+            animate_files: false,
             landed_tx,
             landed_rx,
             waker: None,
@@ -531,7 +536,7 @@ pub fn setup(s: &mut State, waker: Waker) {
 
 /// Every frame: fold in finished writes and landed reads. True keeps the
 /// loop polling while anything is still in flight.
-pub fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     while let Some(event) = s.runner.try_next() {
         if let JobEvent::Finished {
@@ -542,6 +547,7 @@ pub fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
         } = event
         {
             s.pending_jobs = s.pending_jobs.saturating_sub(1);
+            s.animate_files = true;
             match outcome {
                 Ok(()) => {
                     if name == "commit" && s.pending_commit {
@@ -564,6 +570,10 @@ pub fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
     while let Ok((wave, reload, answer, prepared)) = s.landed_rx.try_recv() {
         s.loading = s.loading.saturating_sub(1);
         if s.latest.get(slot(&reload)) == Some(&wave) {
+            if s.animate_files && matches!(reload, Reload::Files { .. }) {
+                s.animate_files = false;
+                tx.animated();
+            }
             s.land(reload, answer, prepared);
             changed = true;
         }

@@ -158,6 +158,9 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
             section_slug(file.section),
             file.path_text
         ))
+        // Matched by path, so staging flies the row from Unstaged to Staged.
+        .matched(format!("file:{}", file.path_text))
+        .matched_motion(t::motion::MOVE)
         .w_full()
         .h(32.0)
         .px(8.0)
