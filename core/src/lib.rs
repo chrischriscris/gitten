@@ -26,6 +26,7 @@ pub mod host;
 pub mod list;
 pub mod markdown;
 pub mod operation;
+pub mod oplog;
 pub mod patch;
 pub mod patchclip;
 pub mod path;

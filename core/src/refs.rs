@@ -452,6 +452,22 @@ pub struct ReflogEntry {
     pub time: Option<i64>,
 }
 
+/// Splits a checkout's reflog subject, `checkout: moving from X to Y`, into
+/// where HEAD came from and where it landed. Git always writes both sides; a
+/// truncated or hand-written message with no ` to ` still returns its
+/// remainder as the `from` side, so walking a checkout back keeps whatever
+/// the message named rather than losing it.
+///
+/// Shared by the operations log and [`undo_for`] so the two cannot disagree
+/// about what a checkout line means.
+pub fn checkout_move(message: &str) -> Option<(&str, Option<&str>)> {
+    let rest = message.strip_prefix("checkout: moving from ")?;
+    Some(match rest.split_once(" to ") {
+        Some((from, to)) => (from, Some(to)),
+        None => (rest, None),
+    })
+}
+
 // ------------------------------------------------------------------ undo/redo
 
 /// The reflog message our own undo writes through `update-ref -m`, so a
@@ -508,13 +524,11 @@ pub fn trunk(local: &[Branch], remote_head: Option<&str>) -> Option<String> {
 /// because git's abbreviations are unique prefixes — equal text is the
 /// same object.
 pub fn undo_for(before: &ReflogEntry, after: &ReflogEntry) -> Option<UndoKind> {
-    const PREFIX: &str = "checkout: moving from ";
-    if let Some(rest) = after.message.strip_prefix(PREFIX) {
+    if let Some((from, _)) = checkout_move(&after.message) {
         // Checkouts always classify, even onto the same commit: switching
         // branches without moving the sha still changed where the keyboard
         // is, and only checking the old branch back out walks that back.
         // (A no-op checkout writes no entry, so one that exists moved.)
-        let from = rest.split(" to ").next().unwrap_or(rest);
         return Some(UndoKind::Checkout {
             from: from.to_string(),
         });
