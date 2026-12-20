@@ -11,8 +11,11 @@
 //! The colouring is done once, when a diff lands (`paint`), not per frame:
 //! a row on screen is a refcount bump on text and spans that already exist.
 
+use crate::state::State;
+use gitten_core::align::{Slot, align};
 use gitten_core::markdown::{Bar, DocRow, Document, Furniture, Layout};
-use gitten_core::wrap::Word;
+use gitten_core::wrap::{Word, Wrapped};
+use rune::{Align, KeyEvent, Side, Tx, col};
 use std::rc::Rc;
 
 use gitten_core::host::Host;
@@ -42,15 +45,23 @@ pub struct File {
     pub dels: usize,
     pub moved: usize,
     pub hunks: Vec<Hunk>,
+    flow: Option<(bool, usize, &'static str)>,
     document: Option<Document>,
 }
 
 pub struct Hunk {
     pub header: String,
-    source: Vec<Line>,
-    rendered: Vec<Line>,
+    raw: Vec<prepared::Line>,
+    slots: Vec<Slot>,
+    source: Vec<Row>,
+    rendered: Vec<Row>,
     pub rendering: bool,
     height: f32,
+}
+
+pub enum Row {
+    Unified(Line),
+    Split(Option<Line>, Option<Line>),
 }
 
 /// One row's worth of drawing, resolved against the theme.
@@ -73,8 +84,7 @@ pub struct Line {
 
 /// Colours a prepared diff with `theme`. On the UI thread, once per diff
 /// and theme: `Rc` text and spans are what make a row free to redraw.
-pub fn paint(prepared: &Prepared, theme: &Theme, width: f32) -> Vec<File> {
-    let mut buf: Vec<Run> = Vec::new();
+pub fn paint(prepared: &Prepared, host: &Host, width: f32) -> Vec<File> {
     prepared
         .files
         .iter()
@@ -90,6 +100,7 @@ pub fn paint(prepared: &Prepared, theme: &Theme, width: f32) -> Vec<File> {
                 Some("md" | "markdown" | "mdx")
             );
             let mut painted = File {
+                flow: None,
                 document: markdown.then(|| {
                     let mut doc = Document::new(Layout::monospaced());
                     doc.push(file.clone());
@@ -107,22 +118,20 @@ pub fn paint(prepared: &Prepared, theme: &Theme, width: f32) -> Vec<File> {
                         rendered: Vec::new(),
                         rendering: markdown,
                         height: 0.,
-                        source: hunk
-                            .lines
-                            .iter()
-                            .map(|line| paint_line(line, theme, &mut buf, None))
-                            .collect(),
+                        raw: hunk.lines.clone(),
+                        slots: Vec::new(),
+                        source: Vec::new(),
                     })
                     .collect(),
             };
-            painted.reflow(width, theme);
+            painted.reflow(width, host);
             painted
         })
         .collect()
 }
 
 impl Hunk {
-    pub fn lines(&self) -> &[Line] {
+    pub fn lines(&self) -> &[Row] {
         if self.rendering {
             &self.rendered
         } else {
@@ -141,7 +150,65 @@ impl File {
     pub fn markdown(&self) -> bool {
         self.document.is_some()
     }
-    pub fn reflow(&mut self, width: f32, theme: &Theme) {
+    pub fn reflow(&mut self, width: f32, host: &Host) {
+        let theme = &host.theme;
+        let wrap = host.wrap.current();
+        let split = host.layout == "split";
+        let space = if split {
+            width * 0.5 - 62.
+        } else {
+            width - 106.
+        };
+        let cols = if width <= 0. || !wrap.breaks_lines() {
+            0
+        } else {
+            ((space - 6.) / t::md_cell(t::code().size)).max(1.) as usize
+        };
+        let key = (split, cols, wrap.name());
+        if self.flow != Some(key) {
+            self.flow = Some(key);
+            let mut buf = Vec::new();
+            for h in &mut self.hunks {
+                let lines = &h.raw;
+                let wrapped = if cols == 0 {
+                    Wrapped::default()
+                } else {
+                    Wrapped::build(lines.iter().map(|l| (l.text.as_ref(), cols)), wrap)
+                };
+                h.source.clear();
+                let mut cell = |i: usize, seg: usize| {
+                    let l = &lines[i];
+                    paint_line(
+                        l,
+                        theme,
+                        &mut buf,
+                        Segment::Source(wrapped.range(i, seg, &l.text), seg),
+                    )
+                };
+                if split {
+                    if h.slots.is_empty() {
+                        h.slots = align(&lines.iter().map(|l| l.kind).collect::<Vec<_>>());
+                    }
+                    for slot in &h.slots {
+                        let left = slot.left().map(|i| i as usize);
+                        let right = slot.right().map(|i| i as usize);
+                        let count = |i: Option<usize>| i.map_or(0, |i| wrapped.rows(i));
+                        for seg in 0..count(left).max(count(right)) {
+                            let mut side = |i: Option<usize>| {
+                                i.filter(|&i| seg < wrapped.rows(i)).map(|i| cell(i, seg))
+                            };
+                            h.source.push(Row::Split(side(left), side(right)));
+                        }
+                    }
+                } else {
+                    for i in 0..lines.len() {
+                        for seg in 0..wrapped.rows(i) {
+                            h.source.push(Row::Unified(cell(i, seg)));
+                        }
+                    }
+                }
+            }
+        }
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -167,14 +234,14 @@ impl File {
             index += 1; // hunk header
             h.rendered.clear();
             h.height = 0.;
-            for _ in &h.source {
+            for _ in &h.raw {
                 let Some(DocRow::Line { line, .. }) = doc.row(index) else {
                     unreachable!()
                 };
                 for seg in 0..doc.rows(index) {
-                    let row = paint_line(line, theme, &mut buf, Some((doc, index, seg)));
+                    let row = paint_line(line, theme, &mut buf, Segment::Document(doc, index, seg));
                     h.height += row.style.line_height;
-                    h.rendered.push(row);
+                    h.rendered.push(Row::Unified(row));
                 }
                 index += 1;
             }
@@ -182,16 +249,22 @@ impl File {
     }
 }
 
+enum Segment<'a> {
+    Source(std::ops::Range<usize>, usize),
+    Document(&'a Document, usize, usize),
+}
+
 fn paint_line(
     line: &prepared::Line,
     theme: &Theme,
     buf: &mut Vec<Run>,
-    segment: Option<(&Document, usize, usize)>,
+    segment: Segment<'_>,
 ) -> Line {
     let (surface, _) = surfaces(line.kind, line.moved);
     let (_, plain, _) = theme.diff.line_colors(line.kind, line.moved);
+    let rendered = matches!(segment, Segment::Document(..));
     let (text, at, tokens, spans, furniture, continuation, rule_after) = match segment {
-        Some((doc, i, seg)) => (
+        Segment::Document(doc, i, seg) => (
             doc.text(i).unwrap(),
             doc.range(i, seg),
             doc.tokens(i),
@@ -200,13 +273,13 @@ fn paint_line(
             seg > 0,
             doc.rule_after(i, seg),
         ),
-        None => (
+        Segment::Source(range, seg) => (
             line.text.as_ref(),
-            0..line.text.len(),
+            range,
             line.tokens.as_ref(),
             line.spans.as_ref(),
             Furniture::default(),
-            false,
+            seg > 0,
             false,
         ),
     };
@@ -247,7 +320,7 @@ fn paint_line(
         furniture,
         continuation,
         rule_after,
-        style: if segment.is_some() {
+        style: if rendered {
             t::md_style(furniture)
         } else {
             t::code()
@@ -273,7 +346,27 @@ fn sign(kind: LineKind, theme: &Theme) -> (&'static str, Color) {
 
 /// One diff row on the design's grid: old number, new number, sign, text.
 /// `selected` draws the bar the selection toolbar hangs from.
-pub fn line(l: &Line, theme: &Theme, selected: bool) -> El {
+pub fn line(l: &Row, theme: &Theme, selected: bool) -> El {
+    match l {
+        Row::Unified(l) => cell(l, theme, selected, None),
+        Row::Split(left, right) => {
+            let pane = |line: &Option<Line>, old| {
+                el().flex_basis(0.)
+                    .grow(1.)
+                    .min_w(0.)
+                    .h_full()
+                    .children(line.as_ref().map(|l| cell(l, theme, selected, Some(old))))
+            };
+            row()
+                .w_full()
+                .h(t::LINE_H)
+                .child(pane(left, true))
+                .child(el().w(1.).h_full().fill(t::line()))
+                .child(pane(right, false))
+        }
+    }
+}
+fn cell(l: &Line, theme: &Theme, selected: bool, old: Option<bool>) -> El {
     let num = |n: &Option<Rc<str>>| {
         el().w(44.0).pr(10.0).justify_end().children(
             n.as_ref()
@@ -311,8 +404,8 @@ pub fn line(l: &Line, theme: &Theme, selected: bool) -> El {
         .w_full()
         .h(l.style.line_height)
         .items_center()
-        .child(num(&l.old_no))
-        .child(num(&l.new_no))
+        .children((old != Some(false)).then(|| num(&l.old_no)))
+        .children((old != Some(true)).then(|| num(&l.new_no)))
         .child(
             el().w(18.).child(
                 rune::text(if l.continuation { "" } else { glyph })
@@ -347,26 +440,185 @@ pub fn fold(text: &str, theme: &Theme) -> El {
 mod tests {
     use super::*;
     #[test]
+    fn split_wrap_keeps_pairs_in_sync_through_resize() {
+        let files = gitten_core::parse_unified_diff(
+            "diff --git a/a.rs b/a.rs\n@@ -1,2 +1,2 @@\n-let old = 1;\n+let updated = some_very_long_function_call_with_a_long_argument(42);\n end\n",
+        );
+        let mut host = Host::new();
+        host.layout = "split".into();
+        host.wrap.select("word");
+        let mut painted = paint(&prepare(&files, &host), &host, 500.);
+        let file = &mut painted[0];
+        let rows = file.hunks[0].lines();
+        assert!(rows.len() > 2);
+        let Row::Split(Some(old), Some(new)) = &rows[0] else {
+            panic!()
+        };
+        assert!(old.old_no.is_some() && new.new_no.is_some());
+        for row in &rows[1..rows.len() - 1] {
+            let Row::Split(None, Some(new)) = row else {
+                panic!()
+            };
+            assert!(new.new_no.is_none());
+        }
+        file.reflow(2000., &host);
+        assert_eq!(file.hunks[0].lines().len(), 2);
+        file.reflow(500., &host);
+        host.wrap.select("off");
+        file.reflow(500., &host);
+        assert_eq!(file.hunks[0].lines().len(), 2);
+    }
+
+    fn unified(r: &Row) -> &Line {
+        let Row::Unified(l) = r else { panic!() };
+        l
+    }
+    #[test]
     fn markdown_height_tracks_the_painted_segments_and_source_switch() {
         let files = gitten_core::parse_unified_diff(
             "diff --git a/a.md b/a.md\n@@ -0,0 +1,2 @@\n+## A **change**\n+- a long list item with enough words to wrap at a narrow width\n",
         );
-        let host = Host::new();
-        let mut painted = paint(&prepare(&files, &host), &host.theme, 800.);
+        let mut host = Host::new();
+        host.wrap.select("off");
+        let mut painted = paint(&prepare(&files, &host), &host, 800.);
         let file = &mut painted[0];
         let wide = file.hunks[0].height();
-        assert_eq!(&*file.hunks[0].lines()[0].text, "A change");
+        assert_eq!(&*unified(&file.hunks[0].lines()[0]).text, "A change");
         assert!(wide > 2. * t::LINE_H);
-        file.reflow(290., &host.theme);
+        file.reflow(290., &host);
         let h = &mut file.hunks[0];
         assert!(h.height() > wide);
         assert_eq!(
             h.height(),
-            h.lines().iter().map(|l| l.style.line_height).sum::<f32>()
+            h.lines()
+                .iter()
+                .map(|l| unified(l).style.line_height)
+                .sum::<f32>()
         );
-        assert!(h.lines().last().unwrap().new_no.is_none());
+        assert!(unified(h.lines().last().unwrap()).new_no.is_none());
         h.rendering = false;
         assert_eq!(h.height(), 2. * t::LINE_H);
-        assert_eq!(&*h.lines()[0].text, "## A **change**");
+        assert_eq!(&*unified(&h.lines()[0]).text, "## A **change**");
     }
+}
+
+fn refresh(s: &mut State) {
+    s.review.reflow(&s.host);
+    if let Some(d) = &mut s.diff {
+        for file in &mut d.painted {
+            file.reflow(s.changes.width, &s.host);
+        }
+    }
+}
+
+pub fn reload(s: &mut State) {
+    s.review.invalidate_paint();
+    s.diff = None;
+    s.show_current_file();
+}
+
+fn layout(s: &mut State, i: usize) {
+    s.host.layout = if i == 1 { "split" } else { "unified" }.into();
+    refresh(s);
+}
+
+pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
+    match crate::keys::command(s, "diff", ev) {
+        Some("diff.cycle-layout") => layout(s, usize::from(s.host.layout != "split")),
+        Some("diff.cycle-wrap") => {
+            let w = &mut s.host.wrap;
+            w.select(w.names()[(w.selected_index() + 1) % w.len()]);
+            refresh(s);
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub fn controls(s: &State) -> El {
+    let on = s.host.wrap.current().breaks_lines();
+    row()
+        .items_center()
+        .gap(6.)
+        .child(ui::segmented(
+            "diff-layout",
+            &["Unified", "Split"],
+            usize::from(s.host.layout == "split"),
+            layout,
+        ))
+        .child(
+            ui::chip("Wrap", on)
+                .key("diff-wrap")
+                .focusable(true)
+                .on_press(|s: &mut State, _: &mut Tx| {
+                    let w = &mut s.host.wrap;
+                    if w.current().breaks_lines() {
+                        s.changes.last_wrap = Some(w.selected());
+                        w.select("off");
+                    } else {
+                        w.select(s.changes.last_wrap.unwrap_or("word"));
+                    }
+                    refresh(s);
+                }),
+        )
+        .child(
+            ui::Button::new("diff-algorithm", format!("{} ⌄", s.host.differ.selected()))
+                .small()
+                .ghost()
+                .build()
+                .on_press(|s: &mut State, _: &mut Tx| {
+                    s.changes.algorithm_menu = !s.changes.algorithm_menu
+                }),
+        )
+}
+
+pub fn overlay(root: El, s: &State) -> El {
+    if !s.changes.algorithm_menu {
+        return root;
+    }
+    let mut list = col().w_full();
+    for name in s.host.differ.names() {
+        list = list.child(
+            row()
+                .key(format!("diff-algorithm-{name}"))
+                .w_full()
+                .h(32.)
+                .px(8.)
+                .items_center()
+                .radius(t::RADIUS_ROW)
+                .hover_fill(t::row_on())
+                .focusable(true)
+                .child(ui::ui(name))
+                .child(ui::spring())
+                .children(
+                    (name == s.host.differ.selected())
+                        .then(|| ui::words("✓", t::ui(), t::accent_text())),
+                )
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    s.changes.algorithm_menu = false;
+                    if s.changes.overrides.algorithm.as_deref() != Some(name)
+                        && s.host.differ.select(name)
+                    {
+                        s.changes.overrides = gitten_core::differ::Overrides::algorithm(name);
+                        reload(s);
+                    }
+                }),
+        );
+    }
+    root.child(
+        el().key("diff-algorithm-backdrop")
+            .w_full()
+            .h_full()
+            .anchored_backdrop("diff-algorithm")
+            .on_press(|s: &mut State, _: &mut Tx| s.changes.algorithm_menu = false),
+    )
+    .child(
+        ui::floating("diff-algorithm-menu")
+            .anchored_fit("diff-algorithm", Side::Bottom, Align::Start, 6.)
+            .w(180.)
+            .px(6.)
+            .py(6.)
+            .on_escape(|s: &mut State, _: &mut Tx| s.changes.algorithm_menu = false)
+            .child(ui::bar(list.scroll(Default::default()).max_h(320.))),
+    )
 }

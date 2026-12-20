@@ -379,11 +379,12 @@ impl State {
         self.loading += reloads.len();
         let repo = self.repo.clone();
         let host = self.host.clone();
+        let overrides = self.changes.overrides.clone();
         let tx = self.landed_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
             for reload in reloads {
-                let answer = refresh::load(&reload, &*repo, &host, &Overrides::default());
+                let answer = refresh::load(&reload, &*repo, &host, &overrides);
                 let prepared = match &answer {
                     Ok(Reloaded::Diff { files, .. }) => Some(crate::diff::prepare(files, &host)),
                     _ => None,
@@ -491,7 +492,7 @@ impl State {
             Reloaded::Diff { label, files } => {
                 if let Reload::Diff { source } = reload {
                     let painted = prepared
-                        .map(|p| crate::diff::paint(&p, &self.host.theme, self.changes.width))
+                        .map(|p| crate::diff::paint(&p, &self.host, self.changes.width))
                         .unwrap_or_default();
                     self.diff = Some(ShownDiff {
                         source,

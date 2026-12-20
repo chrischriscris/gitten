@@ -260,7 +260,16 @@ struct RailCache {
 }
 
 impl Model {
-    pub(super) fn invalidate_paint(&mut self) {
+    pub(crate) fn reflow(&mut self, host: &gitten_core::host::Host) {
+        for f in &mut self.painted {
+            f.reflow(self.width, host);
+        }
+        self.estimates_version = self.estimates_version.wrapping_add(1);
+        self.rows_version = self.rows_version.wrapping_add(1);
+    }
+    pub(crate) fn invalidate_paint(&mut self) {
+        self.rx = None;
+        self.commit_rx = None;
         self.loaded = false;
     }
 
@@ -283,7 +292,7 @@ impl Model {
             .filter(|l| self.selected.as_ref() == Some(&l.group))
     }
 
-    fn apply(&mut self, loaded: Loaded, theme: &Theme) {
+    fn apply(&mut self, loaded: Loaded, host: &gitten_core::host::Host) {
         // A fresh load supersedes a slide or a rise in flight: the card
         // they named may not mean the same thing in the new files.
         self.leaving = None;
@@ -294,7 +303,7 @@ impl Model {
         self.commit_diffs.clear();
         self.painted.clear();
         self.painted_at.clear();
-        self.append_paint(&loaded.files, &loaded.prepared, None, theme);
+        self.append_paint(&loaded.files, &loaded.prepared, None, host);
         if self.fingerprint != loaded.fingerprint {
             self.topic_error = None;
         }
@@ -310,11 +319,10 @@ impl Model {
         files: &[FileDiff],
         prepared: &Prepared,
         commit: Option<&str>,
-        theme: &Theme,
+        host: &gitten_core::host::Host,
     ) {
         let base = self.painted.len();
-        self.painted
-            .extend(diff::paint(prepared, theme, self.width));
+        self.painted.extend(diff::paint(prepared, host, self.width));
         for (f, file) in files.iter().enumerate() {
             for (h, hunk) in file.hunks.iter().enumerate() {
                 self.painted_at.insert(
@@ -861,7 +869,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(answer) = answer {
         s.review.rx = None;
         if let Some(loaded) = answer {
-            s.review.apply(loaded, &s.host.theme);
+            s.review.apply(loaded, &s.host);
         }
         s.review.loaded_head = s.review.requested_head.take();
         changed = true;
@@ -880,7 +888,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             match batch {
                 Ok(diffs) => {
                     for (commit, prepared) in diffs {
-                        m.append_paint(&commit.files, &prepared, Some(&commit.sha), &s.host.theme);
+                        m.append_paint(&commit.files, &prepared, Some(&commit.sha), &s.host);
                         m.commit_diffs.push(commit);
                     }
                 }
@@ -977,6 +985,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if need {
             s.review.requested_head = s.head.clone();
             let host = s.host.clone();
+            let overrides = s.changes.overrides.clone();
             let choice = branch(&s.head)
                 .and_then(|key| s.review.choices.get(key))
                 .cloned();
@@ -989,7 +998,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     .filter(|c| candidates.iter().any(|(b, _)| b == c))
                     .or_else(|| gitten_core::refs::pick_base(&candidates).map(str::to_owned))
                     .unwrap_or_default();
-                let combined = load_review(repo, &host, base.clone(), candidates);
+                let combined = load_review(repo, &host, &overrides, base.clone(), candidates);
                 let count = combined.commits;
                 tx.send(combined).map_err(|_| "Review closed")?;
                 if let Some(wake) = wake {
@@ -1001,7 +1010,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 if count > COMMIT_LIMIT {
                     return Err("More than 100 commits");
                 }
-                load_commits(repo, &host, &base)
+                load_commits(repo, &host, &overrides, &base)
             }));
             s.review.rx = Some(rx);
             changed = true;
@@ -1017,7 +1026,12 @@ fn branch(head: &Option<HeadState>) -> Option<&[u8]> {
     }
 }
 
-fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, base: &str) -> CommitBatch {
+fn load_commits(
+    repo: &dyn gitten_git::Repo,
+    host: &Host,
+    overrides: &Overrides,
+    base: &str,
+) -> CommitBatch {
     let log = repo
         .log_at(format!("{base}..HEAD").as_bytes(), COMMIT_LIMIT + 1)
         .map_err(|_| "Commit load failed")?;
@@ -1030,9 +1044,7 @@ fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, base: &str) -> CommitB
         let reload = Reload::Diff {
             source: DiffSource::Commit { sha: sha.clone() },
         };
-        let Ok(Reloaded::Diff { files, .. }) =
-            refresh::load(&reload, repo, host, &Overrides::default())
-        else {
+        let Ok(Reloaded::Diff { files, .. }) = refresh::load(&reload, repo, host, overrides) else {
             return Err("Commit load failed");
         };
         let prepared = diff::prepare(&files, host);
@@ -1051,6 +1063,7 @@ fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, base: &str) -> CommitB
 fn load_review(
     repo: &dyn gitten_git::Repo,
     host: &Host,
+    overrides: &Overrides,
     base: String,
     candidates: Vec<(String, u32)>,
 ) -> Loaded {
@@ -1062,7 +1075,7 @@ fn load_review(
     let files = if base.is_empty() {
         Vec::new()
     } else {
-        match refresh::load(&diff, repo, host, &Overrides::default()) {
+        match refresh::load(&diff, repo, host, overrides) {
             Ok(Reloaded::Diff { files, .. }) => files,
             _ => Vec::new(),
         }
@@ -1170,6 +1183,7 @@ pub fn strip(s: &State) -> El {
         .child(trigger)
         .child(ui::muted(counts))
         .child(ui::spring())
+        .child(diff::controls(s))
         .child(ui::muted("reviewed"))
         .child(progress(ratio))
         .child(ui::ui(format!("{reviewed} / {}", ui::count(total, "hunk"))).key("review-progress"))
@@ -1226,6 +1240,9 @@ fn presentation(m: &Model, item: &HunkItem, inert: bool) -> Option<El> {
 }
 
 fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if diff::key(s, ev) {
+        return true;
+    }
     if crate::keys::command(s, "diff", ev) == Some("document.flip")
         && let Some(&(f, h)) = s
             .review
@@ -2179,11 +2196,7 @@ fn main_pane(s: &State) -> El {
             let width = r[2] - t::DIFF_INSET;
             if m.width != width {
                 m.width = width;
-                for file in &mut m.painted {
-                    file.reflow(width, &s.host.theme);
-                }
-                m.estimates_version = m.estimates_version.wrapping_add(1);
-                m.rows_version = m.rows_version.wrapping_add(1);
+                m.reflow(&s.host);
             }
         })
         .grow(1.0)

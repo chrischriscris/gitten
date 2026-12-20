@@ -30,6 +30,9 @@ const MAX_LINES: usize = 1500;
 #[derive(Default)]
 pub struct Model {
     stashes_collapsed: bool,
+    pub(crate) overrides: gitten_core::differ::Overrides,
+    pub(crate) algorithm_menu: bool,
+    pub(crate) last_wrap: Option<&'static str>,
     pub(crate) width: f32,
 }
 
@@ -100,6 +103,7 @@ pub fn strip(s: &State) -> El {
     );
     strip
         .child(ui::spring().key("strip-spring"))
+        .child(diff::controls(s))
         .child(pull)
         .child(push)
 }
@@ -108,6 +112,9 @@ pub fn body(s: &State) -> El {
     row()
         .key("changes")
         .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if diff::key(s, ev) {
+                return true;
+            }
             if crate::keys::command(s, "diff", ev) == Some("document.flip")
                 && let Some(file) = s.diff.as_mut().and_then(|d| d.painted.first_mut())
                 && file.markdown()
@@ -342,7 +349,7 @@ fn diff_pane(s: &State) -> El {
                 s.changes.width = width;
                 if let Some(d) = &mut s.diff {
                     for file in &mut d.painted {
-                        file.reflow(width, &s.host.theme);
+                        file.reflow(width, &s.host);
                     }
                 }
             }

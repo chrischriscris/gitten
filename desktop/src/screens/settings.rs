@@ -84,15 +84,10 @@ impl Default for Model {
             section: 0,
             search: TextEdit::new(""),
             registry: Registry::builtin(),
-            // This window draws one presentation, copies with the
-            // platform's ⌘C, truncates long lines, scrolls in pixels
-            // under the platform's own bar, and keeps fixed rails:
-            // those rows are not built here at all (the registry's
-            // `Ctx` gates each one). It does draw in the host's font.
             ctx: Ctx {
-                presentations_live: false,
+                presentations_live: true,
                 copy_on_select_live: false,
-                wrap_live: false,
+                wrap_live: true,
                 scrolling_live: false,
                 sidebar_live: false,
                 font_live: true,
@@ -262,12 +257,11 @@ fn apply_value(s: &mut State, id: &str, value: Value) {
     if id == "font_family" || id == "font_size" {
         crate::tokens::use_font(&s.host.font);
     }
-    if matches!(id, "theme" | "font_family" | "font_size") {
-        s.review.invalidate_paint();
+    if id == "algorithm" {
+        s.changes.overrides = Default::default();
     }
-    if DIFF_IDS.contains(&id) && s.diff.is_some() {
-        s.diff = None;
-        s.show_current_file();
+    if DIFF_IDS.contains(&id) {
+        crate::diff::reload(s);
     }
     rebuild(s);
 }
