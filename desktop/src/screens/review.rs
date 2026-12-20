@@ -1,5 +1,5 @@
-//! Review: a branch's changes before they go into main — grouped by what kind
-//! of change each hunk is, marked reviewed as you go, with the comments and
+//! Review: a branch's changes before they go into main — grouped by kind,
+//! file or commit, marked reviewed as you go, with the comments and
 //! destination for them in the right rail.
 //!
 //! The reviewed set lives in this screen's [`Model`] for now; later it will be
@@ -18,7 +18,7 @@ use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
 use gitten_core::prepared::Prepared;
 use gitten_core::refs::HeadState;
-use gitten_core::review::{self, By, Group, GroupKey, HunkId, HunkItem, Kind};
+use gitten_core::review::{self, By, CommitDiff, Group, GroupKey, HunkId, HunkItem, Kind};
 use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::tree::{self, RowKind, Tree};
@@ -114,6 +114,9 @@ struct Loaded {
     commits: usize,
 }
 
+const COMMIT_LIMIT: usize = 100;
+type CommitBatch = Result<Vec<(CommitDiff, Prepared)>, &'static str>;
+
 /// What this screen keeps between frames. Its loads and selection live here,
 /// not in `State`.
 #[derive(Default)]
@@ -121,6 +124,9 @@ pub struct Model {
     trunk: String,
     files: Vec<FileDiff>,
     commits: usize,
+    commit_diffs: Vec<CommitDiff>,
+    commit_rx: Option<Receiver<CommitBatch>>,
+    commit_error: Option<&'static str>,
     loaded: bool,
     loaded_head: Option<String>,
     requested_head: Option<String>,
@@ -271,44 +277,58 @@ impl Model {
         self.leaving = None;
         self.rise = None;
         self.trunk = loaded.trunk;
-        self.painted = diff::paint(&loaded.prepared, theme, self.width);
-        self.painted_at = loaded
-            .files
-            .iter()
-            .enumerate()
-            .flat_map(|(f, file)| {
-                file.hunks.iter().enumerate().map(move |(h, hunk)| {
-                    let id = HunkId {
-                        path: file.path.clone(),
-                        header: hunk.header.clone(),
-                    };
-                    (id, (f, h))
-                })
-            })
-            .collect();
+        self.commit_diffs.clear();
+        self.painted.clear();
+        self.painted_at.clear();
+        self.append_paint(&loaded.files, &loaded.prepared, None, theme);
         self.files = loaded.files;
         self.commits = loaded.commits;
         self.loaded = true;
         self.rebuild();
     }
 
+    fn append_paint(
+        &mut self,
+        files: &[FileDiff],
+        prepared: &Prepared,
+        commit: Option<&str>,
+        theme: &Theme,
+    ) {
+        let base = self.painted.len();
+        self.painted
+            .extend(diff::paint(prepared, theme, self.width));
+        for (f, file) in files.iter().enumerate() {
+            for (h, hunk) in file.hunks.iter().enumerate() {
+                self.painted_at.insert(
+                    HunkId {
+                        path: file.path.clone(),
+                        header: hunk.header.clone(),
+                        commit: commit.map(str::to_owned),
+                    },
+                    (base + f, h),
+                );
+            }
+        }
+    }
+
     fn rebuild(&mut self) {
         let before = self.card_sequence();
         self.estimates_version = self.estimates_version.wrapping_add(1);
-        let groups = review::classify(&self.files, &self.reviewed);
+        let groups = || review::classify(&self.files, &self.reviewed);
         self.groups = match self.by {
-            By::Kind => groups,
-            By::File => review::by_file(groups),
+            By::Kind => groups(),
+            By::Commit => review::by_commit(&self.commit_diffs, &self.reviewed),
+            By::File => review::by_file(groups()),
         };
         self.tree = match self.by {
-            By::Kind => Tree::default(),
+            By::Kind | By::Commit => Tree::default(),
             By::File => {
                 let paths: Vec<&str> = self
                     .groups
                     .iter()
                     .map(|g| match &g.key {
                         GroupKey::File(path) => path.as_str(),
-                        GroupKey::Kind(_) => "",
+                        GroupKey::Kind(_) | GroupKey::Commit { .. } => "",
                     })
                     .collect();
                 Tree::build(&paths)
@@ -805,6 +825,35 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.review.loaded_head = s.review.requested_head.take();
         changed = true;
     }
+    if s.review.rx.is_none()
+        && let Some(rx) = &s.review.commit_rx
+    {
+        let batch = match rx.try_recv() {
+            Ok(batch) => Some(batch),
+            Err(TryRecvError::Disconnected) => Some(Err("Commit load failed")),
+            Err(TryRecvError::Empty) => None,
+        };
+        if let Some(batch) = batch {
+            let m = &mut s.review;
+            m.commit_rx = None;
+            match batch {
+                Ok(diffs) => {
+                    for (commit, prepared) in diffs {
+                        m.append_paint(&commit.files, &prepared, Some(&commit.sha), &s.host.theme);
+                        m.commit_diffs.push(commit);
+                    }
+                }
+                Err(reason) => m.commit_error = Some(reason),
+            }
+            if m.by == By::Commit {
+                if m.commit_diffs.is_empty() {
+                    m.by = By::Kind;
+                }
+                m.rebuild();
+            }
+            changed = true;
+        }
+    }
     // The mark slide's backstop deadline (its animation completion
     // usually lands it first), and the rise's two beats: let go on the
     // first frame after the one that placed it low, clear when its
@@ -849,7 +898,21 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             s.review.requested_head = head;
             let host = s.host.clone();
             let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
-            let rx = s.spawn_read(move |repo| load_review(repo, &host, trunk));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = s.waker.clone();
+            s.review.commit_error = None;
+            s.review.commit_rx = Some(s.spawn_read(move |repo| {
+                let combined = load_review(repo, &host, trunk.clone());
+                let count = combined.commits;
+                tx.send(combined).map_err(|_| "Review closed")?;
+                if let Some(wake) = wake {
+                    wake();
+                }
+                if count > COMMIT_LIMIT {
+                    return Err("More than 100 commits");
+                }
+                load_commits(repo, &host, &trunk)
+            }));
             s.review.rx = Some(rx);
             changed = true;
         }
@@ -862,6 +925,37 @@ fn head_commit(s: &State) -> Option<String> {
         HeadState::Branch { commit, .. } => commit.clone(),
         HeadState::Detached { commit } => Some(commit.clone()),
     }
+}
+
+fn load_commits(repo: &dyn gitten_git::Repo, host: &Host, trunk: &str) -> CommitBatch {
+    let log = repo
+        .log_at(format!("{trunk}..HEAD").as_bytes(), COMMIT_LIMIT + 1)
+        .map_err(|_| "Commit load failed")?;
+    if log.len() > COMMIT_LIMIT {
+        return Err("More than 100 commits");
+    }
+    let mut batch = Vec::new();
+    for commit in log.into_iter().rev().filter(|c| c.parents.len() <= 1) {
+        let sha = commit.sha;
+        let reload = Reload::Diff {
+            source: DiffSource::Commit { sha: sha.clone() },
+        };
+        let Ok(Reloaded::Diff { files, .. }) =
+            refresh::load(&reload, repo, host, &Overrides::default())
+        else {
+            return Err("Commit load failed");
+        };
+        let prepared = diff::prepare(&files, host);
+        batch.push((
+            CommitDiff {
+                sha,
+                subject: commit.subject,
+                files,
+            },
+            prepared,
+        ));
+    }
+    Ok(batch)
 }
 
 fn load_review(repo: &dyn gitten_git::Repo, host: &Host, trunk: String) -> Loaded {
@@ -1079,9 +1173,10 @@ fn begin_mark(s: &mut State, tx: &mut Tx, id: HunkId) {
     let reduced = s.review.motion_reduced();
     let shown_group = s.review.selected.as_ref() == Some(&group_key);
     let stays = shown_group
-        && s.review
-            .group()
-            .is_some_and(|g| g.items.iter().any(|i| i.id == id));
+        && (s.review.by.stays_on_mark()
+            || s.review
+                .group()
+                .is_some_and(|g| g.items.iter().any(|i| i.id == id)));
     if !reduced && shown_group && !stays {
         s.review.mark_gen = s.review.mark_gen.wrapping_add(1);
         let token = if s.review.mark_gen == 0 {
@@ -1208,6 +1303,7 @@ fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
 fn slug_of(key: &GroupKey) -> String {
     match key {
         GroupKey::Kind(kind) => kind.slug().to_string(),
+        GroupKey::Commit { sha, .. } => format!("commit-{sha}"),
         GroupKey::File(path) => format!("file-{path}"),
     }
 }
@@ -1241,7 +1337,7 @@ fn left_rail(s: &State) -> El {
         .child(list);
     ui::rail("review-groups", LEFT_W, true)
         .py(12.0)
-        .child(el().w_full().px(10.0).child(kind_switcher(m.by)))
+        .child(el().w_full().px(10.0).child(kind_switcher(m)))
         .child(ui::bar(viewport))
         .child(el().w_full().px(10.0).child(hints(s)))
 }
@@ -1332,10 +1428,7 @@ fn rail_row(s: &State, i: usize) -> El {
             // its detail lines whenever they were flattened in. A group
             // that is neither shows neither, chevron right.
             let showing = !folded && (selected || has_detail);
-            let Some(kind) = group.kind() else {
-                return el().w_full().h(32.0);
-            };
-            group_row(group, kind, selected, showing)
+            group_row(group, selected, showing)
         }
         RailRow::Hunk(gi, pos, indent) => {
             let Some(group) = m.groups.get(gi) else {
@@ -1376,11 +1469,19 @@ fn tone(kind: Kind) -> Tone {
 /// fill the rail, use the caption style, and Topic's label is two colours —
 /// none of which the shared control's plain text items carry.
 ///
-/// Commit and Topic are drawn but not offered: grouping by commit needs each
-/// commit's own diff, and Topic needs an AI extension. They read as
-/// unavailable and say why on hover, rather than taking a click and doing
-/// nothing.
-fn kind_switcher(by: By) -> El {
+/// Commit becomes available after the branch's individual diffs land.
+/// Topic requires an AI extension.
+fn kind_switcher(m: &Model) -> El {
+    let by = m.by;
+    let commit = if !m.loaded || m.commit_rx.is_some() {
+        (None, Some("Loading commits"))
+    } else if let Some(reason) = m.commit_error {
+        (None, Some(reason))
+    } else if m.commit_diffs.is_empty() {
+        (None, Some("No commits on this branch"))
+    } else {
+        (Some(By::Commit), None)
+    };
     // Two rows laid out alike: the pill's behind, the labels' in front. One
     // pill per switcher, matched across slots, so picking Kind or File slides
     // it there; in a row of its own it flies under every label. The slots
@@ -1414,7 +1515,7 @@ fn kind_switcher(by: By) -> El {
     let choices: [(Option<By>, Option<&str>); 4] = [
         (Some(By::Kind), None),
         (Some(By::File), None),
-        (None, Some("Needs per-commit diffs: not built yet")),
+        commit,
         (None, Some("Needs an AI extension: not built yet")),
     ];
     for (i, (choice, help)) in choices.into_iter().enumerate() {
@@ -1488,16 +1589,15 @@ fn marker(kind: Kind) -> El {
     }
 }
 
-/// A kind group's heading. Its chevron reflects what is actually
+/// A kind or commit group's heading. Its chevron reflects what is actually
 /// showing under it (`showing`: the group's hunks when selected, its
 /// detail lines whenever flattened in, neither while folded) — a group
 /// that is not selected shows no hunks, so its chevron points right
 /// until choosing it makes them show. Pressing the chevron folds what
 /// shows, or chooses the group when nothing shows; pressing the heading
 /// itself chooses the group (and opens it, in `select_group`).
-fn group_row(group: &Group, kind: Kind, selected: bool, showing: bool) -> El {
-    let slug = kind.slug();
-    let label = ui::words(kind.name().to_string(), t::ui(), t::text());
+fn group_row(group: &Group, selected: bool, showing: bool) -> El {
+    let slug = slug_of(&group.key);
     let key = group.key.clone();
     let toggle_key = group.key.clone();
     let chevron = ui::disclosure(format!("group-{slug}-toggle"), showing)
@@ -1515,7 +1615,7 @@ fn group_row(group: &Group, kind: Kind, selected: bool, showing: bool) -> El {
                 s.review.select_group(toggle_key.clone());
             }
         });
-    row()
+    let heading = row()
         .key(format!("group-{slug}"))
         .w_full()
         .px(10.0)
@@ -1534,10 +1634,32 @@ fn group_row(group: &Group, kind: Kind, selected: bool, showing: bool) -> El {
             finalize_leaving(s, tx, false);
             s.review.select_group(key.clone())
         })
-        .child(chevron)
-        .child(marker(kind))
-        .child(label)
-        .child(ui::spring())
+        .child(chevron);
+    let heading = match &group.key {
+        GroupKey::Kind(kind) => heading
+            .child(marker(*kind))
+            .child(ui::words(kind.name().to_string(), t::ui(), t::text()))
+            .child(ui::spring()),
+        GroupKey::Commit { sha, subject } => heading
+            .child(
+                ui::words(subject.clone(), t::ui(), t::text())
+                    .w(0.0)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .help(subject.clone()),
+            )
+            .child(
+                ui::words(
+                    sha.chars().take(7).collect::<String>(),
+                    t::caption(),
+                    t::faint(),
+                )
+                .shrink_by(0.0),
+            ),
+        GroupKey::File(_) => return el(),
+    };
+    heading
         .child(ui::words(group.items.len().to_string(), t::caption(), t::key_text()).shrink_by(0.0))
 }
 
@@ -1846,7 +1968,7 @@ fn main_pane(s: &State) -> El {
         .h_full()
         .px(20.0)
         .py(MAIN_PT);
-    if !m.loaded {
+    if !m.loaded || (m.by == By::Commit && m.commit_rx.is_some()) {
         main = main
             .items_center()
             .justify_center()
@@ -2365,6 +2487,7 @@ mod tests {
         HunkItem {
             index,
             id: HunkId {
+                commit: None,
                 path: format!("f{index}.rs"),
                 header: format!("@@ {index}"),
             },

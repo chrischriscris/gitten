@@ -11,11 +11,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{DiffLine, FileDiff, Hunk, LineKind};
 
-/// A hunk's identity across reloads: its file and its header.
+/// A hunk's identity across reloads: its file, header and optional commit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HunkId {
     pub path: String,
     pub header: String,
+    pub commit: Option<String>,
 }
 
 /// The one group a hunk belongs to.
@@ -100,13 +101,23 @@ pub enum By {
     #[default]
     Kind,
     File,
+    Commit,
 }
 
-/// What a group is: one kind of change, or one file.
+impl By {
+    /// Whether a marked hunk stays in its group. Only Kind view moves it to
+    /// Reviewed; a file, commit or topic is still where the hunk belongs.
+    pub fn stays_on_mark(self) -> bool {
+        !matches!(self, By::Kind)
+    }
+}
+
+/// What a group is: one kind of change, one file, or one commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupKey {
     Kind(Kind),
     File(String),
+    Commit { sha: String, subject: String },
 }
 
 #[derive(Clone, Debug)]
@@ -116,13 +127,51 @@ pub struct Group {
 }
 
 impl Group {
-    /// The kind a kind-group stands for, `None` for a file group.
+    /// The kind a kind-group stands for, `None` for other groupings.
     pub fn kind(&self) -> Option<Kind> {
         match self.key {
             GroupKey::Kind(kind) => Some(kind),
-            GroupKey::File(_) => None,
+            GroupKey::File(_) | GroupKey::Commit { .. } => None,
         }
     }
+}
+
+/// One commit of the branch and what it changed on its own: the input to
+/// [`by_commit`]. Merge commits are left out by the caller.
+pub struct CommitDiff {
+    pub sha: String,
+    pub subject: String,
+    pub files: Vec<FileDiff>,
+}
+
+/// One group per commit, in the order given, holding that commit's own hunks
+/// in diff order. Each id carries the commit, so a hunk marked here is marked
+/// here only; indices run across every group.
+pub fn by_commit(commits: &[CommitDiff], reviewed: &HashSet<HunkId>) -> Vec<Group> {
+    let mut index = 0;
+    let mut groups = Vec::new();
+    for commit in commits {
+        let mut items: Vec<_> = classify_in(&commit.files, reviewed, Some(&commit.sha))
+            .into_iter()
+            .flat_map(|group| group.items)
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        items.sort_unstable_by_key(|item| item.index);
+        for item in &mut items {
+            item.index = index;
+            index += 1;
+        }
+        groups.push(Group {
+            key: GroupKey::Commit {
+                sha: commit.sha.clone(),
+                subject: commit.subject.clone(),
+            },
+            items,
+        });
+    }
+    groups
 }
 
 /// The classified hunks again, one group per file in diff order. Each hunk
@@ -380,6 +429,10 @@ fn line_range(header: &str, hunk: &Hunk) -> (u32, u32) {
 /// Classifies every hunk (and a rename with no content hunks) into exactly one
 /// group. Kind-specific groups win over the reviewed state.
 pub fn classify(files: &[FileDiff], reviewed: &HashSet<HunkId>) -> Vec<Group> {
+    classify_in(files, reviewed, None)
+}
+
+fn classify_in(files: &[FileDiff], reviewed: &HashSet<HunkId>, commit: Option<&str>) -> Vec<Group> {
     let mut buckets: Vec<Vec<HunkItem>> = vec![Vec::new(); DISPLAY_ORDER.len()];
     let mut index = 0usize;
     let mut swaps: HashMap<(String, String), usize> = Default::default();
@@ -397,6 +450,7 @@ pub fn classify(files: &[FileDiff], reviewed: &HashSet<HunkId>) -> Vec<Group> {
         if file.hunks.is_empty() {
             if let Some(old) = old_path {
                 let id = HunkId {
+                    commit: commit.map(str::to_owned),
                     path: file.path.clone(),
                     header: String::new(),
                 };
@@ -422,6 +476,7 @@ pub fn classify(files: &[FileDiff], reviewed: &HashSet<HunkId>) -> Vec<Group> {
         }
         for hunk in &file.hunks {
             let id = HunkId {
+                commit: commit.map(str::to_owned),
                 path: file.path.clone(),
                 header: hunk.header.clone(),
             };
@@ -753,10 +808,59 @@ mod tests {
     }
 
     #[test]
+    fn commit_marks_are_local_and_indices_span_nonempty_commits() {
+        let make = |sha: &str| CommitDiff {
+            sha: sha.into(),
+            subject: sha.into(),
+            files: vec![
+                file("Cargo.lock", vec![ordinary_hunk("one")]),
+                file("a", vec![ordinary_hunk("two")]),
+            ],
+        };
+        let commits = [
+            make("a"),
+            CommitDiff {
+                files: vec![],
+                ..make("empty")
+            },
+            make("b"),
+        ];
+        let mark = HunkId {
+            path: "a".into(),
+            header: "two".into(),
+            commit: Some("b".into()),
+        };
+        let groups = by_commit(&commits, &HashSet::from([mark]));
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].items[1].id.commit.as_deref(), Some("a"));
+        assert_eq!(
+            groups[1].key,
+            GroupKey::Commit {
+                sha: "b".into(),
+                subject: "b".into()
+            }
+        );
+        assert_eq!(
+            groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .map(|i| (i.index, i.kind))
+                .collect::<Vec<_>>(),
+            [
+                (0, Kind::Generated),
+                (1, Kind::Unreviewed),
+                (2, Kind::Generated),
+                (3, Kind::Reviewed)
+            ]
+        );
+    }
+
+    #[test]
     fn reviewed_id_moves_an_ordinary_hunk_to_reviewed() {
         let files = vec![file("src/main.rs", vec![ordinary_hunk("@@ -1,1 +1,1 @@")])];
         let mut reviewed = HashSet::new();
         reviewed.insert(HunkId {
+            commit: None,
             path: "src/main.rs".into(),
             header: "@@ -1,1 +1,1 @@".into(),
         });
@@ -772,6 +876,7 @@ mod tests {
         ];
         let mut reviewed = HashSet::new();
         reviewed.insert(HunkId {
+            commit: None,
             path: "a.rs".into(),
             header: "@@ -1,1 +1,1 @@".into(),
         });

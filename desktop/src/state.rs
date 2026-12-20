@@ -207,7 +207,7 @@ pub struct State {
     animate_files: bool,
     landed_tx: Sender<Landed>,
     landed_rx: Receiver<Landed>,
-    waker: Option<Waker>,
+    pub(crate) waker: Option<Waker>,
 }
 
 /// What the command line asked for: the shared words (`commits [REPO]
