@@ -735,6 +735,48 @@ run rather than a highlight on a `StyledText`:
 text_run(line, span, theme, row_ink, at.shift, at.part(0), pen, out);
 ```
 
+## 12. A settings row
+
+The settings screen is a client of a registry, not a list written into
+one: `gitten_app::settings::Registry` holds a definition per knob —
+where it sits, its label and one-line description, how to read and
+write its value on the `Host`, and where in `gitten.toml` it is saved.
+`build` spells the rows from the live host, and `apply` validates a new
+value against the row's own kind (a choice must be a registered name, a
+number inside its band), writes the host, and saves the key back through
+`config::save_setting`, in place. Choosing is doing, and the file is the
+new default.
+
+```rust
+registry.register(Def {
+    section: "general", section_title: "General", section_desc: "how the window behaves",
+    id: "example_toggle", label: "Example toggle", desc: "a knob an extension brought",
+    kind: |_, _| Kind::Toggle,
+    get: |h| Value::Bool(h.my_flag),
+    set: |h, v| { h.my_flag = v.as_bool().ok_or("want a bool")?; Ok(()) },
+    save: ("view", "my_flag"),
+    off: None,   // Some(reason) draws the row dimmed, with its reason stated
+});
+```
+
+Registering an `id` that exists replaces its definition, as everywhere
+here; naming a new section opens it after the built-ins. Two things a
+contributed row gets for free, and should not reimplement: its choices
+may come from a registry read at build time (a differ's names, a theme
+catalogue), so an extension that registers an *implementation* gets its
+settings row with no second registration; and a row that cannot be
+touched in this client carries its reason (`off`), stated in the panel
+rather than hidden — a layout row in a window with one presentation,
+a terminal-only copy row in a window. The swap test is in
+`app/src/settings.rs`: a knob no built-in knows, registered from
+outside `Registry::builtin`, appears in `build` and rides the same
+apply-and-persist path to `gitten.toml`.
+
+This is a compiled-in seam like the others on this page: the registry
+lives in `gitten-app`, a client builds it in its launch path and holds
+it beside the `Host`, and the desktop's Settings screen is its first
+drawing. A client with no settings screen never builds it.
+
 ## What a new seam owes
 
 If you are adding one, match what the existing four do:

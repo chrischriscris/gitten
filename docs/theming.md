@@ -349,6 +349,26 @@ survive the next save the way the view's own layout and wrap indices do.
 The file still says what the window *opens* on. That is the same division as
 `[diff] layout` and `[diff] wrap`, for the same reason.
 
+The desktop window also carries the whole file as a **Settings screen**
+(⌘, — the app menu's item, and the keymap's `,` bound to the `settings`
+command). Its rows are the registry in `gitten_app::settings`, built from
+the same registries the pickers read, and every row applies live and is
+written back to `gitten.toml` in place as the new default — the panel is
+the confirmation, so there is no separate save. One knob is the window's
+own:
+
+```toml
+[view]
+motion = "system"      # system (the OS setting), full, or off — no travel
+```
+
+`system` is the default and overrides nothing: the host's own Reduce
+Motion preference governs. `off` forces reduced motion every frame and
+`full` lifts it. Under reduced motion, Rune lands flights, animated
+sizes and frame glides at once and caps fades, so a desk switch's pill
+and a tab close-button's width arrive without travel — measured on
+frame captures, not assumed.
+
 ## Seeing it without a window
 
 ```

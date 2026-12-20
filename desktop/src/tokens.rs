@@ -546,6 +546,14 @@ pub const RADIUS_KEY: f32 = 4.0;
 pub const RAIL_LEFT_W: f32 = 264.0;
 /// The right rail on Changes (draft commits).
 pub const RAIL_RIGHT_W: f32 = 330.0;
+/// The Settings screen's section column.
+pub const SETTINGS_NAV_W: f32 = 240.0;
+/// A settings switch's track and thumb: the thumb travels `SWITCH_W` minus
+/// thumb and insets between its two ends.
+pub const SWITCH_W: f32 = 38.0;
+pub const SWITCH_H: f32 = 22.0;
+pub const SWITCH_THUMB: f32 = 16.0;
+pub const SWITCH_INSET: f32 = 3.0;
 
 // ------------------------------------------------------------------- type
 

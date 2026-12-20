@@ -479,6 +479,25 @@ pub fn goto_field() -> El {
 /// A segmented control: the view switch, a filter, a group-by. `pick` runs
 /// with the segment's index when one is pressed.
 pub fn segmented(key: &str, items: &[&str], selected: usize, pick: fn(&mut State, usize)) -> El {
+    segmented_on(key, items, selected, true, pick)
+}
+
+/// A segment pick a control holds: `segmented_on`'s whole reason is
+/// that the pick is not a bare function pointer, and every segment
+/// needs its own clone of it to press.
+type SegmentPick = std::rc::Rc<dyn Fn(&mut State, usize)>;
+
+/// [`segmented`] for a caller whose pick needs more than an index — a
+/// settings row's id, say — and which can be turned off whole, the way a
+/// disabled row is drawn: dimmed, and pressing a segment does nothing.
+pub fn segmented_on(
+    key: &str,
+    items: &[&str],
+    selected: usize,
+    enabled: bool,
+    pick: impl Fn(&mut State, usize) + 'static,
+) -> El {
+    let pick: SegmentPick = std::rc::Rc::new(pick);
     // Two rows laid out alike: the pill's behind, the labels' in front. One
     // pill per control, matched across slots, so picking another segment
     // slides it there; in a row of its own it flies under every label.
@@ -512,14 +531,16 @@ pub fn segmented(key: &str, items: &[&str], selected: usize, pick: fn(&mut State
             );
         }
         pills = pills.child(under);
-        labels = labels.child(
-            slot(i, item, if on { t::text_strong() } else { t::idle() })
-                .radius(t::RADIUS_SEGMENT)
-                .focusable(true)
-                .on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i)),
-        );
+        let pick = pick.clone();
+        let mut label = slot(i, item, if on { t::text_strong() } else { t::idle() })
+            .radius(t::RADIUS_SEGMENT)
+            .focusable(enabled);
+        if enabled {
+            label = label.on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i));
+        }
+        labels = labels.child(label);
     }
-    row()
+    let mut control = row()
         .key(key.to_string())
         .px(2.0)
         .py(2.0)
@@ -527,7 +548,57 @@ pub fn segmented(key: &str, items: &[&str], selected: usize, pick: fn(&mut State
         .fill(t::well())
         .border(1.0, hex_well_line())
         .child(pills)
-        .child(labels)
+        .child(labels);
+    if !enabled {
+        control = control.layer_opacity(0.45);
+    }
+    control
+}
+
+/// A switch: a track and a thumb that springs to its other end. `pick`
+/// runs when the switch is pressed; turning it off draws it dimmed and
+/// takes no press. The thumb's travel is a frame change in place on the
+/// slide spring, so reduced motion lands it at once like every flight.
+pub fn switch(key: &str, on: bool, enabled: bool, pick: impl Fn(&mut State) + 'static) -> El {
+    let pick: std::rc::Rc<dyn Fn(&mut State)> = std::rc::Rc::new(pick);
+    let x = if on {
+        t::SWITCH_W - t::SWITCH_INSET - t::SWITCH_THUMB
+    } else {
+        t::SWITCH_INSET
+    };
+    let mut track = el()
+        .key(key.to_string())
+        .size(t::SWITCH_W, t::SWITCH_H)
+        .radius(t::SWITCH_H / 2.0)
+        .fill(if on { t::accent() } else { t::well() })
+        .hover_fill(if on { t::accent() } else { t::control() })
+        .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
+        .press_scale(t::motion::PRESS_SCALE)
+        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
+        .focusable(enabled)
+        .focus_ring(2.0, 1.0, t::accent())
+        .child(
+            el().key(format!("{key}-thumb"))
+                .absolute(x, t::SWITCH_INSET)
+                .size(t::SWITCH_THUMB, t::SWITCH_THUMB)
+                .radius(t::SWITCH_THUMB / 2.0)
+                .fill(t::text_strong())
+                .frame_motion(t::motion::SLIDE),
+        );
+    if on {
+        track = track.border(1.0, t::accent_key());
+    } else {
+        track = track.border(1.0, t::line_control());
+    }
+    if enabled {
+        track = track.on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.color_motion(t::motion::EASE);
+            pick(s);
+        });
+    } else {
+        track = track.layer_opacity(0.45);
+    }
+    track
 }
 
 fn hex_well_line() -> Color {
@@ -644,7 +715,8 @@ pub static ICON_OPERATIONS: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.2h2.2M8 5v3.2l2 1.3"/></svg>"#,
 );
 
-/// The disclosure chevron: down when open, turned right when folded.
+/// The chevron on a disclosure (down when open, turned right when
+/// folded) and on a dropdown's trigger.
 pub static ICON_CHEVRON: Icon = Icon::svg(
     "gitten-chevron",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6L8 10.5L12.5 6"/></svg>"#,
@@ -680,6 +752,12 @@ pub static ICON_PLUS: Icon = Icon::svg(
 pub static ICON_CLOSE: Icon = Icon::svg(
     "gitten-close",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4"/></svg>"#,
+);
+
+/// The gear in the title bar, opening Settings.
+pub static ICON_GEAR: Icon = Icon::svg(
+    "gitten-gear",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2.4M8 11.8v2.4M1.8 8h2.4M11.8 8h2.4M3.6 3.6l1.7 1.7M10.7 10.7l1.7 1.7M12.4 3.6l-1.7 1.7M5.3 10.7l-1.7 1.7"/></svg>"#,
 );
 
 /// The filter mark in the worktree picker's field.

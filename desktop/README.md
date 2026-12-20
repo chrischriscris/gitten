@@ -72,4 +72,5 @@ task; match them.
 | Operations | `operations.rs` | task 2 |
 | Map | `map.rs` | task 3 |
 | Review | `review.rs` | task 4 |
+| Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
 | Push / Pull previews | `changes.rs` strip | task 5 |

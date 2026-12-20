@@ -36,6 +36,9 @@ pub enum Screen {
     History,
     Map,
     Operations,
+    /// Window-level, like Map and Operations: spans every desk, and the
+    /// way back is the screen it was opened from, kept by its own Model.
+    Settings,
 }
 
 impl Screen {
@@ -47,6 +50,7 @@ impl Screen {
             "history" => Screen::History,
             "map" => Screen::Map,
             "operations" | "ops" => Screen::Operations,
+            "settings" => Screen::Settings,
             _ => return None,
         })
     }
@@ -118,6 +122,9 @@ pub struct State {
     pub repo: Handle,
     pub repo_path: PathBuf,
     pub host: Host,
+    /// Where `gitten.toml` was read from — the file the settings screen
+    /// writes a changed knob back to, in place.
+    pub config_path: PathBuf,
     /// The commit limit for History.
     pub limit: String,
 
@@ -174,6 +181,7 @@ pub struct State {
     pub map: crate::screens::map::Model,
     pub operations: crate::screens::operations::Model,
     pub preview: crate::screens::preview::Model,
+    pub settings: crate::screens::settings::Model,
     /// One line of feedback: a finished write, a refusal, a question.
     pub notice: Option<String>,
 
@@ -246,7 +254,7 @@ impl State {
             .theme("studio")
             .blurb("the desktop window")
             .extra(
-                "  --screen NAME   open on changes, review, history, map or operations\n\
+                "  --screen NAME   open on changes, review, history, map, operations or settings\n\
                  \x20 Rune's own flags (--snap, --scene, --script…) go after the rest.",
             )
             .args(args.words);
@@ -256,6 +264,7 @@ impl State {
                 "gitten-desktop: the window opens a repository, not a patch or fixtures\n".into(),
             ));
         };
+        let config_path = configured.config;
         let host = configured.host;
         crate::tokens::use_theme(&host.theme);
         let repo = configured
@@ -273,6 +282,7 @@ impl State {
             repo,
             repo_path: path,
             host,
+            config_path,
             limit,
             screen: args.screen,
             desks: Vec::new(),
@@ -307,6 +317,7 @@ impl State {
             map: Default::default(),
             operations: Default::default(),
             preview: Default::default(),
+            settings: Default::default(),
             notice: None,
             clipboard: CherryClipboard::new(),
             rebase_base: None,

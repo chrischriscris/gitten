@@ -78,6 +78,48 @@ impl Default for Scrolling {
     }
 }
 
+/// How much the window moves when something changes place: `[view] motion`
+/// in `gitten.toml`, and the Motion row of the settings screen.
+///
+/// Data, like every knob here, and not a client's platform call: which
+/// mechanism honours it (a framework's reduced-motion switch, a terminal's
+/// instant jumps) is the client's, exactly as a scrollbar's look is. The
+/// one client that draws with travel today is the desktop window.
+///
+/// - `System` — the operating system's own Reduce Motion setting, whatever
+///   it says. The shipped default, so a window opened on a machine already
+///   set to reduce motion reduces it without gitten being asked.
+/// - `Full` — motion always, even where the system asks for less.
+/// - `Off` — no travel: changes land where they belong at once. Fades may
+///   remain (they are how a change is noticed at all), travel may not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Motion {
+    #[default]
+    System,
+    Full,
+    Off,
+}
+
+impl Motion {
+    /// Every value, in the order a picker lists them.
+    pub const ALL: [Motion; 3] = [Motion::System, Motion::Full, Motion::Off];
+
+    /// The name `gitten.toml` and the settings registry use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Motion::System => "system",
+            Motion::Full => "full",
+            Motion::Off => "off",
+        }
+    }
+
+    /// Reads a name back. Anything else is `None`, and the config layer
+    /// names the three that exist rather than guessing.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
 /// A scroll position, a cursor, and the rule relating them.
 ///
 /// Holds no rows: `len` is all it knows about them, because a viewport over a

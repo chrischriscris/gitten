@@ -18,7 +18,7 @@ mod state;
 mod tokens;
 mod ui;
 
-use rune::{App, AppSpec, Titlebar};
+use rune::{App, AppSpec, MenuItem, Shortcut, Titlebar};
 
 use crate::state::{Args, Screen, State};
 
@@ -29,6 +29,11 @@ const SCENES: &[(&str, fn(&mut State))] = &[
     ("history", |s| s.show(Screen::History)),
     ("map", |s| s.show(Screen::Map)),
     ("operations", |s| s.show(Screen::Operations)),
+    ("settings", |s| {
+        s.settings.prev = Screen::Changes;
+        crate::screens::settings::prepare(s);
+        s.show(Screen::Settings);
+    }),
 ];
 
 fn main() {
@@ -44,8 +49,21 @@ fn main() {
         on_key: Some(desks::command_key),
         ..AppSpec::new("gitten", (1440.0, 900.0), unreachable_init, shell::view)
     };
+    // The app menu's Settings…, with the chord every Mac app's fingers
+    // already know. The item is an adapter onto the `settings` command
+    // name's screen — the same door the keymap's `,` opens — not a second
+    // path. A shortcut that does not parse leaves the item unchorded
+    // rather than the window.
+    let settings_item = MenuItem::new("Settings…", |s: &mut State, tx: &mut rune::Tx| {
+        crate::screens::settings::open(s, tx);
+    });
+    let settings_item = match "cmd+,".parse::<Shortcut>() {
+        Ok(chord) => settings_item.key_equivalent(chord),
+        Err(_) => settings_item,
+    };
     let app = App::new(spec)
         .titlebar(Titlebar::new(tokens::TITLEBAR_H))
+        .menu_item(settings_item)
         .with_state(state);
     // `GITTEN_START_QUIT`: end at the first frame on screen, so a clock
     // around the process is the time to interactive. `State::open` reads

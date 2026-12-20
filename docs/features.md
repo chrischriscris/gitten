@@ -10,8 +10,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 |---|---|---|---|---|---|---|
 | `quit` | `global: q`, `global: ctrl-c` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | leave |
 | `help` | `global: ?`, `help: ?`, `todo: ?`, `builder: ?`, `settings: ?` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the keys |
-| `settings` | `global: ,`, `settings: ,` |  | — | — | — | change the settings |
-| `back` | `global: esc`, `help: esc`, `picker: esc`, `todo: esc`, `builder: esc`, `settings: esc` |  | — | [main.rs](../tui/src/main.rs) | — | leave the innermost mode |
+| `settings` | `global: ,`, `settings: ,` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | — | — | change the settings |
+| `back` | `global: esc`, `help: esc`, `picker: esc`, `todo: esc`, `builder: esc`, `settings: esc` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | [main.rs](../tui/src/main.rs) | — | leave the innermost mode |
 
 ## commands
 
@@ -30,7 +30,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `settings.apply` | `settings: enter`, `settings: space` |  | — | — | — | use the next value |
+| `settings.apply` | `settings: enter`, `settings: space` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | — | — | use the next value |
 
 ## view
 
@@ -42,10 +42,10 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `view.page-up` | `global: ctrl-u`, `global: pageup` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful up |
 | `view.scroll-down` | `global: ctrl-e`, `global: wheeldown`, `help: j`, `help: down` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view down, not the cursor |
 | `view.scroll-up` | `global: ctrl-y`, `global: wheelup`, `help: k`, `help: up` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view up, not the cursor |
-| `view.top` | `global: g`, `global: home`, `help: g`, `help: home`, `picker: g`, `picker: home`, `todo: g`, `todo: home`, `builder: g`, `builder: home`, `settings: g`, `settings: home` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the first row |
-| `view.bottom` | `global: G`, `global: end`, `help: G`, `help: end`, `picker: G`, `picker: end`, `todo: G`, `todo: end`, `builder: G`, `builder: end`, `settings: G`, `settings: end` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the last row |
-| `view.left` | `global: <`, `global: H`, `settings: h`, `settings: left` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text left |
-| `view.right` | `global: >`, `global: L`, `settings: l`, `settings: right` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text right |
+| `view.top` | `global: g`, `global: home`, `help: g`, `help: home`, `picker: g`, `picker: home`, `todo: g`, `todo: home`, `builder: g`, `builder: home`, `settings: g`, `settings: home` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the first row |
+| `view.bottom` | `global: G`, `global: end`, `help: G`, `help: end`, `picker: G`, `picker: end`, `todo: G`, `todo: end`, `builder: G`, `builder: end`, `settings: G`, `settings: end` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the last row |
+| `view.left` | `global: <`, `global: H`, `settings: h`, `settings: left` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text left |
+| `view.right` | `global: >`, `global: L`, `settings: l`, `settings: right` |  | [screens/settings.rs](../desktop/src/screens/settings.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | scroll the text right |
 
 ## search
 

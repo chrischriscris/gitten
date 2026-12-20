@@ -76,8 +76,9 @@ pub fn cap(s: &State, mode: &str, command: &str) -> String {
         .unwrap_or_default()
 }
 
-/// One chord as a keycap reads it.
-fn keycap(chord: &str) -> String {
+/// One chord as a keycap reads it. Public for the settings screen's
+/// Shortcuts section, which draws the same chords the hints do.
+pub fn keycap(chord: &str) -> String {
     let (mods, key) = match chord.rsplit_once('-') {
         Some((mods, key)) if !key.is_empty() => (mods, key),
         _ => ("", chord),

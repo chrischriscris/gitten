@@ -14,6 +14,7 @@ pub mod map;
 pub mod operations;
 pub mod preview;
 pub mod review;
+pub mod settings;
 
 /// Every frame, each screen folds in its own background answers. True
 /// while one is still waiting.
@@ -23,7 +24,8 @@ pub fn poll(s: &mut State) -> bool {
     let c = map::poll(s);
     let d = operations::poll(s);
     let e = preview::poll(s);
-    a || b || c || d || e
+    let f = settings::poll(s);
+    a || b || c || d || e || f
 }
 
 pub fn strip(s: &State) -> Option<El> {
@@ -33,6 +35,7 @@ pub fn strip(s: &State) -> Option<El> {
         Screen::History => Some(history::strip(s)),
         Screen::Map => None,
         Screen::Operations => None,
+        Screen::Settings => None,
     }
 }
 
@@ -43,5 +46,6 @@ pub fn body(s: &State) -> El {
         Screen::History => history::body(s),
         Screen::Map => map::body(s),
         Screen::Operations => operations::body(s),
+        Screen::Settings => settings::body(s),
     }
 }

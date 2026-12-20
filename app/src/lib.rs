@@ -67,6 +67,7 @@ pub mod patchwork;
 pub mod projects;
 pub mod refresh;
 pub mod session;
+pub mod settings;
 pub mod verbs;
 pub mod watch;
 

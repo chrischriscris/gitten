@@ -16,6 +16,7 @@ cargo build -q
 mkdir -p shots
 case "$name" in
   changes|review|history|map|operations) scene="--scene $name" ;;
+  settings|settings-*) scene="--scene settings" ;;
   *) scene="" ;;
 esac
 # --repo is this script's: the window takes the repository positionally,

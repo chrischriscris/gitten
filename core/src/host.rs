@@ -17,7 +17,7 @@ use crate::font::Font;
 use crate::select::Mousing;
 use crate::syntax::Highlighters;
 use crate::theme::{Theme, Themes};
-use crate::view::Scrolling;
+use crate::view::{Motion, Scrolling};
 use crate::wrap::Wraps;
 
 /// The window's left column's slice of the window's width — the GUI shell's
@@ -61,6 +61,10 @@ pub struct Host {
     /// — a scroll is arithmetic, and what varies is only how much of it. Read by
     /// whatever runs `view.scroll-down`, so a saved file changes the next notch.
     pub view: Scrolling,
+    /// How much the window moves when something changes place — `[view]
+    /// motion`. See [`Motion`]; a client with no travel ignores it, the way
+    /// one that cannot `quit` ignores `quit`.
+    pub motion: Motion,
     /// The window's left column's slice of the width — the GUI shell's
     /// opening share of it. See [`SIDEBAR_SHARE`]; a client it does not apply
     /// to ignores it, and the shell's drag adjusts a session copy.
@@ -127,6 +131,7 @@ impl Host {
             layout: "unified".into(),
             wrap: Wraps::builtin(),
             view: Scrolling::default(),
+            motion: Motion::System,
             sidebar_share: SIDEBAR_SHARE,
             mouse: Mousing::default(),
             keys: Keymap::builtin(),

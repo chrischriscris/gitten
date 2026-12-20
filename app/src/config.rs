@@ -314,6 +314,21 @@ fn apply_view(host: &mut Host, value: &toml::Value, warn: &mut Vec<String>) {
                 Some(on) => host.view.scrollbar = on,
                 None => warn.push("config: view.scrollbar must be true or false".into()),
             },
+            // A name and not a switch, because there are three answers and
+            // the third — the system's own setting — is the default a window
+            // opened on a machine already set to reduce motion should obey
+            // without being asked. Validated against the enum's own names.
+            "motion" => match v.as_str().and_then(gitten_core::view::Motion::from_name) {
+                Some(m) => host.motion = m,
+                None => warn.push(format!(
+                    "config: view.motion must be one of {}",
+                    gitten_core::view::Motion::ALL
+                        .iter()
+                        .map(|m| m.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            },
             // A share of the window's width, not a pixel count: the window
             // has no size the file can name. Out of the band is refused and
             // named, the way every knob here answers a bad value — a silent
@@ -797,7 +812,11 @@ pub fn dump(host: &Host) -> String {
     out.push_str(&format!("scroll = {}\n", host.view.rows));
     out.push_str(&format!("scrolloff = {}\n", host.view.scrolloff));
     out.push_str(&format!("scrollbar = {}\n", host.view.scrollbar));
-    out.push_str(&format!("sidebar = {}\n\n", host.sidebar_share));
+    out.push_str(&format!("sidebar = {}\n", host.sidebar_share));
+    out.push_str(&format!(
+        "motion = {:?}      # system (the OS setting), full, or off — no travel\n\n",
+        host.motion.name()
+    ));
 
     out.push_str("# In the terminal, finishing a drag puts it on the clipboard, the way that\n");
     out.push_str("# terminal's own selection would — gitten took the drag, so it owes you the\n");

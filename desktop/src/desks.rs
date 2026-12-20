@@ -16,6 +16,16 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('w') {
         return dispatch(s, "desks.close", tx);
     }
+    // The keymap's global `,` — resolved through the shared map like
+    // every other key here, never matched on the press itself. This
+    // handler is the fallback after focused controls, so a comma typed
+    // into a field stays the field's and never reaches this.
+    if s.screen != crate::state::Screen::Settings
+        && crate::keys::command(s, gitten_core::command::GLOBAL, ev) == Some("settings")
+    {
+        crate::screens::settings::open(s, tx);
+        return true;
+    }
     false
 }
 

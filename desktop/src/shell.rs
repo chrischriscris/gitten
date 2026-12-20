@@ -13,6 +13,16 @@ use crate::tokens as t;
 use crate::ui::{self, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // The motion knob, every commit: off forces Rune's reduced motion,
+    // full lifts it, and system does not override the host's own
+    // preference at all. What Rune then covers — flights, animated
+    // sizes, frame glides, growth — is its reduced-motion implementation;
+    // the window adds no travel of its own on top of it.
+    match s.host.motion {
+        gitten_core::view::Motion::Off => cx.reduced_motion(true),
+        gitten_core::view::Motion::Full => cx.reduced_motion(false),
+        gitten_core::view::Motion::System => {}
+    }
     let leading = cx.chrome_insets().leading.max(t::TITLEBAR_LEADING);
     let mut root = col()
         .key("root")
@@ -267,6 +277,18 @@ fn titlebar(s: &State, leading: f32) -> El {
             .on_press(|s: &mut State, tx: &mut Tx| {
                 tx.color_motion(t::motion::EASE);
                 s.show(Screen::Operations)
+            }),
+        )
+        .child(
+            ui::icon_button(
+                "open-settings",
+                &ui::ICON_GEAR,
+                s.screen == Screen::Settings,
+            )
+            .help("Settings")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.color_motion(t::motion::EASE);
+                crate::screens::settings::open(s, tx);
             }),
         )
         .child(ui::goto_field())
