@@ -3,12 +3,17 @@
 # and install them into your PATH.
 #
 # Usage:
-#   ./export [--bin-dir DIR]
+#   ./export [--bin-dir DIR] [--app-dir DIR]
 #
 # Installed commands:
 #   gitten           dispatcher: 'gitten app' (the window, default), 'gitten tui'
 #   gitten-desktop   the desktop window
 #   gitten-tui       direct launcher for the terminal client
+#   Gitten.app       (macOS only) the window as an app bundle in --app-dir
+#                    (default ~/Applications), icon and all; the
+#                    dispatcher's `app` launches the bundle's binary, so
+#                    the Dock, ⌘-Tab and Finder show the real icon instead
+#                    of the generic exec one a bare binary gets
 #
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -19,11 +24,18 @@ green() { printf '\033[32m%s\033[0m\n' "$1" >&2; }
 red() { printf '\033[31m%s\033[0m\n' "$1" >&2; }
 
 BIN_DIR=""
+APP_DIR=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --bin-dir)
+      [ $# -ge 2 ] || { red "--bin-dir needs a directory"; exit 1; }
       BIN_DIR="$2"
+      shift 2
+      ;;
+    --app-dir)
+      [ $# -ge 2 ] || { red "--app-dir needs a directory"; exit 1; }
+      APP_DIR="$2"
       shift 2
       ;;
     -h|--help)
@@ -31,10 +43,12 @@ while [ $# -gt 0 ]; do
 Usage: ./export [options]
 
 Compiles production binaries in release mode (without debug stats overlay)
-and installs gitten, gitten-tui and gitten-desktop into your PATH.
+and installs gitten, gitten-tui and gitten-desktop into your PATH, plus
+Gitten.app into --app-dir on macOS.
 
 Options:
   --bin-dir DIR   Directory for command launchers (default: ~/.local/bin or ~/.cargo/bin or ~/bin)
+  --app-dir DIR   Directory for Gitten.app (default: ~/Applications; macOS only)
   -h, --help      Show this help message
 EOF
       exit 0
@@ -65,6 +79,14 @@ fi
 
 mkdir -p "$BIN_DIR"
 
+# The .app bundle is a macOS fact (desktop/scripts/bundle.sh says so too);
+# off macOS ./export installs exactly what it always has.
+IS_DARWIN=0
+[ "$(uname -s)" = Darwin ] && IS_DARWIN=1
+APP_DIR="${APP_DIR:-$HOME/Applications}"
+APP_BUNDLE="$APP_DIR/Gitten.app"
+HAS_APP=0
+
 bold "── building production binaries (release mode, no stats) ──"
 
 # Production build: stats readout explicitly off
@@ -93,6 +115,20 @@ fi
 dim "Installing gitten-desktop binary to $BIN_DIR/gitten-desktop..."
 install -m 755 "$desk_bin" "$BIN_DIR/gitten-desktop"
 
+# 3b. On macOS, install the same binary inside Gitten.app as well. The
+# dispatcher's `app` (below) launches the bundle's copy, which is what
+# gives the window its icon in the Dock, ⌘-Tab and Finder; the bare
+# gitten-desktop above stays as the direct command and the fallback for
+# a moved or missing bundle.
+if [ "$IS_DARWIN" = 1 ]; then
+  dim "Installing Gitten.app to $APP_BUNDLE..."
+  mkdir -p "$APP_DIR"
+  "$PWD/desktop/scripts/bundle.sh" "$desk_bin" "$APP_BUNDLE" "Gitten" "dev.gitten.desktop"
+  HAS_APP=1
+else
+  dim "(no Gitten.app off macOS)"
+fi
+
 # 4. Install gitten unified launcher script
 dim "Installing gitten dispatcher to $BIN_DIR/gitten..."
 cat > "$BIN_DIR/gitten" <<'EOF'
@@ -101,6 +137,11 @@ set -euo pipefail
 
 # Production default: no stats readout overlay
 export GITTEN_STATS="${GITTEN_STATS:-0}"
+
+# Where ./export installed Gitten.app (empty when it installed none, e.g.
+# off macOS). GITTEN_APP_BUNDLE overrides it: point it at a bundle moved
+# by hand and `gitten app` launches that one instead.
+GITTEN_APP_BUNDLE="${GITTEN_APP_BUNDLE:-__GITTEN_APP_BUNDLE__}"
 
 usage() {
   cat <<'HELP'
@@ -150,7 +191,16 @@ launch_desktop() {
     return 1
   fi
   repo=$(cd "$repo" && pwd)
-  nohup gitten-desktop commits "$repo" "$@" >/dev/null 2>&1 &
+  # From inside the bundle when there is one: that is what puts the real
+  # icon in the Dock instead of the generic exec one. The binary in PATH
+  # is the fallback — a moved or missing bundle — and is the same binary
+  # either way. Executed directly, not via `open`: a second `gitten app`
+  # opens a second window on its repo, as it always has.
+  if [ -n "$GITTEN_APP_BUNDLE" ] && [ -x "$GITTEN_APP_BUNDLE/Contents/MacOS/gitten-desktop" ]; then
+    nohup "$GITTEN_APP_BUNDLE/Contents/MacOS/gitten-desktop" commits "$repo" "$@" >/dev/null 2>&1 &
+  else
+    nohup gitten-desktop commits "$repo" "$@" >/dev/null 2>&1 &
+  fi
 }
 
 CLIENT=""
@@ -224,12 +274,25 @@ esac
 EOF
 chmod 755 "$BIN_DIR/gitten"
 
+# Bake this install's bundle path into the dispatcher (the placeholder in
+# the heredoc above), or an empty default when no bundle was installed.
+baked=""
+[ "$HAS_APP" = 1 ] && baked="$APP_BUNDLE"
+escaped=$(printf '%s' "$baked" | sed 's/[&|]/\\&/g')
+tmp=$(mktemp)
+sed "s|__GITTEN_APP_BUNDLE__|$escaped|g" "$BIN_DIR/gitten" > "$tmp"
+mv "$tmp" "$BIN_DIR/gitten"
+chmod 755 "$BIN_DIR/gitten"
+
 green "── successfully exported gitten ──"
 echo
 echo "Installed commands in $BIN_DIR:"
 echo "  • gitten           -> dispatcher ('gitten app', the window by default)"
 echo "  • gitten-desktop   -> desktop window"
 echo "  • gitten-tui       -> terminal client"
+if [ "$HAS_APP" = 1 ]; then
+  echo "  • Gitten.app       -> $APP_BUNDLE (the window, with its icon)"
+fi
 echo
 case ":$PATH:" in
   *:"$BIN_DIR":*)

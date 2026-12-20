@@ -61,8 +61,14 @@ fn main() {
         Ok(chord) => settings_item.key_equivalent(chord),
         Err(_) => settings_item,
     };
+    // The name, consistently: AppSpec's title above is "gitten", and on
+    // macOS the app menu takes its name from the bundle's Info.plist
+    // (Gitten / Gitten Dev — see scripts/bundle.sh), which is also where
+    // the Dock icon comes from; Rune has no app-icon hook of its own.
+    // app_menu_title is the same name for the app menu off macOS.
     let app = App::new(spec)
         .titlebar(Titlebar::new(tokens::TITLEBAR_H))
+        .app_menu_title("gitten")
         .menu_item(settings_item)
         .with_state(state);
     // `GITTEN_START_QUIT`: end at the first frame on screen, so a clock

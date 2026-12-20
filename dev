@@ -4,7 +4,9 @@
 #   ./dev                            what this says
 #   ./dev tui       diff . HEAD~2..HEAD
 #   ./dev web       diff --fixtures
-#   ./dev app       [REPO] [--screen NAME]         the desktop window; --watch rebuilds on save
+#   ./dev app       [REPO] [--screen NAME]         the desktop window; --watch rebuilds on save.
+#                                                On macOS it runs from Gitten Dev.app (below),
+#                                                so the Dock and ⌘-Tab show the real icon
 #   ./dev shot      NAME [REPO]                    a headless screenshot of the window
 #   ./dev dump      commits ~/Projects/git 600     one frame, no takeover
 #   ./dev baseline                                 build the pinned GPUI window
@@ -18,7 +20,7 @@
 #   ./dev lint                                     the AGENTS.md rules a grep holds
 #   ./dev features                                 regenerate docs/features.md
 #   ./dev config                                   a starting gitten.toml
-#   ./dev export                                   build prod and install to PATH
+#   ./dev export                                   build prod, install to PATH, and Gitten.app
 #
 #   ./dev --release tui diff .       when you need honest numbers
 #   ./dev --dry-run app               print the command, build and launch nothing
@@ -187,6 +189,34 @@ build_desktop() { # the desktop workspace, quiet like build()
 # is why `tui` is not one of them. The builder is a function name rather than
 # a crate, because the desktop builds its own workspace and not a crate of
 # this one: `web` passes build_web, `app --watch` passes build_desktop.
+# The dev .app bundle: `Gitten Dev.app` beside the binary cargo leaves.
+# On macOS the window runs from inside it — the bundle's Contents/MacOS
+# binary is exec'd directly, never `open` — so the Dock, ⌘-Tab and the app
+# menu carry the real icon and name (desktop/assets/icon/gitten.icns, via
+# desktop/scripts/bundle.sh) instead of the generic exec icon, while
+# stdout, stderr and Ctrl-C stay this terminal's. Off macOS there is no
+# bundle and the binary runs exactly as it always has.
+dev_bundle() { # the .app dir, next to the binary cargo leaves
+  printf '%s/Gitten Dev.app\n' "$(dirname "$(desktop_bin)")"
+}
+
+app_bin() { # what `./dev app` actually execs to open the window
+  if [ "$(uname -s)" = Darwin ]; then
+    printf '%s/Contents/MacOS/gitten-desktop\n' "$(dev_bundle)"
+  else
+    desktop_bin
+  fi
+}
+
+assemble_dev_bundle() { # bundle.sh on today's binary; a no-op off macOS
+  [ "$(uname -s)" = Darwin ] || return 0
+  "$PWD/desktop/scripts/bundle.sh" "$(desktop_bin)" "$(dev_bundle)" "Gitten Dev" "dev.gitten.desktop.dev"
+}
+
+build_desktop_bundle() { # build_desktop + assemble, for watch_run
+  build_desktop && assemble_dev_bundle
+}
+
 build_web() { build gitten-web; }
 
 watch_run() { # watch_run <build-function> <binary> <watch-path...> -- [args...]
@@ -335,21 +365,30 @@ case "$WHAT" in
     done
     repo=$(abs_path "${repo:-$CALLER_PWD}")
     desk_bin=$(desktop_bin)
+    bundle="$(dev_bundle)"
+    run_bin="$(app_bin)"
     if [ "$DRY_RUN" = 1 ]; then
       [ "$watch_flag" = 1 ] && printf '# --watch: rebuild and relaunch on every save\n'
       printf '(cd %q && cargo build' "$PWD/desktop"
       for flag in "${FLAGS[@]}"; do printf ' %q' "$flag"; done
       printf ')\n'
-      print_command "$desk_bin" commits "$repo" "${rest[@]}"
+      if [ "$(uname -s)" = Darwin ]; then
+        print_command "$PWD/desktop/scripts/bundle.sh" "$desk_bin" "$bundle" "Gitten Dev" "dev.gitten.desktop.dev"
+      fi
+      print_command "$run_bin" commits "$repo" "${rest[@]}"
       exit 0
     fi
     if [ "$watch_flag" = 1 ]; then
       # core/git/app ride along in WATCH: the window is built out of them
-      # too, and a save there must rebuild it like any other.
-      watch_run build_desktop "$desk_bin" "${WATCH[@]}" desktop/src desktop/Cargo.toml -- commits "$repo" "${rest[@]}"
+      # too, and a save there must rebuild it like any other. The bundle
+      # is reassembled inside the build step, so --watch relaunches from
+      # the bundle every cycle; bundle.sh replaces the binary atomically,
+      # which is what makes that safe while the old instance still runs.
+      watch_run build_desktop_bundle "$run_bin" "${WATCH[@]}" desktop/src desktop/Cargo.toml -- commits "$repo" "${rest[@]}"
     else
       build_desktop || exit 1
-      exec "$desk_bin" commits "$repo" "${rest[@]}"
+      assemble_dev_bundle || exit 1
+      exec "$run_bin" commits "$repo" "${rest[@]}"
     fi
     ;;
 

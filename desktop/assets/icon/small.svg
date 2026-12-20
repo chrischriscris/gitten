@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Small master for 16 and 32 px, simplified from gitten.svg (T7 Orbit):
+       no ring strokes, no glow halo, no shadow or rim — the tile gradient,
+       a chunky cream paw with three solid toes, and a solid mint spark.
+       Everything is enlarged a little so it still reads at 16 px. -->
+  <defs>
+    <path id="sq" d="M383.4,100L640.6,100C722.2,100 763,100 806.9,113.9C854.9,131.3 892.7,169.1 910.1,217.1C924,261 924,301.8 924,383.4L924,640.6C924,722.2 924,763 910.1,806.9C892.7,854.9 854.9,892.7 806.9,910.1C763,924 722.2,924 640.6,924L383.4,924C301.8,924 261,924 217.1,910.1C169.1,892.7 131.3,854.9 113.9,806.9C100,763 100,722.2 100,640.6L100,383.4C100,301.8 100,261 113.9,217.1C131.3,169.1 169.1,131.3 217.1,113.9C261,100 301.8,100 383.4,100Z"/>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="100" y1="100" x2="924" y2="924">
+      <stop offset="0" stop-color="#c66ae6"/>
+      <stop offset="0.38" stop-color="#6558d8"/>
+      <stop offset="0.68" stop-color="#2f66c0"/>
+      <stop offset="1" stop-color="#3fcdb4"/>
+    </linearGradient>
+    <clipPath id="sqc"><use href="#sq"/></clipPath>
+  </defs>
+  <use href="#sq" fill="url(#tile)"/>
+  <g clip-path="url(#sqc)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#tile)"/>
+  </g>
+  <!-- Paw pad -->
+  <path d="M512,460.6C591.9,460.6 708.6,540.5 708.6,646.4C708.6,706.8 676.2,743.6 626.5,743.6C600.6,743.6 589.8,730.6 566,730.6C546.6,730.6 535.8,739.2 512,739.2C488.2,739.2 477.4,730.6 458,730.6C434.2,730.6 423.4,743.6 397.5,743.6C347.8,743.6 315.4,706.8 315.4,646.4C315.4,540.5 432.1,460.6 512,460.6Z" fill="#fff5eb"/>
+  <!-- Three solid toes -->
+  <circle cx="262" cy="470" r="98" fill="#fff5eb"/>
+  <circle cx="400" cy="330" r="102" fill="#fff5eb"/>
+  <circle cx="762" cy="470" r="98" fill="#fff5eb"/>
+  <!-- Solid mint spark, where the fourth toe would be -->
+  <path d="M618,242C641.6,306.4 661.6,326.4 726,338C661.6,349.6 641.6,369.6 618,434C594.4,369.6 574.4,349.6 510,338C574.4,326.4 594.4,306.4 618,242Z" fill="#63f2d5" stroke="#63f2d5" stroke-width="26" stroke-linejoin="round"/>
+</svg>

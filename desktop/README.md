@@ -27,6 +27,25 @@ text); assert on it. `--script` takes Rune's script format, e.g.
  {"t": 0.20, "type": "key", "name": " "}]
 ```
 
+## App icon and bundle
+
+The icon is T7 Orbit, in three committed pieces under `assets/icon/`:
+`gitten.svg` (the full-size master), `small.svg` (a simplified master for
+16 and 32 px — no ring strokes, no halo, chunkier paw) and the generated
+`gitten.icns`. Regenerate the `.icns` with `scripts/icon.sh`; it needs
+`rsvg-convert` or node+sharp to rasterise, and says so when neither is
+there. The repo itself depends on neither.
+
+A bare binary gets macOS's generic exec icon, so the window normally runs
+from inside an `.app`: `scripts/bundle.sh <binary> <bundle> <name>
+<bundle-id>` assembles one (binary in `Contents/MacOS`, the `.icns` and an
+`Info.plist` in `Contents/`). `./dev app` builds `Gitten Dev.app` beside
+the binary and execs the bundle's copy — terminal still attached, icon in
+the Dock. `./export` installs `Gitten.app` into `~/Applications`
+(`--app-dir` to move it) and the `gitten` dispatcher launches the bundle.
+Rune has no app-icon hook; the bundle plist is the icon and the app-menu
+name, and `AppSpec`'s title stays `"gitten"`.
+
 ## How a screen is built
 
 - **`src/tokens.rs` is the only place a colour, size or font is written.**
