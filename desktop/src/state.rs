@@ -212,6 +212,13 @@ impl Args {
     pub fn parse() -> Result<Args, Exit> {
         let failed = |e: String| Exit::Failed(format!("gitten-desktop: {e}\n"));
         let mut argv: Vec<String> = std::env::args().skip(1).collect();
+        // `scripts/shot.sh --repo` reads like the window's flag, and Rune
+        // ignores flags it doesn't know, so it would open `.` instead.
+        if argv.iter().any(|a| a == "--repo") {
+            return Err(failed(
+                "the repository goes positionally: gitten-desktop commits PATH".into(),
+            ));
+        }
         let screen = match gitten_app::cli::take_value(&mut argv, "--screen").map_err(failed)? {
             Some(name) => {
                 Screen::parse(&name).ok_or_else(|| failed(format!("no screen named {name:?}")))?
