@@ -23,6 +23,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         gitten_core::view::Motion::Full => cx.reduced_motion(false),
         gitten_core::view::Motion::System => {}
     }
+    // Review's mark runs on app-driven timing, decided in a key handler
+    // that has no `Cx` to ask; it reads this commit's answer instead.
+    s.review.set_reduced_motion(cx.is_reduced_motion());
     let leading = cx.chrome_insets().leading.max(t::TITLEBAR_LEADING);
     let mut root = col()
         .key("root")

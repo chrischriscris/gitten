@@ -4,7 +4,7 @@
 //! needs to compute that a second client would also need belongs in
 //! `gitten-app` or `gitten-core`, not here.
 
-use rune::El;
+use rune::{El, Tx};
 
 use crate::state::{Screen, State};
 
@@ -18,9 +18,9 @@ pub mod settings;
 
 /// Every frame, each screen folds in its own background answers. True
 /// while one is still waiting.
-pub fn poll(s: &mut State) -> bool {
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let a = history::poll(s);
-    let b = review::poll(s);
+    let b = review::poll(s, tx);
     let c = map::poll(s);
     let d = operations::poll(s);
     let e = preview::poll(s);

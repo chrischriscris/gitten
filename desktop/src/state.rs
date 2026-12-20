@@ -926,6 +926,6 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     if changed && s.diff.is_none() {
         s.show_current_file();
     }
-    let screens = crate::screens::poll(s);
+    let screens = crate::screens::poll(s, tx);
     changed || screens || s.pending_jobs > 0 || s.loading > 0
 }

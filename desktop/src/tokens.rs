@@ -498,7 +498,7 @@ fn face() -> Face {
 /// it costs a frame while the window is idle.
 pub mod motion {
     use rune::tok::motion as m;
-    use rune::{Anim, Curve, Spring};
+    use rune::{Anim, Curve, Easing, Spring};
 
     /// A presence change that lands at once: no enter or exit fade. For rows
     /// that swap in place, where a fade would paint the leaving row over the
@@ -511,6 +511,24 @@ pub mod motion {
     pub const MOVE: Spring = m::REFLOW;
     /// A hunk's lines folding away once it is reviewed, or opening again.
     pub const FOLD: Spring = m::SNAP;
+    /// Marking a hunk reviewed: the card slides away (the owner's "slide"
+    /// mock). Fixed durations, never a function of the hunk's height: the
+    /// wait to read the next card must not grow with the card just marked.
+    /// Travel eases in `cubic-bezier(.4,0,1,1)`; opacity is linear, on its
+    /// own lane, as in the mock.
+    pub const MARK_EXIT_S: f32 = 0.14;
+    /// How far the leaving card travels left, in points.
+    pub const MARK_EXIT_X: f32 = -28.0;
+    pub const MARK_EXIT: Curve = Curve::tween(MARK_EXIT_S, Easing::cubic(0.4, 0.0, 1.0, 1.0));
+    pub const MARK_EXIT_OPACITY: Curve = Curve::tween(MARK_EXIT_S, Easing::LINEAR);
+    /// The next card, once the leaving one is gone and its header is at the
+    /// top: it starts this far low at this opacity and rises into place,
+    /// travel ease-out `cubic-bezier(0,0,.2,1)`, opacity linear.
+    pub const MARK_RISE_S: f32 = 0.16;
+    pub const MARK_RISE_Y: f32 = 8.0;
+    pub const MARK_RISE_OPACITY_FROM: f32 = 0.6;
+    pub const MARK_RISE: Curve = Curve::tween(MARK_RISE_S, Easing::cubic(0.0, 0.0, 0.2, 1.0));
+    pub const MARK_RISE_OPACITY: Curve = Curve::tween(MARK_RISE_S, Easing::LINEAR);
     /// A popover opening out of its button, and closing back into it.
     pub const OPEN: Spring = m::MORPH;
     pub const CLOSE: Spring = m::MORPH_EXIT;
