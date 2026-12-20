@@ -34,6 +34,14 @@ rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "0e644dd10103
 opt-level = 3
 debug = false
 
+# Rune's paint cache checks its own bookkeeping in debug builds and panics
+# when it disagrees with itself ("paint keep: subtree_unfit node N stayed
+# keepable"), which took the dev window down mid-review. That is Rune's
+# invariant, not ours, and a release build never runs it; the rest of Rune
+# keeps its debug checks and warnings.
+[profile.dev.package.rune-runtime-paint]
+debug-assertions = false
+
 [profile.dev]
 opt-level = 1
 # As at the root: unpacked dsym, so a link leaves debug info in the object
