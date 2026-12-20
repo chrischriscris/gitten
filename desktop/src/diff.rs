@@ -61,7 +61,9 @@ pub struct Hunk {
 
 pub enum Row {
     Unified(Line),
-    Split(Option<Line>, Option<Line>),
+    // Boxed: two `Line`s are 400+ bytes, a pointer is not; a split row is
+    // painted once, never per frame, so the allocation is off the hot path.
+    Split(Box<(Option<Line>, Option<Line>)>),
 }
 
 /// One row's worth of drawing, resolved against the theme.
@@ -197,7 +199,8 @@ impl File {
                             let mut side = |i: Option<usize>| {
                                 i.filter(|&i| seg < wrapped.rows(i)).map(|i| cell(i, seg))
                             };
-                            h.source.push(Row::Split(side(left), side(right)));
+                            h.source
+                                .push(Row::Split(Box::new((side(left), side(right)))));
                         }
                     }
                 } else {
@@ -349,7 +352,8 @@ fn sign(kind: LineKind, theme: &Theme) -> (&'static str, Color) {
 pub fn line(l: &Row, theme: &Theme, selected: bool) -> El {
     match l {
         Row::Unified(l) => cell(l, theme, selected, None),
-        Row::Split(left, right) => {
+        Row::Split(pair) => {
+            let (left, right) = &**pair;
             let pane = |line: &Option<Line>, old| {
                 el().flex_basis(0.)
                     .grow(1.)
@@ -434,72 +438,6 @@ pub fn fold(text: &str, theme: &Theme) -> El {
             .min_w(0.0)
             .truncate(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn split_wrap_keeps_pairs_in_sync_through_resize() {
-        let files = gitten_core::parse_unified_diff(
-            "diff --git a/a.rs b/a.rs\n@@ -1,2 +1,2 @@\n-let old = 1;\n+let updated = some_very_long_function_call_with_a_long_argument(42);\n end\n",
-        );
-        let mut host = Host::new();
-        host.layout = "split".into();
-        host.wrap.select("word");
-        let mut painted = paint(&prepare(&files, &host), &host, 500.);
-        let file = &mut painted[0];
-        let rows = file.hunks[0].lines();
-        assert!(rows.len() > 2);
-        let Row::Split(Some(old), Some(new)) = &rows[0] else {
-            panic!()
-        };
-        assert!(old.old_no.is_some() && new.new_no.is_some());
-        for row in &rows[1..rows.len() - 1] {
-            let Row::Split(None, Some(new)) = row else {
-                panic!()
-            };
-            assert!(new.new_no.is_none());
-        }
-        file.reflow(2000., &host);
-        assert_eq!(file.hunks[0].lines().len(), 2);
-        file.reflow(500., &host);
-        host.wrap.select("off");
-        file.reflow(500., &host);
-        assert_eq!(file.hunks[0].lines().len(), 2);
-    }
-
-    fn unified(r: &Row) -> &Line {
-        let Row::Unified(l) = r else { panic!() };
-        l
-    }
-    #[test]
-    fn markdown_height_tracks_the_painted_segments_and_source_switch() {
-        let files = gitten_core::parse_unified_diff(
-            "diff --git a/a.md b/a.md\n@@ -0,0 +1,2 @@\n+## A **change**\n+- a long list item with enough words to wrap at a narrow width\n",
-        );
-        let mut host = Host::new();
-        host.wrap.select("off");
-        let mut painted = paint(&prepare(&files, &host), &host, 800.);
-        let file = &mut painted[0];
-        let wide = file.hunks[0].height();
-        assert_eq!(&*unified(&file.hunks[0].lines()[0]).text, "A change");
-        assert!(wide > 2. * t::LINE_H);
-        file.reflow(290., &host);
-        let h = &mut file.hunks[0];
-        assert!(h.height() > wide);
-        assert_eq!(
-            h.height(),
-            h.lines()
-                .iter()
-                .map(|l| unified(l).style.line_height)
-                .sum::<f32>()
-        );
-        assert!(unified(h.lines().last().unwrap()).new_no.is_none());
-        h.rendering = false;
-        assert_eq!(h.height(), 2. * t::LINE_H);
-        assert_eq!(&*unified(&h.lines()[0]).text, "## A **change**");
-    }
 }
 
 fn refresh(s: &mut State) {
@@ -621,4 +559,70 @@ pub fn overlay(root: El, s: &State) -> El {
             .on_escape(|s: &mut State, _: &mut Tx| s.changes.algorithm_menu = false)
             .child(ui::bar(list.scroll(Default::default()).max_h(320.))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_wrap_keeps_pairs_in_sync_through_resize() {
+        let files = gitten_core::parse_unified_diff(
+            "diff --git a/a.rs b/a.rs\n@@ -1,2 +1,2 @@\n-let old = 1;\n+let updated = some_very_long_function_call_with_a_long_argument(42);\n end\n",
+        );
+        let mut host = Host::new();
+        host.layout = "split".into();
+        host.wrap.select("word");
+        let mut painted = paint(&prepare(&files, &host), &host, 500.);
+        let file = &mut painted[0];
+        let rows = file.hunks[0].lines();
+        assert!(rows.len() > 2);
+        let Row::Split(pair) = &rows[0] else { panic!() };
+        let (Some(old), Some(new)) = &**pair else {
+            panic!()
+        };
+        assert!(old.old_no.is_some() && new.new_no.is_some());
+        for row in &rows[1..rows.len() - 1] {
+            let Row::Split(pair) = row else { panic!() };
+            let (None, Some(new)) = &**pair else { panic!() };
+            assert!(new.new_no.is_none());
+        }
+        file.reflow(2000., &host);
+        assert_eq!(file.hunks[0].lines().len(), 2);
+        file.reflow(500., &host);
+        host.wrap.select("off");
+        file.reflow(500., &host);
+        assert_eq!(file.hunks[0].lines().len(), 2);
+    }
+
+    fn unified(r: &Row) -> &Line {
+        let Row::Unified(l) = r else { panic!() };
+        l
+    }
+    #[test]
+    fn markdown_height_tracks_the_painted_segments_and_source_switch() {
+        let files = gitten_core::parse_unified_diff(
+            "diff --git a/a.md b/a.md\n@@ -0,0 +1,2 @@\n+## A **change**\n+- a long list item with enough words to wrap at a narrow width\n",
+        );
+        let mut host = Host::new();
+        host.wrap.select("off");
+        let mut painted = paint(&prepare(&files, &host), &host, 800.);
+        let file = &mut painted[0];
+        let wide = file.hunks[0].height();
+        assert_eq!(&*unified(&file.hunks[0].lines()[0]).text, "A change");
+        assert!(wide > 2. * t::LINE_H);
+        file.reflow(290., &host);
+        let h = &mut file.hunks[0];
+        assert!(h.height() > wide);
+        assert_eq!(
+            h.height(),
+            h.lines()
+                .iter()
+                .map(|l| unified(l).style.line_height)
+                .sum::<f32>()
+        );
+        assert!(unified(h.lines().last().unwrap()).new_no.is_none());
+        h.rendering = false;
+        assert_eq!(h.height(), 2. * t::LINE_H);
+        assert_eq!(&*unified(&h.lines()[0]).text, "## A **change**");
+    }
 }

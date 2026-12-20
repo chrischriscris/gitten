@@ -79,8 +79,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `diff.prev-file` | `diff: [`, `diff: backtab` |  | — | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the previous file's header |
 | `diff.next-hunk` | `diff: alt-down` |  | — | [diff.rs](../tui/src/diff.rs) | — | the next hunk's first row |
 | `diff.prev-hunk` | `diff: alt-up` |  | — | [diff.rs](../tui/src/diff.rs) | — | the previous hunk's first row |
-| `diff.cycle-layout` | `diff: s` |  | — | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
-| `diff.cycle-wrap` | `diff: w` |  | — | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next wrap |
+| `diff.cycle-layout` | `diff: s` |  | [diff.rs](../desktop/src/diff.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
+| `diff.cycle-wrap` | `diff: w` |  | [diff.rs](../desktop/src/diff.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next wrap |
 | `diff.stage-hunk` | `diff: space` | yes | — | [main.rs](../tui/src/main.rs) | — | stage the hunk under the keyboard into the index |
 | `diff.unstage-hunk` | `diff: u` | yes | — | [main.rs](../tui/src/main.rs) | — | take the hunk under the keyboard back out of the index |
 | `diff.discard-hunk` | `diff: D` | yes | — | [main.rs](../tui/src/main.rs) | — | discard the hunk under the keyboard from the working tree, asked twice |

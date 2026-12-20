@@ -120,6 +120,7 @@ struct Loaded {
 
 const COMMIT_LIMIT: usize = 100;
 type CommitBatch = Result<Vec<(CommitDiff, Prepared)>, &'static str>;
+type TopicBatch = Result<Vec<Topic>, String>;
 
 /// What this screen keeps between frames. Its loads and selection live here,
 /// not in `State`.
@@ -133,7 +134,7 @@ pub struct Model {
     fingerprint: u64,
     topics: Vec<Topic>,
     topics_at: Option<u64>,
-    topic_rx: Option<Receiver<(u64, Result<Vec<Topic>, String>)>>,
+    topic_rx: Option<Receiver<(u64, TopicBatch)>>,
     topic_error: Option<String>,
     commits: usize,
     commit_diffs: Vec<CommitDiff>,
