@@ -36,3 +36,8 @@ debug = false
 
 [profile.dev]
 opt-level = 1
+# As at the root: unpacked dsym, so a link leaves debug info in the object
+# files instead of packing a .dSYM on every save, and line tables rather than
+# full DWARF for our own crates. Backtraces keep their file:line.
+split-debuginfo = "unpacked"
+debug = 1
