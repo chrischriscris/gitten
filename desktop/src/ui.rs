@@ -62,7 +62,8 @@ pub fn section_row(label: &str, right: impl Into<String>) -> El {
 }
 
 /// A path split the way the design draws one: the directory muted, the
-/// file name in full colour (`gui/src/` `view.rs`).
+/// file name in full colour (`gui/src/` `view.rs`). A narrow column cuts
+/// the directory first: the name is what tells two rows apart.
 pub fn path(full: &str) -> El {
     let (dir, name) = match full.rfind('/') {
         Some(i) => full.split_at(i + 1),
@@ -70,8 +71,34 @@ pub fn path(full: &str) -> El {
     };
     row()
         .min_w(0.0)
-        .child(words(dir, t::mono(), t::muted()))
+        .child(words(dir, t::mono(), t::muted()).shrink_by(1000.0).truncate())
         .child(words(name, t::mono(), t::text()).truncate())
+}
+
+/// A strip fact: `origin ↑2`, `branch main`. A muted name, then its value.
+pub fn fact(name: &str, value: &str) -> El {
+    row().gap(5.0).child(muted(name.to_string())).child(ui(value.to_string()))
+}
+
+/// `1 file`, `4 files`, `82,000 commits`.
+pub fn count(n: usize, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        n => format!("{} {noun}s", thousands(n)),
+    }
+}
+
+/// `82000` as `82,000`.
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 // --------------------------------------------------------------- small marks

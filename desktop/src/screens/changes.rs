@@ -26,16 +26,16 @@ pub fn strip(s: &State) -> El {
     let upstream = s.head_branch().and_then(|b| b.upstream.as_ref());
     if let Some(up) = upstream {
         let remote = up.remote.to_string_lossy().into_owned();
-        strip = strip.child(fact(&remote, &arrows(up.ahead, up.behind)));
+        strip = strip.child(ui::fact(&remote, &arrows(up.ahead, up.behind)));
     }
     let files = s.files.changed();
     let staged = s.files.staged_hunks();
-    let mut uncommitted = count(files, "file");
+    let mut uncommitted = ui::count(files, "file");
     if staged > 0 {
-        uncommitted.push_str(&format!(" · {} staged", count(staged as usize, "hunk")));
+        uncommitted.push_str(&format!(" · {} staged", ui::count(staged as usize, "hunk")));
     }
     if s.files.available() {
-        strip = strip.child(fact("uncommitted", &uncommitted));
+        strip = strip.child(ui::fact("uncommitted", &uncommitted));
     }
     if s.loading > 0 {
         strip = strip.child(ui::muted("loading"));
@@ -71,14 +71,6 @@ pub fn body(s: &State) -> El {
 
 // ------------------------------------------------------------------ strip
 
-/// `origin ↑2`: a muted name and its value.
-fn fact(name: &str, value: &str) -> El {
-    row()
-        .gap(5.0)
-        .child(ui::muted(name.to_string()))
-        .child(ui::ui(value.to_string()))
-}
-
 fn arrows(ahead: Option<u32>, behind: Option<u32>) -> String {
     match (ahead, behind) {
         (None, _) | (_, None) => "gone".into(),
@@ -86,14 +78,6 @@ fn arrows(ahead: Option<u32>, behind: Option<u32>) -> String {
         (Some(a), Some(0)) => format!("↑{a}"),
         (Some(0), Some(b)) => format!("↓{b}"),
         (Some(a), Some(b)) => format!("↑{a} ↓{b}"),
-    }
-}
-
-/// `1 file`, `4 files`.
-pub fn count(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
     }
 }
 
@@ -386,7 +370,7 @@ fn draft_rail(s: &State) -> El {
         )
         .child(body)
         .child(row().gap(4.0).pl(18.0).child(ui::chip(
-            format!("{} staged", changes_count(staged, "hunk")),
+            format!("{} staged", ui::count(staged, "hunk")),
             false,
         )));
     let ready = !s.summary.text.trim().is_empty() && staged > 0;
@@ -433,10 +417,6 @@ fn draft_rail(s: &State) -> El {
                     .on_press(|s: &mut State, _tx: &mut Tx| commit_draft(s)),
             ),
         )
-}
-
-fn changes_count(n: usize, noun: &str) -> String {
-    count(n, noun)
 }
 
 /// The draft's title and body as one message, through the shared verb.
