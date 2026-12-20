@@ -31,6 +31,7 @@ pub mod path;
 pub mod prepared;
 pub mod rebase;
 pub mod refs;
+pub mod review;
 pub mod rows;
 pub mod runs;
 pub mod search;
@@ -562,7 +563,7 @@ pub fn hunk_parts(header: &str) -> (&str, &str) {
 /// Only the coordinate section is scanned — [`hunk_parts`] splits off the
 /// function-context tail first, so a `-1;` or a `- item` bullet in the code git
 /// appends cannot overwrite the real line numbers.
-fn parse_hunk_header(line: &str) -> (u32, u32) {
+pub fn parse_hunk_header(line: &str) -> (u32, u32) {
     let (coords, _tail) = hunk_parts(line);
     let mut old = 0;
     let mut new = 0;

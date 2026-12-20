@@ -4400,7 +4400,11 @@ impl Pair {
     /// How the file is labelled, which for a rename is both names.
     pub fn label(&self) -> String {
         match &self.old_path {
-            Some(old) => format!("{old} → {}", self.path),
+            Some(old) => format!(
+                "{old}{}{}",
+                gitten_core::review::RENAME_SEPARATOR,
+                self.path
+            ),
             None => self.path.clone(),
         }
     }
