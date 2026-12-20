@@ -71,13 +71,20 @@ pub fn path(full: &str) -> El {
     };
     row()
         .min_w(0.0)
-        .child(words(dir, t::mono(), t::muted()).shrink_by(1000.0).truncate())
+        .child(
+            words(dir, t::mono(), t::muted())
+                .shrink_by(1000.0)
+                .truncate(),
+        )
         .child(words(name, t::mono(), t::text()).truncate())
 }
 
 /// A strip fact: `origin ↑2`, `branch main`. A muted name, then its value.
 pub fn fact(name: &str, value: &str) -> El {
-    row().gap(5.0).child(muted(name.to_string())).child(ui(value.to_string()))
+    row()
+        .gap(5.0)
+        .child(muted(name.to_string()))
+        .child(ui(value.to_string()))
 }
 
 /// `1 file`, `4 files`, `82,000 commits`.
@@ -496,7 +503,15 @@ pub fn command(key: &str, cmd: &str) -> El {
         .radius(7.0)
         .fill(t::titlebar())
         .child(words(cmd, t::mono_small(), t::text()).grow(1.0).truncate())
-        .child(Button::new(format!("{key}-copy"), "Copy").small().build())
+        .child(
+            Button::new(format!("{key}-copy"), "Copy")
+                .small()
+                .build()
+                .on_press({
+                    let text = cmd.to_string();
+                    move |_s: &mut State, tx: &mut Tx| tx.copy(text.clone())
+                }),
+        )
 }
 
 // -------------------------------------------------------------- diff lines

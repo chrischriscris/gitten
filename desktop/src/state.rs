@@ -131,6 +131,7 @@ pub struct State {
     pub review: crate::screens::review::Model,
     pub map: crate::screens::map::Model,
     pub operations: crate::screens::operations::Model,
+    pub preview: crate::screens::preview::Model,
     /// One line of feedback: a finished write, a refusal, a question.
     pub notice: Option<String>,
 
@@ -241,6 +242,7 @@ impl State {
             review: Default::default(),
             map: Default::default(),
             operations: Default::default(),
+            preview: Default::default(),
             notice: None,
             clipboard: CherryClipboard::new(),
             rebase_base: None,

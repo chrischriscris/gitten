@@ -22,7 +22,13 @@ use crate::ui::{self, Button, Line, Tone};
 const MAX_LINES: usize = 1500;
 
 pub fn strip(s: &State) -> El {
+    use crate::screens::preview;
     let mut strip = shell::strip(s, false);
+    // Mounted before its trigger so an anchored overlay lifts above the body
+    // that paints after the strip.
+    if let Some(popover) = preview::overlay(s) {
+        strip = strip.child(popover);
+    }
     let upstream = s.head_branch().and_then(|b| b.upstream.as_ref());
     if let Some(up) = upstream {
         let remote = up.remote.to_string_lossy().into_owned();
@@ -42,21 +48,24 @@ pub fn strip(s: &State) -> El {
     }
     let ahead = upstream.and_then(|u| u.ahead).unwrap_or(0);
     let behind = upstream.and_then(|u| u.behind).unwrap_or(0);
-    strip
-        .child(ui::spring())
-        .child(
-            Button::new("pull", "Pull")
-                .detail(format!("↓{behind}"))
-                .build()
-                .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.pull")),
-        )
-        .child(
-            Button::new("push", "Push")
-                .detail(format!("↑{ahead}"))
-                .keys("⇧⌘P")
-                .build()
-                .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.push")),
-        )
+    let pull = preview::wire(
+        Button::new("pull", "Pull")
+            .detail(format!("↓{behind}"))
+            .halo(preview::is_open(s, preview::Kind::Pull))
+            .build()
+            .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.pull")),
+        preview::Kind::Pull,
+    );
+    let push = preview::wire(
+        Button::new("push", "Push")
+            .detail(format!("↑{ahead}"))
+            .keys("⇧⌘P")
+            .halo(preview::is_open(s, preview::Kind::Push))
+            .build()
+            .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.push")),
+        preview::Kind::Push,
+    );
+    strip.child(ui::spring()).child(pull).child(push)
 }
 
 pub fn body(s: &State) -> El {

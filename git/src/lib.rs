@@ -131,6 +131,27 @@ fn run_bytes(repo: &Path, args: &[&[u8]]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// [`run_bytes`] for the reads where a non-zero exit is itself an answer:
+/// returns git's code plus stdout and stderr as bytes.
+fn run_bytes_status(repo: &Path, args: &[&[u8]]) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
+        .output()
+        .map_err(|e| format!("could not run git: {e}"))?;
+    Ok((out.status.code(), out.stdout, out.stderr))
+}
+
+/// The NUL-separated names of a `-z` listing, empty fields dropped, each
+/// decoded lossily for display and for matching against the status rows.
+fn nul_paths(out: &[u8]) -> impl Iterator<Item = String> + '_ {
+    out.split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+}
+
 /// [`run_bytes`] with one argument's worth of bytes riding **stdin**.
 ///
 /// A patch is arbitrary text — newlines, quotes, whatever encoding the diff
@@ -460,6 +481,24 @@ pub trait Repo: Send + Sync {
     /// encoding guarantee.
     fn log_at(&self, _revspec: &[u8], _limit: usize) -> Result<Vec<Commit>> {
         Err(unserved("a ref's log"))
+    }
+
+    /// The paths a merge of `theirs` into `ours` would conflict on, without
+    /// touching the index or working tree (`git merge-tree --write-tree`).
+    ///
+    /// The default refuses rather than answering none: "no conflicts" from a
+    /// backend that never looked is the one answer a pull preview must not
+    /// give.
+    fn merge_tree_conflicts(&self, _ours: &[u8], _theirs: &[u8]) -> Result<Vec<String>> {
+        Err(unserved("a merge preview"))
+    }
+
+    /// The paths a revspec's diff touches, names only and no content
+    /// (`git diff --name-only`). A rename is both of its paths. What a pull
+    /// preview checks the working tree against: git refuses a merge, a
+    /// fast-forward included, that would overwrite a file with local changes.
+    fn changed_paths(&self, _revspec: &[u8]) -> Result<Vec<String>> {
+        Err(unserved("changed paths"))
     }
 
     /// The working tree against HEAD and the index: staged, unstaged,
@@ -2100,6 +2139,52 @@ impl Repo for Binary {
             ],
         )?;
         Ok(parse_log(&String::from_utf8_lossy(&bytes)))
+    }
+
+    fn merge_tree_conflicts(&self, ours: &[u8], theirs: &[u8]) -> Result<Vec<String>> {
+        // `merge-tree --write-tree` is git's own in-memory merge: exit 0 means
+        // the merge is clean; exit 1 means conflicts and stdout is the tree id
+        // followed by one conflicted path each. `--no-messages` keeps the
+        // prose off stdout, and `-z` keeps the paths raw: without it a name
+        // with a space or an accent arrives C-quoted and matches nothing.
+        let (code, stdout, stderr) = run_bytes_status(
+            &self.root,
+            &[
+                b"merge-tree",
+                b"--write-tree",
+                b"--name-only",
+                b"--no-messages",
+                b"-z",
+                b"--end-of-options",
+                ours,
+                theirs,
+            ],
+        )?;
+        match code {
+            Some(0) => Ok(Vec::new()),
+            Some(1) => Ok(nul_paths(&stdout).skip(1).collect()),
+            _ => Err(format!(
+                "git merge-tree: {}",
+                String::from_utf8_lossy(&stderr).trim()
+            )),
+        }
+    }
+
+    fn changed_paths(&self, revspec: &[u8]) -> Result<Vec<String>> {
+        // `--no-renames` so a rename names both sides: either one being
+        // dirty here blocks the merge. `-z` for the same reason as above.
+        let out = run_bytes(
+            &self.root,
+            &[
+                b"diff",
+                b"--name-only",
+                b"--no-renames",
+                b"-z",
+                b"--end-of-options",
+                revspec,
+            ],
+        )?;
+        Ok(nul_paths(&out).collect())
     }
 
     fn status(&self) -> Result<Status> {
@@ -6138,6 +6223,74 @@ mod tests {
             .log_at(b"main..topic", 10)
             .expect("a range's log");
         assert_eq!(ahead.len(), 1);
+    }
+
+    #[test]
+    fn merge_tree_reports_the_paths_that_conflict() {
+        let r = Scratch::new("merge-tree-conflict");
+        r.write("same.txt", b"one\ntwo\n");
+        r.write("other.txt", b"alpha\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "base"]);
+        r.git(&["switch", "-qc", "side"]);
+        r.write("same.txt", b"one\ntheirs\n");
+        r.git(&["commit", "-qam", "side"]);
+        r.git(&["switch", "-q", "main"]);
+        r.write("same.txt", b"one\nours\n");
+        r.git(&["commit", "-qam", "main"]);
+
+        let repo = open(&r.0);
+        let conflicts = repo
+            .merge_tree_conflicts(b"main", b"side")
+            .expect("merge-tree answers");
+        assert_eq!(conflicts, vec!["same.txt".to_string()]);
+    }
+
+    #[test]
+    fn merge_tree_is_clean_when_branches_edit_different_files() {
+        let r = Scratch::new("merge-tree-clean");
+        r.write("a.txt", b"one\n");
+        r.write("b.txt", b"alpha\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "base"]);
+        r.git(&["switch", "-qc", "side"]);
+        r.write("b.txt", b"beta\n");
+        r.git(&["commit", "-qam", "side"]);
+        r.git(&["switch", "-q", "main"]);
+        r.write("a.txt", b"two\n");
+        r.git(&["commit", "-qam", "main"]);
+
+        let repo = open(&r.0);
+        let conflicts = repo
+            .merge_tree_conflicts(b"main", b"side")
+            .expect("merge-tree answers");
+        assert!(
+            conflicts.is_empty(),
+            "different files do not conflict: {conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn merge_tree_and_changed_paths_name_an_unusual_path_as_it_is() {
+        // Without `-z` git C-quotes this name, and the quoted form matches no
+        // row in the status list.
+        let r = Scratch::new("merge-tree-quoted");
+        let name = "sp ace é.txt";
+        r.write(name, b"one\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "base"]);
+        r.git(&["switch", "-qc", "side"]);
+        r.write(name, b"theirs\n");
+        r.git(&["commit", "-qam", "side"]);
+        r.git(&["switch", "-q", "main"]);
+        r.write(name, b"ours\n");
+        r.git(&["commit", "-qam", "main"]);
+
+        let repo = open(&r.0);
+        let conflicts = repo.merge_tree_conflicts(b"main", b"side").unwrap();
+        assert_eq!(conflicts, vec![name.to_string()]);
+        let touched = repo.changed_paths(b"main...side").unwrap();
+        assert_eq!(touched, vec![name.to_string()]);
     }
 
     #[test]

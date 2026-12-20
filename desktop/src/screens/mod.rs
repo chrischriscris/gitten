@@ -12,6 +12,7 @@ pub mod changes;
 pub mod history;
 pub mod map;
 pub mod operations;
+pub mod preview;
 pub mod review;
 
 /// Every frame, each screen folds in its own background answers. True
@@ -21,7 +22,8 @@ pub fn poll(s: &mut State) -> bool {
     let b = review::poll(s);
     let c = map::poll(s);
     let d = operations::poll(s);
-    a || b || c || d
+    let e = preview::poll(s);
+    a || b || c || d || e
 }
 
 pub fn strip(s: &State) -> Option<El> {
