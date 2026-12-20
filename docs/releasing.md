@@ -108,8 +108,10 @@ them in if not. Notes:
   24.04 and newer (or distro equivalents), in practice.
 - **No Vulkan driver** is not fatal: with no usable driver Rune falls back
   to CPU rendering rather than refusing to open the window.
-- Fedora/Arch equivalents: `wayland`, `libxkbcommon`, `libX11`,
-  `libxcb`, `vulkan-loader`, `fontconfig` (package names per distro).
+- Arch equivalents: `wayland`, `libxkbcommon`, `libxkbcommon-x11`,
+  `libx11`, `libxcb`, `vulkan-icd-loader`, `fontconfig`. Fedora:
+  `libwayland-client`, `libxkbcommon`, `libxkbcommon-x11`, `libX11`,
+  `libxcb`, `vulkan-loader`, `fontconfig`.
 
 ## Verified, and not
 

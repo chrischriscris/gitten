@@ -39,7 +39,7 @@ not a pacman package — do not `pacman -U` it.
 Or skip packaging and install the release tarball into `/usr/local`:
 
 ```sh
-sudo pacman -S --needed git wayland libxkbcommon libxkbcommon-x11 libx11 libxcb vulkan-loader fontconfig
+sudo pacman -S --needed git wayland libxkbcommon libxkbcommon-x11 libx11 libxcb vulkan-icd-loader fontconfig
 cd "$(mktemp -d)"
 curl -LOs https://github.com/chrischriscris/gitten/releases/download/v0.1.0/gitten-0.1.0-linux-x86_64.tar.gz
 curl -LOs https://github.com/chrischriscris/gitten/releases/download/v0.1.0/SHA256SUMS
