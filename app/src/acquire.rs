@@ -41,6 +41,9 @@
 //! borrowed from.
 
 use crate::cli::{Source, View};
+use gitten_core::branchmap::{
+    assemble_map, kind_for, CommitView, Kind, LocalSnap, MapData, RawBranch,
+};
 use gitten_core::conflict::ConflictFile;
 use gitten_core::differ::{Differs, Overrides};
 use gitten_core::host::Host;
@@ -50,7 +53,7 @@ use gitten_core::status::{PathBytes, Status};
 use gitten_core::worktrees::Worktree;
 use gitten_core::{Commit, FileDiff};
 use gitten_git::{Repo, UnmergedStage};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Where the fixtures live, for a client that wants to say so in an error.
@@ -590,6 +593,115 @@ pub fn branches(repo: &dyn Repo) -> Result<LoadedBranches, String> {
             worktree_branches: joined(taken),
             warning,
         })
+    })
+}
+
+/// Commits read per branch for the map's lanes and detail rail.
+const MAX_BRANCH_COMMITS: usize = 30;
+
+/// Reads every branch's relationship to trunk and to the other branches, in
+/// one pure result: ahead and behind counts, fork points, stacking, staleness,
+/// age and ownership.
+///
+/// The trunk log and each branch's read are independent, so the branches run
+/// together in one `thread::scope` — the screen's first read is one
+/// process-time deep rather than one per branch. `ahead_behind` gives the exact
+/// counts however far back a branch forked; the trunk window's position is the
+/// fallback for a backend that cannot count.
+pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now: i64) -> MapData {
+    let names: HashSet<&str> = locals.iter().map(|l| l.name.as_str()).collect();
+
+    let trunk_raw = repo.log_at(trunk_name.as_bytes(), 40).unwrap_or_default();
+    let trunk_commits: Vec<CommitView> = trunk_raw.iter().map(CommitView::from).collect();
+    let trunk_upstream = locals
+        .iter()
+        .find(|l| l.name == trunk_name)
+        .and_then(|l| l.upstream.clone());
+
+    let trunk_pos: HashMap<String, u32> = trunk_commits
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.sha.clone(), i as u32))
+        .collect();
+    let trunk_shas: HashSet<&str> = trunk_commits.iter().map(|c| c.sha.as_str()).collect();
+    let mut jobs: Vec<(String, String, Kind)> = Vec::new();
+    for l in locals.iter().filter(|l| l.name != trunk_name) {
+        // A tip already on the visible trunk has no commits of its own to draw.
+        if trunk_shas.contains(l.commit.as_str()) {
+            continue;
+        }
+        jobs.push((
+            l.name.clone(),
+            format!("refs/heads/{}", l.name),
+            kind_for(&l.name, true, None),
+        ));
+    }
+    if let Ok(remotes) = repo.remote_branches() {
+        for r in remotes {
+            let remote = r.remote.to_string_lossy().into_owned();
+            let branch = r.branch.to_string_lossy().into_owned();
+            if branch == "HEAD" {
+                continue;
+            }
+            // A remote copy of a local branch is the same branch, not a second
+            // line on the map.
+            if names.contains(branch.as_str()) {
+                continue;
+            }
+            let display = format!("{remote}/{branch}");
+            let refname = format!("refs/remotes/{remote}/{branch}");
+            jobs.push((display, refname, kind_for(&branch, false, Some(&remote))));
+        }
+    }
+
+    let raw: Vec<RawBranch> = std::thread::scope(|scope| {
+        let trunk = trunk_name;
+        let positions = &trunk_pos;
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|(name, refname, kind)| {
+                scope.spawn(move || read_branch(repo, trunk, positions, name, refname, kind))
+            })
+            .collect();
+        handles.into_iter().filter_map(joined).collect()
+    });
+
+    assemble_map(trunk_name, trunk_commits, trunk_upstream, raw, now)
+}
+
+fn read_branch(
+    repo: &dyn Repo,
+    trunk: &str,
+    trunk_pos: &HashMap<String, u32>,
+    name: String,
+    refname: String,
+    kind: Kind,
+) -> Option<RawBranch> {
+    let revspec = format!("{trunk}..{refname}");
+    let log = repo.log_at(revspec.as_bytes(), MAX_BRANCH_COMMITS).ok()?;
+    if log.is_empty() {
+        return None;
+    }
+    let commits: Vec<CommitView> = log.iter().map(CommitView::from).collect();
+    let fork = log
+        .last()
+        .and_then(|c| c.parents.first().cloned())
+        .filter(|sha| !sha.is_empty());
+    // Exact, however long ago the branch forked; the trunk window's
+    // position is only the fallback for a backend that cannot count.
+    let behind = match repo.ahead_behind(trunk.as_bytes(), refname.as_bytes()) {
+        Ok((_, behind)) => behind,
+        Err(_) => fork
+            .as_deref()
+            .and_then(|s| trunk_pos.get(s).copied())
+            .unwrap_or(0),
+    };
+    Some(RawBranch {
+        name,
+        kind,
+        commits,
+        fork,
+        behind,
     })
 }
 

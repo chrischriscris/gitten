@@ -3,12 +3,11 @@
 //! a glance. Left rail filters and ordering, canvas in the middle, the
 //! selected branch's facts and actions on the right.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use gitten_core::Commit;
-use gitten_git::Repo;
+use gitten_app::acquire::branch_map;
+use gitten_core::branchmap::{BranchView, Filter, Kind, LocalSnap, MapData, default_selection};
 use rune::tok::TextStyle;
 use rune::{Color, El, LineCap, Path, Shape, Tx, canvas, col, el, row};
 
@@ -26,104 +25,24 @@ const CANVAS_W: f32 = 920.0;
 const CANVAS_H: f32 = 854.0;
 const TRUNK_HEAD_X: f32 = 620.0;
 const GRID_GAP: f32 = 22.0;
-const MAX_BRANCH_COMMITS: usize = 30;
-const STALE_AFTER_DAYS: i64 = 30;
-const DAY_SECS: i64 = 86_400;
 
-// -------------------------------------------------------------------- data
+// -------------------------------------------------------------------- inks
 
-/// What a branch is, before its commits are read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
-    Mine,
-    Agent,
-    Teammate,
-    OriginOnly,
-}
-
-impl Kind {
-    fn index(self) -> usize {
-        match self {
-            Kind::Mine => 0,
-            Kind::Agent => 1,
-            Kind::Teammate => 2,
-            Kind::OriginOnly => 3,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Kind::Mine => "Mine",
-            Kind::Agent => "Agents",
-            Kind::Teammate => "Teammates",
-            Kind::OriginOnly => "Only on origin",
-        }
-    }
-
-    fn fact(self) -> &'static str {
-        match self {
-            Kind::Mine => "yours",
-            Kind::Agent => "agent",
-            Kind::Teammate => "teammate",
-            Kind::OriginOnly => "origin only",
-        }
-    }
-
-    fn color(self) -> Color {
-        match self {
-            Kind::Mine => t::accent(),
-            Kind::Agent => t::ai(),
-            Kind::Teammate => t::teammate(),
-            Kind::OriginOnly => t::neutral(),
-        }
-    }
-
-    fn filter(self) -> Filter {
-        match self {
-            Kind::Mine => Filter::Mine,
-            Kind::Agent => Filter::Agent,
-            Kind::Teammate => Filter::Teammate,
-            Kind::OriginOnly => Filter::OriginOnly,
-        }
+fn kind_color(kind: &Kind) -> Color {
+    match kind {
+        Kind::Mine => t::accent(),
+        Kind::Agent => t::ai(),
+        Kind::Teammate => t::teammate(),
+        Kind::OriginOnly { .. } => t::neutral(),
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Filter {
-    Mine,
-    Agent,
-    Teammate,
-    OriginOnly,
-    Stale,
-}
-
-impl Filter {
-    const ALL: [Filter; 5] = [
-        Filter::Mine,
-        Filter::Agent,
-        Filter::Teammate,
-        Filter::OriginOnly,
-        Filter::Stale,
-    ];
-
-    fn key(self) -> &'static str {
-        match self {
-            Filter::Mine => "filter-mine",
-            Filter::Agent => "filter-agent",
-            Filter::Teammate => "filter-teammate",
-            Filter::OriginOnly => "filter-origin",
-            Filter::Stale => "filter-stale",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Filter::Mine => "Mine",
-            Filter::Agent => "Agents'",
-            Filter::Teammate => "Teammates'",
-            Filter::OriginOnly => "Only on origin",
-            Filter::Stale => "Stale, 30+ days",
-        }
+fn filter_color(filter: Filter) -> Color {
+    match filter {
+        Filter::Mine => t::accent(),
+        Filter::Agent => t::ai(),
+        Filter::Teammate => t::teammate(),
+        Filter::OriginOnly | Filter::Stale => t::neutral(),
     }
 }
 
@@ -131,316 +50,6 @@ impl Filter {
 pub enum SpaceBy {
     Order,
     Date,
-}
-
-/// One commit as the map and the detail rail show it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommitView {
-    pub sha: String,
-    pub short: String,
-    pub subject: String,
-    pub author: String,
-    pub timestamp: i64,
-}
-
-impl From<&Commit> for CommitView {
-    fn from(c: &Commit) -> Self {
-        CommitView {
-            sha: c.sha.clone(),
-            short: c.short.clone(),
-            subject: c.subject.clone(),
-            author: c.author.to_string(),
-            timestamp: c.timestamp,
-        }
-    }
-}
-
-/// The trunk line: `main` (or `master`) and its newest commits, newest first.
-#[derive(Clone, Debug, Default)]
-pub struct Trunk {
-    pub name: String,
-    pub commits: Vec<CommitView>,
-    /// The remote name when the trunk is level with its upstream (`origin`).
-    pub equals_upstream: Option<String>,
-}
-
-/// One branch on the map.
-#[derive(Clone, Debug)]
-pub struct BranchView {
-    pub name: String,
-    pub kind: Kind,
-    pub stale: bool,
-    pub age_days: i64,
-    pub commits: Vec<CommitView>,
-    /// The parent of the branch's oldest commit not on trunk: where it forked.
-    pub fork: Option<String>,
-    /// How far trunk has moved past its fork, capped at 99.
-    pub behind: u32,
-    /// Commits not on trunk (up to what was read).
-    pub ahead: u32,
-    pub last_author: String,
-    pub last_timestamp: i64,
-    /// Another branch's name when this branch forks from that branch's commit.
-    pub stacked_on: Option<String>,
-}
-
-impl BranchView {
-    fn head_sha(&self) -> Option<&str> {
-        self.commits.first().map(|c| c.sha.as_str())
-    }
-
-    /// One class per branch: stale overrides the rest, the way the count rows
-    /// add up to the whole map.
-    fn class(&self) -> Filter {
-        if self.stale {
-            Filter::Stale
-        } else {
-            self.kind.filter()
-        }
-    }
-
-    fn color(&self) -> Color {
-        if self.stale {
-            t::neutral()
-        } else {
-            self.kind.color()
-        }
-    }
-}
-
-/// Everything the map screen draws, computed in one pure step.
-#[derive(Clone, Debug, Default)]
-pub struct MapData {
-    pub trunk: Trunk,
-    pub branches: Vec<BranchView>,
-}
-
-impl MapData {
-    fn branch(&self, name: &str) -> Option<(usize, &BranchView)> {
-        self.branches
-            .iter()
-            .enumerate()
-            .find(|(_, b)| b.name == name)
-    }
-}
-
-/// The local branch facts passed to the worker.
-#[derive(Clone, Debug)]
-struct LocalSnap {
-    name: String,
-    commit: String,
-    upstream: Option<(String, Option<u32>, Option<u32>)>,
-}
-
-/// A branch's raw material before classification and stacking are worked out.
-#[derive(Clone, Debug)]
-struct RawBranch {
-    name: String,
-    kind: Kind,
-    commits: Vec<CommitView>,
-    fork: Option<String>,
-    behind: u32,
-}
-
-/// `agent/` and `claude/` are agents' work; a local branch is yours; a
-/// remote-only branch on origin is a teammate's, and one on another remote is
-/// only on that remote.
-fn kind_for(name: &str, local: bool, remote: Option<&str>) -> Kind {
-    if name.starts_with("agent/") || name.starts_with("claude/") {
-        Kind::Agent
-    } else if local {
-        Kind::Mine
-    } else if remote == Some("origin") {
-        Kind::Teammate
-    } else {
-        Kind::OriginOnly
-    }
-}
-
-/// Folds raw branches into the screen's plain model: classifies each one,
-/// ages it against `now`, and finds which branch each stacked branch forks
-/// from.
-fn assemble_map(
-    trunk_name: &str,
-    trunk_commits: Vec<CommitView>,
-    trunk_upstream: Option<(String, Option<u32>, Option<u32>)>,
-    raw: Vec<RawBranch>,
-    now: i64,
-) -> MapData {
-    let equals_upstream = match trunk_upstream {
-        Some((remote, Some(0), Some(0))) => Some(remote),
-        _ => None,
-    };
-    let trunk = Trunk {
-        name: trunk_name.to_string(),
-        commits: trunk_commits,
-        equals_upstream,
-    };
-    let trunk_shas: HashSet<String> = trunk.commits.iter().map(|c| c.sha.clone()).collect();
-
-    let mut branches: Vec<BranchView> = raw
-        .into_iter()
-        .map(|r| {
-            let last = r.commits.first();
-            let last_timestamp = last.map(|c| c.timestamp).unwrap_or(0);
-            let last_author = last.map(|c| c.author.clone()).unwrap_or_default();
-            let age_secs = now.saturating_sub(last_timestamp).max(0);
-            let age_days = age_secs / DAY_SECS;
-            let stale = age_secs > STALE_AFTER_DAYS * DAY_SECS;
-            let ahead = r.commits.len() as u32;
-            BranchView {
-                name: r.name,
-                kind: r.kind,
-                stale,
-                age_days,
-                commits: r.commits,
-                fork: r.fork,
-                behind: r.behind,
-                ahead,
-                last_author,
-                last_timestamp,
-                stacked_on: None,
-            }
-        })
-        .collect();
-
-    // Stacked branches fork from another branch's commit rather than trunk's.
-    // A trunk commit wins over a branch commit of the same sha.
-    for i in 0..branches.len() {
-        let Some(fork) = branches[i].fork.clone() else {
-            continue;
-        };
-        if trunk_shas.contains(&fork) {
-            continue;
-        }
-        let mut head_match: Option<String> = None;
-        let mut any_match: Option<String> = None;
-        for (j, other) in branches.iter().enumerate() {
-            if i == j {
-                continue;
-            }
-            if other.head_sha() == Some(fork.as_str()) {
-                head_match = Some(other.name.clone());
-                break;
-            }
-            if any_match.is_none() && other.commits.iter().any(|c| c.sha == fork) {
-                any_match = Some(other.name.clone());
-            }
-        }
-        branches[i].stacked_on = head_match.or(any_match);
-    }
-
-    MapData { trunk, branches }
-}
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn read_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: String) -> MapData {
-    let names: HashSet<&str> = locals.iter().map(|l| l.name.as_str()).collect();
-
-    let trunk_raw = repo.log_at(trunk_name.as_bytes(), 40).unwrap_or_default();
-    let trunk_commits: Vec<CommitView> = trunk_raw.iter().map(CommitView::from).collect();
-    let trunk_upstream = locals
-        .iter()
-        .find(|l| l.name == trunk_name)
-        .and_then(|l| l.upstream.clone());
-
-    let trunk_pos: HashMap<String, u32> = trunk_commits
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.sha.clone(), i as u32))
-        .collect();
-    let trunk_shas: HashSet<&str> = trunk_commits.iter().map(|c| c.sha.as_str()).collect();
-    let mut jobs: Vec<(String, String, Kind)> = Vec::new();
-    for l in locals.iter().filter(|l| l.name != trunk_name) {
-        // A tip already on the visible trunk has no commits of its own to draw.
-        if trunk_shas.contains(l.commit.as_str()) {
-            continue;
-        }
-        jobs.push((
-            l.name.clone(),
-            format!("refs/heads/{}", l.name),
-            kind_for(&l.name, true, None),
-        ));
-    }
-    if let Ok(remotes) = repo.remote_branches() {
-        for r in remotes {
-            let remote = r.remote.to_string_lossy().into_owned();
-            let branch = r.branch.to_string_lossy().into_owned();
-            if branch == "HEAD" {
-                continue;
-            }
-            // A remote copy of a local branch is the same branch, not a second
-            // line on the map.
-            if names.contains(branch.as_str()) {
-                continue;
-            }
-            let display = format!("{remote}/{branch}");
-            let refname = format!("refs/remotes/{remote}/{branch}");
-            jobs.push((display, refname, kind_for(&branch, false, Some(&remote))));
-        }
-    }
-
-    // One branch's two logs are two short git processes; run the branches
-    // together so the screen's first read is one process-time deep rather
-    // than one per branch.
-    let raw: Vec<RawBranch> = std::thread::scope(|scope| {
-        let trunk = trunk_name.as_str();
-        let positions = &trunk_pos;
-        let handles: Vec<_> = jobs
-            .into_iter()
-            .map(|(name, refname, kind)| {
-                scope.spawn(move || read_branch(repo, trunk, positions, name, refname, kind))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok().flatten())
-            .collect()
-    });
-
-    assemble_map(&trunk_name, trunk_commits, trunk_upstream, raw, now_secs())
-}
-
-fn read_branch(
-    repo: &dyn Repo,
-    trunk: &str,
-    trunk_pos: &HashMap<String, u32>,
-    name: String,
-    refname: String,
-    kind: Kind,
-) -> Option<RawBranch> {
-    let revspec = format!("{trunk}..{refname}");
-    let log = repo.log_at(revspec.as_bytes(), MAX_BRANCH_COMMITS).ok()?;
-    if log.is_empty() {
-        return None;
-    }
-    let commits: Vec<CommitView> = log.iter().map(CommitView::from).collect();
-    let fork = log
-        .last()
-        .and_then(|c| c.parents.first().cloned())
-        .filter(|sha| !sha.is_empty());
-    // Exact, however long ago the branch forked; the trunk window's
-    // position is only the fallback for a backend that cannot count.
-    let behind = match repo.ahead_behind(trunk.as_bytes(), refname.as_bytes()) {
-        Ok((_, behind)) => behind,
-        Err(_) => fork
-            .as_deref()
-            .and_then(|s| trunk_pos.get(s).copied())
-            .unwrap_or(0),
-    };
-    Some(RawBranch {
-        name,
-        kind,
-        commits,
-        fork,
-        behind,
-    })
 }
 
 // ------------------------------------------------------------------- model
@@ -520,7 +129,8 @@ impl Model {
                 }
             }
         }
-        self.selected = default_selection(data, self);
+        let selected = default_selection(data, |b| self.branch_visible(b));
+        self.selected = selected;
     }
 
     fn zoom_by(&mut self, delta: f32) {
@@ -533,38 +143,6 @@ impl Model {
             self.scale = fit_scale(data, self);
         }
     }
-}
-
-/// With nothing selected, pick the newest branch forked from trunk; with no
-/// branch on the map, trunk itself.
-fn default_selection(data: &MapData, model: &Model) -> Option<String> {
-    let mut candidates: Vec<&BranchView> = data
-        .branches
-        .iter()
-        .filter(|b| model.branch_visible(b))
-        .collect();
-    if candidates.is_empty() {
-        candidates = data.branches.iter().filter(|b| !b.stale).collect();
-    }
-    candidates.sort_by(|a, b| {
-        (
-            a.stacked_on.is_some(),
-            std::cmp::Reverse(a.last_timestamp),
-            &a.name,
-        )
-            .cmp(&(
-                b.stacked_on.is_some(),
-                std::cmp::Reverse(b.last_timestamp),
-                &b.name,
-            ))
-    });
-    if let Some(branch) = candidates.first() {
-        return Some(branch.name.clone());
-    }
-    if !data.trunk.commits.is_empty() {
-        return Some(data.trunk.name.clone());
-    }
-    None
 }
 
 /// Folds in this screen's background answers; true while one is pending.
@@ -603,7 +181,8 @@ pub fn poll(s: &mut State) -> bool {
             })
             .collect();
         let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
-        let rx = s.spawn_read(move |repo| read_map(repo, locals, trunk));
+        let now = gitten_app::clock::now();
+        let rx = s.spawn_read(move |repo| branch_map(repo, locals, &trunk, now));
         s.map.rx = Some(rx);
         s.map.requested = true;
         changed = true;
@@ -941,9 +520,9 @@ fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
             x: draw.head_x,
             y: draw.y + 16.0 * scale,
             trunk: false,
-            kind: Some(branch.kind),
+            kind: Some(branch.kind.clone()),
             selected: draw.selected,
-            agent: branch.kind == Kind::Agent,
+            agent: matches!(&branch.kind, Kind::Agent),
             days: branch.stale.then_some(branch.age_days),
             stacked_on: branch.stacked_on.clone(),
             equals_upstream: None,
@@ -1004,7 +583,7 @@ fn place_branch(
     let _ = data;
     BranchDraw {
         index,
-        kind: branch.kind,
+        kind: branch.kind.clone(),
         stale: branch.stale,
         fork,
         start_x,
@@ -1063,7 +642,7 @@ fn scene_shape(scene: &Scene, scale: f32) -> Shape {
         let color = if branch.stale {
             t::neutral()
         } else {
-            branch.kind.color()
+            kind_color(&branch.kind)
         };
         let (fx, fy) = branch.fork;
         let path = Path::new()
@@ -1143,13 +722,13 @@ fn filters_rail(s: &State) -> El {
         let count = match (filter, &counts) {
             (Filter::Stale, Some((_, stale))) => *stale,
             (Filter::Stale, None) => 0,
-            (f, Some((kinds, _))) => kinds[kind_for_filter(f).index()],
+            (f, Some((kinds, _))) => kinds[f.index()],
             (_, None) => 0,
         };
         let dot = if filter == Filter::Stale {
             ui::ring(t::neutral(), 8.0)
         } else {
-            ui::dot(kind_for_filter(filter).color(), 8.0)
+            ui::dot(filter_color(filter), 8.0)
         };
         let check = if on {
             el().size(14.0, 14.0)
@@ -1242,16 +821,6 @@ fn filters_rail(s: &State) -> El {
         .child(el().px(16.0).pb(16.0).w_full().child(hints))
 }
 
-fn kind_for_filter(filter: Filter) -> Kind {
-    match filter {
-        Filter::Mine => Kind::Mine,
-        Filter::Agent => Kind::Agent,
-        Filter::Teammate => Kind::Teammate,
-        Filter::OriginOnly => Kind::OriginOnly,
-        Filter::Stale => Kind::Mine,
-    }
-}
-
 fn pick_space(s: &mut State, i: usize) {
     s.map.space_by = if i == 1 {
         SpaceBy::Date
@@ -1304,8 +873,8 @@ fn pill_el(pill: &PillDraw) -> El {
     let border = if stale {
         t::neutral()
     } else {
-        match pill.kind {
-            Some(kind) => kind.color(),
+        match &pill.kind {
+            Some(kind) => kind_color(kind),
             None => t::neutral(),
         }
     };
@@ -1456,8 +1025,8 @@ fn detail_rail(s: &State) -> El {
         let branch = branch.expect("checked above");
         (
             branch.name.clone(),
-            branch.kind,
-            branch.kind.color(),
+            branch.kind.clone(),
+            kind_color(&branch.kind),
             branch.last_author.clone(),
             branch.ahead,
             branch.behind,
@@ -1472,7 +1041,7 @@ fn detail_rail(s: &State) -> El {
     let kind_label = if trunk_selected {
         "yours".to_string()
     } else {
-        kind.fact().to_string()
+        kind.fact().into_owned()
     };
     let arrows = format!("↑{ahead} ↓{behind}");
     let facts = ui::facts(
@@ -1584,6 +1153,7 @@ fn detail_rail(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gitten_core::branchmap::{CommitView, RawBranch, assemble_map};
 
     fn cv(
         sha: &str,
@@ -1594,7 +1164,7 @@ mod tests {
     ) -> CommitView {
         CommitView {
             sha: sha.to_string(),
-            short: sha.chars().take(7).collect(),
+            short: gitten_core::short_sha(sha).to_string(),
             subject: subject.to_string(),
             author: author.to_string(),
             timestamp,
@@ -1615,77 +1185,6 @@ mod tests {
             fork: fork.map(str::to_string),
             behind,
         }
-    }
-
-    #[test]
-    fn classifies_branches_by_owner_and_remote() {
-        assert_eq!(kind_for("agent/fix", true, None), Kind::Agent);
-        assert_eq!(
-            kind_for("claude/refactor", false, Some("origin")),
-            Kind::Agent
-        );
-        assert_eq!(kind_for("topic", true, None), Kind::Mine);
-        assert_eq!(kind_for("topic", false, Some("origin")), Kind::Teammate);
-        assert_eq!(kind_for("topic", false, Some("upstream")), Kind::OriginOnly);
-    }
-
-    #[test]
-    fn assembles_ages_stacking_and_order_relative_to_trunk() {
-        let now = 1_000_000_000;
-        let day = 86_400;
-        let trunk = vec![
-            cv("c3", Some("c2"), now - 100, "me", "tip"),
-            cv("c2", Some("c1"), now - 200, "me", "middle"),
-            cv("c1", None, now - 300, "me", "root"),
-        ];
-        let branch_a = raw(
-            "a",
-            Kind::Mine,
-            vec![
-                cv("b2", Some("b1"), now - 50, "me", "work"),
-                cv("b1", Some("c1"), now - 60, "me", "start"),
-            ],
-            Some("c1"),
-            2,
-        );
-        let stacked = raw(
-            "agent/x",
-            Kind::Agent,
-            vec![cv("x1", Some("b2"), now - 10, "Claude", "agent work")],
-            Some("b2"),
-            0,
-        );
-        let old = raw(
-            "old",
-            Kind::Teammate,
-            vec![cv("o1", Some("c2"), now - 41 * day, "them", "old work")],
-            Some("c2"),
-            1,
-        );
-        let data = assemble_map(
-            "main",
-            trunk,
-            Some(("origin".into(), Some(0), Some(0))),
-            vec![branch_a, stacked, old],
-            now,
-        );
-        assert_eq!(data.trunk.equals_upstream.as_deref(), Some("origin"));
-        let a = &data.branches[0];
-        assert_eq!(a.ahead, 2);
-        assert_eq!(a.behind, 2);
-        assert!(!a.stale);
-        assert_eq!(a.stacked_on, None);
-        assert_eq!(a.last_author, "me");
-        let x = &data.branches[1];
-        assert_eq!(x.kind, Kind::Agent);
-        assert_eq!(x.stacked_on.as_deref(), Some("a"));
-        let o = &data.branches[2];
-        assert!(o.stale);
-        assert_eq!(o.age_days, 41);
-        assert_eq!(o.kind, Kind::Teammate);
-        assert_eq!(o.class(), Filter::Stale);
-        assert_eq!(a.class(), Filter::Mine);
-        assert_eq!(x.class(), Filter::Agent);
     }
 
     #[test]
@@ -1726,7 +1225,10 @@ mod tests {
             ..Model::default()
         };
         assert!(!model.show_stale);
-        assert_eq!(default_selection(&data, &model).as_deref(), Some("newer"));
+        assert_eq!(
+            default_selection(&data, |b| model.branch_visible(b)).as_deref(),
+            Some("newer")
+        );
         assert!(model.branch_visible(&data.branches[1]));
         assert!(!model.branch_visible(&data.branches[2]));
 

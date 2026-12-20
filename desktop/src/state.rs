@@ -538,7 +538,7 @@ fn desks(worktrees: &[Worktree], here: &[u8], trunk: Option<&str>) -> Vec<Desk> 
 fn desk_kind(name: &str, trunk: Option<&str>) -> DeskKind {
     if trunk == Some(name) {
         DeskKind::Trunk
-    } else if name.starts_with("agent/") {
+    } else if gitten_core::branchmap::is_agent_branch(name) {
         DeskKind::Agent
     } else {
         DeskKind::Mine
