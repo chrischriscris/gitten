@@ -4,7 +4,7 @@ gitten is a core and a set of clients. They are **not** equal:
 
 | | |
 |---|---|
-| `gitten-gui` | **the product.** GPUI. A feature asked for without a client named means this one. |
+| `gitten-desktop` | **the product.** The Rune window in `desktop/` (its own workspace). A feature asked for without a client named means this one. |
 | `gitten-tui` | planned, and built; the one that comes after the window. |
 | `cli/` | the non-interactive agent door: `inspect` and `dispatch`, text or `--json`. |
 | `gitten-web` | a loopback JSON API, not a plan. It exists because a client written in another language could not exist at all if `core` had leaked anything UI-shaped. |
@@ -42,13 +42,13 @@ twice — and it has been three times already:
 | tokens × spans → styled runs | three times | `core::runs` |
 | which branch is which colour, and the shape of a row | once, in the window | `core::graph` |
 | arguments, `--fixtures`, error strings | twice | `app::cli`, `app::acquire` |
-| `gitten.toml` | once, behind GPUI | `app::config` |
+| `gitten.toml` | once, behind the old window | `app::config` |
 | which command a key runs | nowhere shared | `core::command` |
 | what the mouse has selected, and what copying it yields | nowhere — the window had none | `core::select` |
 | where a scrollbar's thumb goes | nowhere — no client drew one | `core::view` |
 
 The last two are the ones that mattered most. Before `gitten-app`, the parser for
-`gitten.toml` lived in `gui/src/config.rs` — so the *window* was the only client
+`gitten.toml` lived in the old window — so the *window* was the only client
 that could be configured, and `gitten-web` shipped with a comment apologising for
 it. Before `core::command`, a keybinding was three `match` statements that could
 not be made to agree.
@@ -76,7 +76,7 @@ A client with something to draw before its data exists — the desktop — takes
 the client schedules itself through the same `acquire::acquire`.
 
 ```rust
-let configured = Startup::new("gitten-gui", View::Commits)
+let configured = Startup::new("gitten-desktop", View::Commits)
     .configure()?;   // args parsed, gitten.toml read and warned about; no repository read yet
 ```
 
@@ -95,12 +95,11 @@ let port = cli::take_value(start.take(), "--port")?;
 ## The arguments are a promise
 
 ```sh
-gitten-gui diff . HEAD~2..HEAD
-gitten-web   diff . HEAD~2..HEAD
-gitten-tui   diff . HEAD~2..HEAD
+gitten-desktop diff . HEAD~2..HEAD
+gitten-web       diff . HEAD~2..HEAD
+gitten-tui       diff . HEAD~2..HEAD
 
-./dev gui     diff . HEAD~2..HEAD    # …and one script that reaches all three
-./dev web     diff . HEAD~2..HEAD
+./dev web     diff . HEAD~2..HEAD    # …and one script that reaches the doors in this repo
 ./dev tui     diff . HEAD~2..HEAD
 ```
 
@@ -130,9 +129,8 @@ So a client writes exactly two input-shaped things:
 
 1. **A translation** from its platform's event to `command::Key`. In `gitten-tui`
    that is `term.rs`, forty lines, and it is the only file in the crate that
-   imports `crossterm`; in the window it is `gui/src/shell/keys.rs`, whose
-   whole job is GPUI's keystroke spelling, with `gui/src/shell/dispatch.rs`
-   running the named commands.
+   imports `crossterm`; in a window it is that window's own key translation,
+   with its dispatch running the named commands.
 2. **A `match` on command names.** `"view.down" => self.down()`. A name it does
    not handle is a key that does nothing, which is what an unbound key does too —
    so an API client ignoring `quit` is not a hole.
@@ -214,7 +212,6 @@ wrappers over these models, and the window's panes will be the next.
 
 | client | `render` produces |
 |---|---|
-| `gitten-gui` | `AnyElement` |
 | `gitten-tui` | cells, through a `Pen` |
 | `gitten-web` | text pieces on the wire |
 
@@ -223,7 +220,7 @@ implementation returns a UI element. What is on `Host` is `layout` — the *name
 of the one to open in, which is data and therefore configurable.
 
 **How a reload reaches the views.** `config::watch` is shared; what to do when it
-fires is not. GPUI swaps a global and refreshes its windows; the terminal drops a
+fires is not. A window swaps a global and refreshes; the terminal drops a
 flag into its event loop and redraws. Both rebuild the `Host` from defaults
 rather than mutating the live one, so deleting a line from the file makes the
 default come back instead of leaving the old value in place.

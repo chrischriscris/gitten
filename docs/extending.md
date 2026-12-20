@@ -22,8 +22,8 @@ pub struct Host {
 }
 ```
 
-Built once in the launch path (`gui/src/shell/launch.rs`) before any view
-exists and held in a GPUI global.
+Built once in a client's launch path, before any view exists, and held by
+that client.
 **If a feature needs a knob that is not on `Host` or one of its fields, that
 feature is not extensible yet** — that is the check, and it is cheap to run
 against a diff.
@@ -58,9 +58,8 @@ were.
 `s` and `w` were the first real key bindings and were deliberately shaped like
 every one since — the view owns a focus handle, the binding lives in the shared
 map, the handler is a method — which is why dispatch cost them nothing when it
-arrived. It has arrived: the window translates its keystrokes in
-`gui/src/shell/dispatch.rs`, resolves through this same map, and hands each
-pane its commands by name. The title-bar pickers remain for registries nothing is bound to yet;
+arrived. It has arrived: the window translates its keystrokes, resolves
+through this same map, and hands each pane its commands by name. The title-bar pickers remain for registries nothing is bound to yet;
 they read the same names `gitten.toml` does, and should collapse into a
 settings panel when there is one.
 
@@ -419,8 +418,8 @@ falling back rather than failing, because the file is live-reloaded and a typo m
 not leave you with no diff.
 
 **A registered layout appears in the settings window with no further work**, and
-so does a registered algorithm. That is the property to preserve: the rows in
-`gui/src/settings.rs` are built from the registries and the current index, so a
+so does a registered algorithm. That is the property to preserve: the settings
+rows are built from the registries and the current index, so a
 seam with a registry gets a row for free. If a new seam needs a row written for
 it by hand, the seam is the wrong shape — see
 [decisions/0015](decisions/0015-title-bar-controls-are-hand-rolled.md).
@@ -626,7 +625,7 @@ not have:
 
 What a client writes is a translation from its own platform's event to
 `command::Key` — `gitten-tui`'s is `term.rs`, the only file in that crate
-that imports `crossterm`; the window's is `gui/src/shell/keys.rs`, over GPUI
+that imports `crossterm`; a window's is its own translation over its platform's
 keystrokes. See [clients.md](clients.md).
 
 **A name is also how a command reaches the repository.** The window's dispatch
@@ -673,7 +672,7 @@ and prompts.
 /// Where a click landed inside a row. `core::select`, because two doors ask it.
 pub struct Hit { pub part: u16, pub off: usize }
 
-// gitten-gui, in pixels:
+// the window, in pixels:
 fn hit(&self, index: usize, seg: usize, x: f32, host: &Host, shift: f32) -> Option<Hit>;
 // gitten-tui, in columns:
 fn hit(&self, index: usize, seg: usize, col: usize, shift: usize) -> Option<Hit>;

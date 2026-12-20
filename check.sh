@@ -71,9 +71,6 @@ report web cargo test -q -p gitten-web
 # is a cell buffer, so "this row is a removal, red on dark red, with the changed
 # word lit" is an assertion and not something to go and look at.
 report tui cargo test -q -p gitten-tui
-# The desktop drawing tests use GPUI's headless test context: no window appears,
-# but the real uniform list is laid out and its visible rows are measured.
-report gui cargo test -q -p gitten-gui
 
 echo
 echo "── trees ───────────────────────────────────────────────"
@@ -162,33 +159,6 @@ for layout in unified split; do
 done
 
 echo
-echo "── window frames (headless) ────────────────────────────"
-# The desktop window, launched, driven and photographed through `./dev
-# verify` — GPUI's test platform with its offscreen renderer, so nothing
-# appears and nothing takes focus. A panic on the road to a first frame, or a
-# renderer that stopped producing one, fails here rather than in a person's
-# hands. Its own target directory: the first run builds GPUI once more.
-# GITTEN_VERIFY_CHECK=0 skips it.
-if [ "${GITTEN_VERIFY_CHECK:-1}" = "0" ]; then
-  echo "  skipped (GITTEN_VERIFY_CHECK=0)"
-else
-  shots=$(mktemp -d)
-  for launch in "diff --fixtures" "commits ."; do
-    # shellcheck disable=SC2086
-    if out=$(./dev verify --json -o "$shots" -s 'shot frame' -s state -- $launch 2>/dev/null) \
-       && printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert all(s["ok"] for s in d["steps"])' \
-       && [ -s "$shots/frame.png" ]; then
-      printf '  %-16s ok\n' "$launch"
-    else
-      FAILED="$FAILED verify:$launch"
-      printf '  ✗ %s: no frame — run ./dev verify -s "shot x" -- %s\n' "$launch" "$launch"
-    fi
-    rm -f "$shots/frame.png"
-  done
-  rm -rf "$shots"
-fi
-
-echo
 echo "── perf gate (advisory) ────────────────────────────────"
 # The hermetic regression harness on the committed small fixtures: no network,
 # no $HOME, median of interleaved rounds as JSON. Advisory on purpose: it
@@ -232,8 +202,9 @@ echo "── tti (terminal, advisory) ──────────────
 # a spawn, a missing marker), never on a timing. Thresholds are opt-in via
 # GITTEN_TTI_MAX_* and none is set here. GITTEN_TTI=0 skips it;
 # GITTEN_TTI_ROUNDS sets the rounds (3; the example defaults to 7 by hand).
-# The desktop side is off (GITTEN_TTI_GUI=0): this script opens no windows,
-# and that number needs one — run the example without it for the desktop.
+# The baseline-window side is off (GITTEN_TTI_GUI=0): this script opens no
+# windows, and that number needs one — run the example without it for it.
+# (`./dev baseline bench` is the windowed comparison; it is never run here.)
 if [ "${GITTEN_TTI:-1}" = "0" ]; then
   echo "  skipped (GITTEN_TTI=0)"
 else

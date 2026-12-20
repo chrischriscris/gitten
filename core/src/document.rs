@@ -27,8 +27,8 @@
 //!
 //! A [`Document`], which is data and knows nothing about a window: a [`Block`]
 //! per row, the row's text with its markers gone and its tokens moved to match,
-//! and the tables that were measured. A frontend turns that into elements — the
-//! window does, in `gui/src/views/document.rs` — and is free to lay it out at
+//! and the tables that were measured. A frontend turns that into elements — a
+//! window does, in its document view — and is free to lay it out at
 //! any height it likes, which is the whole point: a document pane is not a list
 //! of fixed-height rows.
 

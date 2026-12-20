@@ -201,7 +201,7 @@ pub fn baseline() -> Option<PathBuf> {
 }
 
 /// The same for the window: `GITTEN_BASELINE_GUI`, a `gitten-gui` of
-/// another vintage.
+/// another vintage — today the pinned baseline `./dev baseline` builds.
 pub fn baseline_gui() -> Option<PathBuf> {
     get("GITTEN_BASELINE_GUI").map(PathBuf::from)
 }

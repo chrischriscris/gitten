@@ -1,6 +1,6 @@
 ---
 name: diff-rules
-description: The rules for differs, alignment, intraline highlighting, move detection, layouts (unified/side-by-side registry) and wrapping that are wrong in the plausible direction. Load before changing core/src/{differ,align,wrap,markdown,rows}.rs, a diff view in gui/ or tui/, git/'s diff acquisition, or a Layout/Wrap registry entry.
+description: The rules for differs, alignment, intraline highlighting, move detection, layouts (unified/side-by-side registry) and wrapping that are wrong in the plausible direction. Load before changing core/src/{differ,align,wrap,markdown,rows}.rs, a diff view in desktop/ or tui/, git/'s diff acquisition, or a Layout/Wrap registry entry.
 ---
 
 # Diff rules

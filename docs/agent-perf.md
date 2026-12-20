@@ -84,17 +84,20 @@ cargo run -q -p gitten-tui --example tti --release .   # single side, terminal o
   `q` on the pty master ends each run. `spawn → startup frame flushed` adds
   the deferred sidebars and preview; binaries older than the deferral never
   print it and its absence is reported, not an error.
-- The **desktop** number is the wall clock around `target/release/gitten-gui`
-  under `GITTEN_START_QUIT=1` — the client quits itself at the first rows. A
-  window does appear, briefly; that is the measurement. The side is skipped
-  with a note when the binary is missing, and `GITTEN_TTI_GUI=0` turns it
-  off (check.sh does, to stay windowless).
+- The **baseline window** number is the wall clock around the pinned GPUI
+  baseline binary — built by `./dev baseline`, named to `tti` with
+  `GITTEN_BASELINE_GUI` or found beside it — under `GITTEN_START_QUIT=1`; the
+  client quits itself at the first rows. A window does appear, briefly; that
+  is the measurement. The side is skipped with a note when the binary is
+  missing, and `GITTEN_TTI_GUI=0` turns it off (check.sh does, to stay
+  windowless). For the full baseline-vs-Rune comparison, `./dev baseline
+  bench` is the tool; it opens real windows and is never run headless.
 
 Against another vintage — the only comparison that means anything:
 
 ```sh
 GITTEN_BASELINE=$OLD/target/release/gitten-tui \
-GITTEN_BASELINE_GUI=$OLD/target/release/gitten-gui \
+GITTEN_BASELINE_GUI=$OLD/target/baseline/release/gitten-gui \
 cargo run -q -p gitten-tui --example tti --release .
 ```
 

@@ -1,6 +1,6 @@
-# Must track the channel Zed pins in its own rust-toolchain.toml. A git
-# dependency does not inherit it, so GPUI fails to build on an older stable
-# with "unstable library feature `cold_path`". Bump this when Zed bumps theirs.
+# The main workspace's channel. It once tracked Zed's for GPUI; the GPUI window
+# is now a pinned baseline (tag gpui-baseline) that carries its own copy of this
+# file, and desktop/ has its own. Bump deliberately, in one reviewed commit.
 [toolchain]
 channel = "1.97.1"
 profile = "minimal"

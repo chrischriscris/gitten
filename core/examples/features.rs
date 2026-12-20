@@ -20,8 +20,7 @@ use gitten_core::command::{chord_string, Commands, Keymap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-const CLIENTS: [(&str, &str); 4] = [
-    ("gui", "gui/src"),
+const CLIENTS: [(&str, &str); 3] = [
     ("desktop", "desktop/src"),
     ("tui", "tui/src"),
     ("web", "web/src"),
@@ -68,12 +67,6 @@ fn dispatch_table(root: &Path) -> Vec<(String, String, String)> {
 /// Whether `client` implements the capability a table verb needs.
 fn answers(client: &str, capability: &str) -> bool {
     match client {
-        // The window implements Client, files, branches, history and stashes;
-        // remotes, tags, worktrees, reflog and patch have no pane there yet.
-        "gui" => matches!(
-            capability,
-            "Repo" | "Files" | "Branches" | "History" | "Stashes"
-        ),
         // The Rune window implements Client, files, branches and history.
         "desktop" => matches!(capability, "Repo" | "Files" | "Branches" | "History"),
         // The terminal implements every act trait, patch included.
@@ -103,9 +96,7 @@ fn main() {
          that spells its name; grep it for the quoted name to land on the line. `—` means the name is not written as a literal \
          there: either the client does not answer it, or it reaches it through a \
          prefix match or a built name. Read the line before trusting the dash. \
-         The GPUI window answers only arrows, Tab, Enter, Esc and `cmd-` chords \
-         from the keyboard, so for `gui` the keys column is what the terminal \
-         does. `desktop` is the Rune window: it resolves keys through the same \
+         `desktop` is the Rune window: it resolves keys through the same \
          keymap and answers the names its screens list.\n",
     );
 
@@ -143,21 +134,20 @@ fn main() {
             .collect();
         let _ = writeln!(
             groups[at].1,
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} | {} | {} |",
             c.name,
             cell(&keys.join(", ")),
             if c.mutates { "yes" } else { "" },
             found[0],
             found[1],
             found[2],
-            found[3],
             cell(&c.doc),
         );
     }
     for (ns, rows) in groups {
         let _ = write!(
             out,
-            "\n## {ns}\n\n| command | keys | writes | gui | desktop | tui | web | does |\n|---|---|---|---|---|---|---|---|\n{rows}"
+            "\n## {ns}\n\n| command | keys | writes | desktop | tui | web | does |\n|---|---|---|---|---|---|---|\n{rows}"
         );
     }
     print!("{out}");

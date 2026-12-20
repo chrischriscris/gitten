@@ -17,7 +17,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-CRATES=(app cli core git gui tui web)
+CRATES=(app cli core git tui web)
 FAILED=0
 
 # fail <rule> <what to do instead> <hits...>
@@ -52,12 +52,12 @@ deps=$(awk '
 # 2. No platform conditionals. Linux is the check that nothing was written badly.
 hits=$(code 'cfg\((not\()?target_os' "${CRATES[@]}")
 [ -n "$hits" ] && fail "a cfg(target_os) in the tree" \
-  "Find the portable mechanism (AGENTS.md, \"macOS first, Linux never ruled out\"); a binary found on PATH, OSC 52, GPUI's own platform layer. If there truly is none, that is a decision for the human, not a cfg." \
+  "Find the portable mechanism (AGENTS.md, \"macOS first, Linux never ruled out\"); a binary found on PATH, OSC 52, a client's own platform layer. If there truly is none, that is a decision for the human, not a cfg." \
   "$hits"
 
 hits=$(grep -nE '^\s*(objc|objc2|cocoa|core-foundation|core-graphics)\b' */Cargo.toml 2>/dev/null)
 [ -n "$hits" ] && fail "a macOS-only crate in a manifest" \
-  "GPUI already wraps the platform; reach it through GPUI (AGENTS.md, \"macOS first, Linux never ruled out\")." \
+  "Reach the platform through the portable layer a client already has (AGENTS.md, \"macOS first, Linux never ruled out\")." \
   "$hits"
 
 # 3. Git output is bytes. Latin-1 author names are real and git/git panics it.
@@ -66,28 +66,9 @@ hits=$(code 'read_to_string' git/src)
   "Read bytes and String::from_utf8_lossy (AGENTS.md, \"Never read_to_string anything from git\"). One bad byte must never hide a repository." \
   "$hits"
 
-# 4. A test module's `use super::*` under a parent that globs gpui shadows the
-#    builtin #[test] with gpui's macro, which recurses to the limit.
-hits=""
-for f in $(grep -rlE '^use gpui::\*;' gui/src 2>/dev/null); do
-  h=$(grep -nE '^\s*use super::\*;' "$f" | sed "s|^|$f:|")
-  [ -n "$h" ] && hits="$hits$h"$'\n'
-done
-hits=${hits%$'\n'}
-[ -n "$hits" ] && fail "use super::* in a test module beside use gpui::*" \
-  "Import the names the test uses: use super::{a, b} (docs/gpui-notes.md, \"Five traps\")." \
-  "$hits"
-
-# 5. GPUI is pinned by Cargo.lock alone. A rev in the manifest splits the Zed
-#    tree into two source variants and compiles GPUI twice.
-hits=$(grep -nE 'zed-industries/zed.*\brev\s*=' gui/Cargo.toml 2>/dev/null)
-[ -n "$hits" ] && fail "a rev on a GPUI dependency" \
-  "Remove it; the lockfile is the pin. Bump GPUI with cargo update -p gpui -p gpui-component and match rust-toolchain.toml (AGENTS.md, \"GPUI is pinned only by Cargo.lock\")." \
-  "$hits"
-
-# 6. A client file that grows past 3,000 lines is two files sharing one name.
-#    `gui/src` has no exemptions; the files in other crates that predate the
-#    rule are listed by name here rather than split as part of shell work.
+# 4. A client file that grows past 3,000 lines is two files sharing one name.
+#    The files in other crates that predate the rule are listed by name here
+#    rather than split as part of shell work.
 hits=""
 while IFS= read -r f; do
   n=$(wc -l < "$f")
@@ -101,16 +82,24 @@ while IFS= read -r f; do
 done < <(find . -name '*.rs' -not -path './target/*' -not -path './.git/*' | sed 's|^\./||' | sort)
 hits=${hits%$'\n'}
 [ -n "$hits" ] && fail "a .rs file over 3,000 lines" \
-  "Split it by concern. gui/src has no exemptions; oversized files in other crates that predate the rule are exempt by name in tools/lint.sh." \
+  "Split it by concern. Oversized files that predate the rule are exempt by name in tools/lint.sh." \
   "$hits"
 
-# 7. Docs point at files that exist. A dead path is worse than none: the
+# 5. Docs point at files that exist. A dead path is worse than none: the
 #    reader follows it and finds nothing, and a rename leaves the doc behind.
 #    Only repo files count — a crate-relative `views/diff.rs` or a module
 #    table's `align.rs` resolves if some path ends in it, and `plans/` is
-#    historical and skipped.
+#    historical and skipped. So are `docs/measurements.md` and
+#    `docs/decisions/`: they record what was true when written, and their
+#    references to the since-deleted gui/ tree are history, not pointers to
+#    maintain.
 docs=(AGENTS.md CLAUDE.md)
-while IFS= read -r f; do docs+=("$f"); done < <(find docs -type f -name '*.md' | sort)
+while IFS= read -r f; do
+  case "$f" in
+    docs/measurements.md|docs/decisions/*) ;;
+    *) docs+=("$f") ;;
+  esac
+done < <(find docs -type f -name '*.md' | sort)
 repo_files=$(git ls-files --cached --others --exclude-standard 2>/dev/null \
   | grep -E '\.(rs|md|toml|sh)$' || true)
 if [ -z "$repo_files" ]; then

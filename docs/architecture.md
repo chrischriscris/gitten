@@ -16,11 +16,11 @@ and anyone can write another.
    │  gitten-app      gitten.toml, the command line, acquisition            │
    └──┬──────────────────┬──────────────────┬─────────────────────────────┘
       │                  │                  │
- ┌────▼───────┐ ┌────────▼─────┐ ┌──────────▼──┐   ┌──────────────────┐
- │gitten-gui   │ │  gitten-tui   │ │  gitten-web  │   │ yours            │
- │GPUI window │ │cells, raw tty│ │loopback HTTP│   │ AnyElement, a    │
- │            │ │              │ │  agent JSON │   │ cell, a payload  │
- └────────────┘ └──────────────┘ └─────────────┘   └──────────────────┘
+  ┌────▼─────────────┐ ┌────────▼─────┐ ┌──────────▼──┐   ┌──────────────────┐
+  │gitten-desktop    │ │  gitten-tui   │ │  gitten-web  │   │ yours            │
+  │Rune window       │ │cells, raw tty│ │loopback HTTP│   │ AnyElement, a    │
+  │(in desktop/)     │ │              │ │  agent JSON │   │ cell, a payload  │
+  └──────────────────┘ └──────────────┘ └─────────────┘   └──────────────────┘
 ```
 
 A client is **drawing and input, and nothing else.** Everything above that line
@@ -29,7 +29,8 @@ same `gitten.toml`, the same keymap. What differs is the type a `Rows`
 implementation returns — an `AnyElement`, a row of cells, a JSON payload — and
 that is the only reason the `Rows` trait itself cannot live in `core`.
 
-**The clients are not equal.** `gitten-gui` is the product; `gitten-tui` comes
+**The clients are not equal.** `gitten-desktop` (the Rune window in `desktop/`,
+its own workspace) is the product; `gitten-tui` comes
 after it; `gitten-web` is the loopback agent API and `cli/` the non-interactive
 agent door, and neither is a thing anybody asked to ship as a product. A feature
 asked for without a client named means the window. See [clients.md](clients.md),
@@ -203,34 +204,14 @@ The graph crosses the wire as `core::graph::plan` — the halves, not a drawing 
 them — so a client's SVG paths and the window's Bézier curves are the same shape
 from the same numbers.
 
-## gitten-gui
+## The pinned GPUI baseline
 
-GPUI. Drawing and input, and as little else as possible.
-
-| file | what lives there |
-|---|---|
-| `lib.rs` | the library root: the module tree, `run`, and the public seams — `DevShell`, `Pane`, `Rows` |
-| `shell/` | the window: its `Launch` seam (`Skeleton` opens before acquiring) and startup in `launch.rs`, named command dispatch in `dispatch.rs`, job-event draining and the refresh wave in `refresh.rs`, prompts, project switching, keys, rendering |
-| `input.rs` | native GPUI text input: IME composition, UTF-16 selection and grapheme editing |
-| `panes.rs` | stable pane registration, replacement and logical focus |
-| `views/diff.rs` | the `Rows` seam, `TextRows`, run-list merging, the shared row furniture |
-| `views/diff.rs` | …and `Layouts`, the registry of whole-diff presentations |
-| `views/markdown.rs` | `MarkdownRows`: the rendered-Markdown presentation, and its metrics |
-| `views/split.rs` | `SplitRows`: the two-column presentation |
-| `views/commits.rs` | the commit list, author initials, row layout |
-| `views/files.rs` | the working tree: staged/unstaged/untracked/conflicted sections over `core::status` |
-| `views/branches.rs` | local and remote-tracking branches, ahead/behind counts, detached HEAD named |
-| `views/stashes.rs` | the stash stack, newest first, `stash@{n}` beside its message |
-| `shell/keys.rs`, `shell/dispatch.rs` | GPUI keystrokes and named command dispatch: `on_key`, `run_command_from` and the command arms |
-| `shell/refresh.rs` | `drain_jobs`, `refresh_stale` and the generation wave |
-| `input.rs` | native text input: IME composition, UTF-16 selection, grapheme editing; feeds the prompt slot |
-| `panes.rs` | tenants registered under stable names, replaced in place; logical focus — no GPUI in it |
-| `graph.rs` | lane geometry and painting: quads, paths, one canvas per row |
-| `settings.rs` | the settings panel: every knob as rows built from the registries |
-| `config.rs` | config reload wiring, widget-theme sync and the live `Host` global |
-| `session.rs` | the row you were on, so `./dev gui` can put you back after a restart |
-| `stats.rs` | the counting allocator and the `GITTEN_STATS` overlay |
-| `assets/icon.svg` | the mark: three lanes weaving. `./dev bundle` renders the iconset from it |
+The old GPUI window is no longer in this workspace. It is frozen
+at the lightweight tag `gpui-baseline` — the last commit where it built — and
+`./dev baseline` checks that tag out into `target/baseline-src` and builds it
+release into `target/baseline`, printing the binary's path. It exists only as
+the reference the Rune desktop (`desktop/`) is benchmarked against
+(`./dev baseline bench`); nothing in the main workspace depends on it.
 
 ## Which way data moves
 

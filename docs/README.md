@@ -13,7 +13,6 @@ which numbers those decisions rest on, and the diagrams.
 | [clients.md](clients.md) | writing one: what is shared, what is yours, keys and commands |
 | [diff-pipeline.md](diff-pipeline.md) | raw diff → rows on screen, stage by stage |
 | [diff-rules.md](diff-rules.md) | differs, layouts and wrapping: what is wrong in the plausible direction |
-| [gpui-notes.md](gpui-notes.md) | what GPUI does that you would not guess — read before touching `gui/` |
 | [features.md](features.md) | every command, its keys, and where each client answers it (generated) |
 | [syntax-highlighting.md](syntax-highlighting.md) | the scanner, the tables, the routing |
 | [theming.md](theming.md) | colour as data, surfaces, contrast resolution |
@@ -27,12 +26,10 @@ which numbers those decisions rest on, and the diagrams.
 
 ## Agents
 
-The doors an agent works through, each with the command it runs. Start with
-the first: an agent that cannot see the window cannot check its own work on it.
+The doors an agent works through, each with the command it runs.
 
 | | |
 |---|---|
-| [agent-verify.md](agent-verify.md) | the window, driven and photographed headless — no focus taken |
 | [agent-inspect.md](agent-inspect.md) | `gitten inspect` / `dispatch`: rows, meta and keys as data |
 | [agent-json.md](agent-json.md) | the `--json` contract every headless tool shares |
 | [agent-mcp.md](agent-mcp.md) | the same tools over MCP |

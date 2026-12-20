@@ -16,7 +16,8 @@
 //!   sidebars and the preview; a binary older than the deferral never prints
 //!   it, and absence is reported, not an error. `q` on the pty master ends
 //!   the run.
-//! - The **desktop** is the wall clock around `target/release/gitten-gui`
+//! - The **window** side is the wall clock around a `gitten-gui` binary —
+//!   today only the pinned GPUI baseline built by `./dev baseline` —
 //!   under `GITTEN_START_QUIT=1` — the client ends itself at the first rows
 //!   (`app/src/env.rs`), and the clock around the process is the number. A
 //!   window does appear, for however long the road takes; that is the
@@ -463,7 +464,7 @@ fn main() {
             &format!("gitten: GITTEN_BASELINE_GUI={} is not a file", p.display()),
             "usage",
             &format!("GITTEN_BASELINE_GUI={:?} is not a file", p),
-            "point GITTEN_BASELINE_GUI at a built gitten-gui of the vintage to compare",
+            "point GITTEN_BASELINE_GUI at the pinned baseline binary to compare",
         ),
         None => None,
     };
@@ -474,14 +475,15 @@ fn main() {
         (Some(p), true) => Some(p),
         (None, true) => {
             notes.push(
-                "no target/release/gitten-gui beside the example; the desktop side is skipped \
-                 (build it: cargo build -q --release -p gitten-gui)"
+                "no target/release/gitten-gui beside the example; the window side is skipped \
+                 (build the pinned baseline with ./dev baseline, then point \
+                 GITTEN_BASELINE_GUI at the printed path)"
                     .into(),
             );
             None
         }
         (_, false) => {
-            notes.push("desktop side off (GITTEN_TTI_GUI=0)".into());
+            notes.push("window side off (GITTEN_TTI_GUI=0)".into());
             None
         }
     };

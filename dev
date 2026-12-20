@@ -3,16 +3,19 @@
 #
 #   ./dev                            what this says
 #   ./dev tui       diff . HEAD~2..HEAD
-#   ./dev gui       commits
 #   ./dev web       diff --fixtures
 #   ./dev dump      commits ~/Projects/git 600     one frame, no takeover
-#   ./dev verify -s 'key j' -s 'shot j' -- diff .  the window, headless: steps,
-#                                                  PNGs and state, no focus taken
+#   ./dev baseline                                 build the pinned GPUI window
+#                                                  (tag gpui-baseline) and print its path:
+#                                                  target/baseline/release/gitten-gui
+#   ./dev baseline bench [REPO] [LIMIT]            build the baseline and the Rune
+#                                                  desktop, then benchmark both
+#                                                  (opens real windows; REPO defaults
+#                                                  to ~/Projects/git, LIMIT to 82000)
 #   ./dev check                                    everything headless
 #   ./dev lint                                     the AGENTS.md rules a grep holds
 #   ./dev features                                 regenerate docs/features.md
 #   ./dev config                                   a starting gitten.toml
-#   ./dev bundle                                   target/gitten.app, icon and all
 #   ./dev export                                   build prod and install to PATH
 #
 #   ./dev --release tui diff .       when you need honest numbers
@@ -30,17 +33,17 @@
 #
 # Release builds are incremental — a save costs 2.3 s instead of 9.2 s —
 # because the loop you iterate in matters more than the last 1% of codegen.
-# It lives in `[profile.release]` in Cargo.toml, so `bundle` and ./export share
+# It lives in `[profile.release]` in Cargo.toml, so `dump` and ./export share
 # the same artifacts instead of dirtying them by dropping the flag.
 #
-# `gui` and `web` rebuild and relaunch on every save. `tui` does not, and
+# `web` rebuilds and relaunches on every save. `tui` does not, and
 # cannot: it owns the terminal's stdin, so it cannot be backgrounded for a
 # watcher to sit in front of. Quit it with `q` and press up-enter — the rebuild
 # is the same 2.5 s either way. `./dev dump` is the watchable one, because a
 # frame on stdout interrupts nobody.
 #
 # Colour, font, `[diff]` and `[keys]` changes need none of this: gitten.toml
-# reloads live in both clients, on the next frame. Use this for code.
+# reloads live in every client, on the next frame. Use this for code.
 set -uo pipefail
 cd "$(dirname "$0")"
 
@@ -53,10 +56,6 @@ while true; do
     *) break ;;
   esac
 done
-
-# What the caller set, before the default below: `verify` wants the readout
-# off unless somebody asked for it, because it is drawn into every capture.
-CALLER_STATS="${GITTEN_STATS-}"
 
 # On unless it was deliberately turned off — both clients treat "0" as off, so
 # `GITTEN_STATS=0 ./dev tui` works and anything else the caller set is kept.
@@ -79,7 +78,7 @@ usage() {
 # Everything a client is built out of. `find -newer` walks these, so keep it to
 # source: a new crate that is not here will not trigger a rebuild, and that is
 # the failure mode to remember.
-WATCH=(core/src core/examples git/src app/src app/examples gui/src tui/src web/src)
+WATCH=(core/src core/examples git/src app/src app/examples tui/src web/src)
 
 build() { # build <crate>
   local crate=$1 log
@@ -163,11 +162,46 @@ watch_run() { # watch_run <crate> <binary> [args...]
   done
 }
 
-case "$WHAT" in
-  gui)
-    watch_run gitten-gui "target/$PROFILE/gitten-gui" "$@"
-    ;;
+# The pinned GPUI window, kept frozen at tag `gpui-baseline` as the reference
+# the Rune desktop is benchmarked against. It lives in its own worktree and its
+# own target directory (`target/baseline`, absolute under this checkout), so
+# building it never disturbs the main workspace's target dir or lockfile.
+# Prints the binary's path on stdout; progress goes to stderr and cargo's own
+# output to a log file, so the printed path is safe to capture.
+baseline_bin() {
+  local src="$PWD/target/baseline-src" target="$PWD/target/baseline" log
+  if [ ! -e "$src" ]; then
+    git worktree prune 2>/dev/null
+    dim "── adding baseline worktree at $src (tag gpui-baseline) ──"
+    git worktree add --detach "$src" gpui-baseline >&2 || return 1
+  elif [ -e "$src/.git" ]; then
+    # Refresh: pin the reused worktree back on the tag. A dirty worktree
+    # refuses the checkout and fails the build loudly rather than silently
+    # benchmarking somebody's edits.
+    git -C "$src" checkout --detach gpui-baseline >/dev/null 2>&1 || {
+      red "── baseline worktree at $src would not move to tag gpui-baseline (dirty?) ──"
+      return 1
+    }
+  else
+    red "── $src exists but is not a git worktree; remove it or move it aside ──"
+    return 1
+  fi
+  log=$(mktemp)
+  dim "── building gitten-gui (baseline, release) ──"
+  local start=$SECONDS
+  if ! CARGO_TARGET_DIR="$target" cargo build --release \
+       --manifest-path "$src/Cargo.toml" -p gitten-gui >"$log" 2>&1; then
+    grep -vE '^\s*(Compiling|Finished|Blocking|Downloaded|Updating)' "$log"
+    rm -f "$log"
+    red "── baseline build failed ─────────────────────"
+    return 1
+  fi
+  rm -f "$log"
+  dim "── $((SECONDS - start))s ──────────────────"
+  printf '%s\n' "$target/release/gitten-gui"
+}
 
+case "$WHAT" in
   web|api)
     watch_run gitten-web "target/$PROFILE/gitten-web" "$@"
     ;;
@@ -194,71 +228,33 @@ case "$WHAT" in
     exec cargo run -q -p gitten-tui --example dump --release -- "$@"
     ;;
 
-  bundle)
-    # A real `.app`. Three things a bare binary cannot have: an icon, a name in
-    # the menu bar that is not the executable's, and a window that comes to the
-    # front on its own — `cx.activate(true)` is the dev workaround for the last
-    # one and a bundle is the answer.
-    #
-    # Release always: nobody wants a debug build in /Applications, and the
-    # timings inside one are meaningless anyway.
-    FLAGS=(--release); PROFILE=release
-    build gitten-gui || exit 1
-    APP="target/gitten.app"
-    rm -rf "$APP" "target/gitten.iconset"
-    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" target/gitten.iconset
-
-    # Rendered from the vector at every size rather than downscaled from one
-    # PNG: at 16 and 32 the difference between a re-rendered glyph and a
-    # resampled one is the whole legibility of the thing.
-    for pair in "16 16x16" "32 16x16@2x" "32 32x32" "64 32x32@2x" \
-                "128 128x128" "256 128x128@2x" "256 256x256" "512 256x256@2x" \
-                "512 512x512" "1024 512x512@2x"; do
-      set -- $pair
-      rm -rf target/.ql && mkdir -p target/.ql
-      qlmanage -t -s "$1" -o target/.ql gui/assets/icon.svg >/dev/null 2>&1
-      cp target/.ql/icon.svg.png "target/gitten.iconset/icon_$2.png"
-    done
-    rm -rf target/.ql
-    iconutil -c icns target/gitten.iconset -o "$APP/Contents/Resources/gitten.icns"
-    rm -rf target/gitten.iconset
-
-    # The executable is named `gitten` inside the bundle: macOS titles the first
-    # menu with CFBundleName, and the binary being `gitten-gui` is why the menu
-    # bar says so today.
-    cp "target/$PROFILE/gitten-gui" "$APP/Contents/MacOS/gitten"
-    cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>gitten</string>
-  <key>CFBundleDisplayName</key><string>gitten</string>
-  <key>CFBundleExecutable</key><string>gitten</string>
-  <key>CFBundleIdentifier</key><string>dev.gitten.desktop</string>
-  <key>CFBundleIconFile</key><string>gitten</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.0.0</string>
-  <key>CFBundleVersion</key><string>0</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <!-- Without this the window is drawn at 1x and upscaled, which on a diff of
-       text is the difference between crisp and soft. -->
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
-    # Ad-hoc, so Gatekeeper and the icon cache treat it as a real app rather
-    # than a folder that happens to be shaped like one. Not a substitute for a
-    # Developer ID signature when this is ever distributed.
-    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 \
-      || dim "── unsigned; the icon may take a moment to appear ──"
-    dim "── $APP ─────────────────────────"
-    echo "$APP"
-    ;;
   export)
     exec ./export "$@"
     ;;
 
+  baseline)
+    if [ "${1:-}" = "bench" ]; then
+      shift
+      # Both windows, built release: the baseline in its own target dir, the
+      # Rune desktop in its own workspace (`cargo build --release` in desktop/).
+      bench_baseline=$(baseline_bin) || exit 1
+      dim "── building gitten-desktop (desktop/, release) ──"
+      (cd desktop && cargo build --release) || exit 1
+      if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+        bench_desktop="$CARGO_TARGET_DIR/release/gitten-desktop"
+      else
+        bench_desktop="$PWD/desktop/target/release/gitten-desktop"
+      fi
+      # The benchmark opens real windows; it is never run headless from here.
+      GITTEN_BASELINE_BIN="$bench_baseline" GITTEN_DESKTOP_BIN="$bench_desktop" \
+        exec python3 scripts/bench-baseline.py "$@"
+    elif [ $# -gt 0 ]; then
+      red "usage: ./dev baseline [bench [REPO] [LIMIT]]"
+      exit 2
+    else
+      baseline_bin || exit 1
+    fi
+    ;;
 
   check)
     exec ./check.sh
@@ -274,49 +270,6 @@ PLIST
     # when the checked-in copy differs from this.
     cargo run -q -p gitten-core --example features > docs/features.md \
       && echo "docs/features.md: $(grep -c '^| `' docs/features.md) commands"
-    ;;
-
-  verify)
-    # The window, driven and photographed with nothing on screen — see
-    # gui/src/verify.rs and docs/agent-verify.md. Its own target directory,
-    # because the feature compiles GPUI's test platform in: sharing
-    # target/debug would swap the binary under a running `./dev gui` and
-    # fight it for cargo's lock on every save.
-    STEPS="" OUT="target/verify-shots"
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -s|--step) STEPS="$STEPS$2"$'\n'; shift 2 ;;
-        -f|--file) STEPS="$STEPS$(cat "$2")"$'\n'; shift 2 ;;
-        -o|--out)  OUT="$2"; shift 2 ;;
-        --json)    export GITTEN_FORMAT=json; shift ;;
-        -h|--help) sed -n '/^## Steps/,/^## Not/p' docs/agent-verify.md | sed '$d'; exit 0 ;;
-        --)        shift; break ;;
-        *)         break ;;
-      esac
-    done
-    if [ -z "$STEPS" ]; then
-      red "verify: no steps — e.g. ./dev verify -s 'shot launch' -s state -- diff ."
-      exit 2
-    fi
-    [ $# -eq 0 ] && set -- commits .
-    log=$(mktemp)
-    if ! CARGO_TARGET_DIR=target/verify cargo build "${FLAGS[@]}" -p gitten-gui \
-         --features verify >"$log" 2>&1; then
-      grep -vE '^\s*(Compiling|Finished|Blocking|Downloaded|Updating)' "$log"
-      rm -f "$log"
-      red "── build failed ──────────────────────────"
-      exit 1
-    fi
-    rm -f "$log"
-    # Scratch session and recents: a run restores nothing a person left and
-    # records nothing a person will see in the project menu.
-    scratch=$(mktemp -d)
-    trap 'rm -rf "$scratch"' EXIT
-    mkdir -p "$OUT"
-    GITTEN_STATS="${CALLER_STATS:-0}" \
-    GITTEN_SESSION="$scratch/session" GITTEN_PROJECTS="$scratch/projects" \
-    GITTEN_VERIFY_OUT="$OUT" GITTEN_VERIFY_STEPS="$STEPS" \
-      "target/verify/$PROFILE/gitten-gui" "$@"
     ;;
 
   config)

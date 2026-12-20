@@ -5,7 +5,7 @@
 //! its own drawing. What it no longer decides per pane kind is the wave
 //! itself: which loader a stale pane calls, with which arguments, what bounds
 //! a read, what label the answer spells and what prepared data the pane
-//! applies. Those lived twice — once in `gui/src/shell/pane.rs`, once in
+//! applies. Those lived twice — once in the old window's shell, once in
 //! `tui/src/main.rs` — and are one policy here.
 //!
 //! [`Reload`] names the read a pane owes; [`load`] runs it through the shared

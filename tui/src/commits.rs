@@ -9,7 +9,7 @@
 //! Topology is [`gitten_core::assign_lanes`] and colour is
 //! [`gitten_core::graph::Hues`], both untouched — this file decides only what a
 //! lane *looks like* in a cell grid, which is the same division
-//! `gui/src/graph.rs` has with its Bézier curves. Both frontends therefore
+//! the old window's graph drawing has with its Bézier curves. Both frontends therefore
 //! agree about which branch is amber and where the overflow begins.
 //!
 //! # One row per commit, and what that costs
@@ -46,7 +46,7 @@
 //! commits stay resident: the viewport's row numbers address the *visible*
 //! table, and one lookup at the end of every reader — cursor, copy, mouse,
 //! paint — maps back to the source vector. That is the window's order table
-//! (`gui/src/views/commits.rs`) reduced to a terminal's shape, and it is why
+//! reduced to a terminal's shape, and it is why
 //! filtering cannot desync what the cursor names from what is drawn, copied or
 //! opened. Search itself runs on edits only, never in a frame.
 

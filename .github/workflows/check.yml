@@ -1,19 +1,17 @@
 # Everything that can be checked without opening a window — the CI half of
-# ./check.sh. Five jobs:
+# ./check.sh. Four jobs:
 #
 #   test       — the correctness section of check.sh verbatim. Every one of
 #                these crates is headless by design: core has no dependencies
 #                at all, git's fixtures are throwaway repositories, web's
 #                tests are payloads and row indexes, tui's screen is a cell
 #                buffer. Ubuntu because it is cheap, and green here doubles as
-#                the Linux canary for every crate but the window.
+#                the Linux canary for every crate.
 #   lint       — formatting and clippy, the same two commands
 #                ./.githooks/pre-commit runs before a commit exists. Clippy
 #                type-checks the whole workspace, so this is also the Linux
 #                canary that the old plain `cargo check` job provided; see
 #                decision 0025.
-#   test-shell — the desktop crate's tests, the largest tested surface in the
-#                repo and the only one that needs the GPUI Linux headers.
 #   diffcheck  — the differs against git's own answer, on this repository's
 #                own history — the differs-vs-git section of check.sh, gated
 #                the same way the rest of it is. Needs the full clone `test`
@@ -88,66 +86,15 @@ jobs:
       - uses: actions/checkout@v5
       - run: cargo fmt --check
       - uses: Swatinem/rust-cache@v2
-      # The set Zed's own install script hands a Linux builder: gpui needs the
-      # headers even to compile, and blade wants vulkan present. Not gated on a
-      # cache hit, unlike the original shape of this step: rust-cache keys on
-      # the Cargo tree and knows nothing about apt, so a full cache hit is
-      # exactly the run whose runner image may not ship fontconfig.pc — and a
-      # skipped install died building yeslogic-fontconfig-sys (PR #73).
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            fontconfig libfontconfig1-dev \
-            libxcb1-dev libxcb-util-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 \
-            libwayland-dev libudev-dev libvulkan-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         # Online for the same reason the test job is: see there.
 
-  # The desktop crate's tests — the largest tested surface in the repo, and the
-  # one the plain `test` job leaves out because it is the only crate that needs
-  # the GPUI Linux headers. Clippy already proves these compile on ubuntu (see
-  # `lint`); this runs them. Almost all are ordinary `#[test]` functions with no
-  # window; the two `#[gpui::test]` cases are why the job opened under
-  # continue-on-error — a headless GPUI run on ubuntu was unproven, and a
-  # first-time flake should not have turned main red before the signal was
-  # established. Observed green on its second run (the first died linking for
-  # want of libxkbcommon-x11-dev), so it gates like the rest.
-  test-shell:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 3
-      - uses: Swatinem/rust-cache@v2
-      # Not gated on a cache hit, unlike lint's copy of this list: rust-cache
-      # keys on the Cargo tree and knows nothing about apt, so a full match is
-      # exactly the run that still needs these. The rlibs restore warm, the
-      # final link is the first thing to consult the system .so files, and a
-      # skipped install left rust-lld finding no xcb, fontconfig, freetype,
-      # xkbcommon or xkbcommon-x11 — the second test-shell failure, one green
-      # run after the first.
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            fontconfig libfontconfig1-dev \
-            libxcb1-dev libxcb-util-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev \
-            libwayland-dev libudev-dev libvulkan-dev
-      # One package beyond lint's list, and only here: linking the test binary
-      # resolves `-lxkbcommon-x11`, which needs the unversioned .so symlink the
-      # -dev package carries — the -0 runtime library alone leaves rust-lld
-      # unable to find it.
-      - run: cargo test -q --locked -p gitten-gui
-
-  # RUSTSEC advisories against the locked tree. Advisory, not a gate: this repo
-  # is ~99% transitive gpui dependencies, and a blocking job would turn main red
-  # for an advisory in a crate nobody here can bump without moving the whole GPUI
-  # pin. `continue-on-error` keeps the report a report — the summary shows a
-  # yellow ✗ worth reading, not a red one that blocks a merge for something
-  # unactionable. Promote it to a gate the day the dependency tree is ours to fix.
+  # RUSTSEC advisories against the locked tree. Advisory, not a gate: a blocking
+  # job would turn main red for an advisory in a transitive dependency nobody
+  # here can bump directly. `continue-on-error` keeps the report a report — the
+  # summary shows a yellow ✗ worth reading, not a red one that blocks a merge for
+  # something unactionable. Promote it to a gate the day the dependency tree is
+  # ours to fix.
   audit:
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -158,6 +105,6 @@ jobs:
       # and cached after. `--locked` so the audit tool itself does not drift.
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
-      # `Cargo.lock` is what is audited, so no build and no Linux GPUI headers
-      # are needed — just the resolved graph.
+      # `Cargo.lock` is what is audited, so no build is needed — just the
+      # resolved graph.
       - run: cargo audit
