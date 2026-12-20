@@ -9,13 +9,14 @@
 
 use gitten_app::act;
 use gitten_app::panes::files::{Entry, Section};
-use gitten_core::LineKind;
+use gitten_core::theme::Theme;
 use rune::{El, Key, KeyEvent, Tx, col, el, row, text_input};
 
+use crate::diff;
 use crate::shell;
 use crate::state::State;
 use crate::tokens as t;
-use crate::ui::{self, Button, Line, Tone};
+use crate::ui::{self, Button, Tone};
 
 /// Lines drawn per file before the rest folds; a diff past this belongs to
 /// the virtualised view, not a card.
@@ -253,33 +254,26 @@ fn diff_pane(s: &State) -> El {
             main = main.child(ui::muted(format!("{} · no changes", diff.label)))
         }
         Some(diff) => {
-            for (i, file) in diff.files.iter().enumerate() {
-                main = main.child(file_card(i, file));
+            for (i, file) in diff.painted.iter().enumerate() {
+                main = main.child(file_card(i, file, &s.host.theme));
             }
         }
     }
     main.scroll(Default::default())
 }
 
-fn file_card(i: usize, file: &gitten_core::FileDiff) -> El {
-    let (mut added, mut removed, mut moved) = (0, 0, 0);
-    for line in file.hunks.iter().flat_map(|h| &h.lines) {
-        match line.kind {
-            LineKind::Added => added += 1,
-            LineKind::Removed => removed += 1,
-            LineKind::Context => {}
-        }
-        if line.moved {
-            moved += 1;
-        }
-    }
+fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
     let mut stats = row()
         .gap(4.0)
-        .child(ui::words(format!("+{added}"), t::caption(), t::good()))
-        .child(ui::words(format!("−{removed}"), t::caption(), t::bad()));
-    if moved > 0 {
+        .child(ui::words(
+            format!("+{}", file.adds),
+            t::caption(),
+            t::good(),
+        ))
+        .child(ui::words(format!("−{}", file.dels), t::caption(), t::bad()));
+    if file.moved > 0 {
         stats = stats.child(ui::words(
-            format!("· {moved} moved"),
+            format!("· {} moved", file.moved),
             t::caption(),
             t::muted(),
         ));
@@ -293,41 +287,21 @@ fn file_card(i: usize, file: &gitten_core::FileDiff) -> El {
     let mut drawn = 0;
     for (h, hunk) in file.hunks.iter().enumerate() {
         if h > 0 {
-            card = card.child(ui::diff_line(
-                None,
-                None,
-                Line::Fold,
-                &format!("  {}", hunk.header),
-                false,
-            ));
+            card = card.child(diff::fold(&hunk.header, theme));
         }
         for line in &hunk.lines {
             if drawn == MAX_LINES {
                 break;
             }
-            let kind = match line.kind {
-                LineKind::Context => Line::Context,
-                LineKind::Added => Line::Added,
-                LineKind::Removed => Line::Removed,
-            };
-            card = card.child(ui::diff_line(
-                line.old_no,
-                line.new_no,
-                kind,
-                &line.text,
-                false,
-            ));
+            card = card.child(diff::line(line, theme, false));
             drawn += 1;
         }
     }
     let total: usize = file.hunks.iter().map(|h| h.lines.len()).sum();
     if total > drawn {
-        card = card.child(ui::diff_line(
-            None,
-            None,
-            Line::Fold,
-            &format!("  ⋯ {} more lines", total - drawn),
-            false,
+        card = card.child(diff::fold(
+            &format!("⋯ {} more lines", total - drawn),
+            theme,
         ));
     }
     card

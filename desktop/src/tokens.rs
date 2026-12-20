@@ -9,10 +9,13 @@
 //! Diff line colours are not here — they come from `gitten_core::theme`, the
 //! same palette the other clients draw diffs with.
 
+use std::cell::Cell;
+
+use gitten_core::theme::{Rgb, Theme, mix, readable};
 use rune::Color;
 use rune::tok::TextStyle;
 
-fn hex(rgb: u32) -> Color {
+fn hex(rgb: Rgb) -> Color {
     Color::srgb(rgb)
 }
 
@@ -20,215 +23,427 @@ fn hex(rgb: u32) -> Color {
 
 /// The window behind everything; the map's canvas sits on it too.
 pub fn bg() -> Color {
-    hex(0x0c0d0e)
+    hex(palette().bg)
 }
 /// The title bar with the desk tabs.
 pub fn titlebar() -> Color {
-    hex(0x111214)
+    hex(palette().titlebar)
 }
 /// The view strip under the title bar (Changes / Review / History).
 pub fn strip() -> Color {
-    hex(0x0f1012)
+    hex(palette().strip)
 }
 /// The agent desk's strip, tinted toward the AI hue.
 pub fn strip_ai() -> Color {
-    hex(0x13121f)
+    hex(palette().strip_ai)
 }
 /// Side rails (files, draft commits, groups, details).
 pub fn rail() -> Color {
-    hex(0x121315)
+    hex(palette().rail)
 }
 /// A card's body (a diff hunk, a review section).
 pub fn card() -> Color {
-    hex(0x111214)
+    hex(palette().card)
 }
 /// A card's header band.
 pub fn card_head() -> Color {
-    hex(0x16171a)
+    hex(palette().card_head)
 }
 /// A button at rest.
 pub fn control() -> Color {
-    hex(0x1c1e21)
+    hex(palette().control)
 }
 /// A floating surface: popovers, the selection toolbar.
 pub fn popover() -> Color {
-    hex(0x1a1c1f)
+    hex(palette().popover)
 }
 /// The selection toolbar over a diff.
 pub fn toolbar() -> Color {
-    hex(0x1f2125)
+    hex(palette().toolbar)
 }
 /// The inset well a segmented control sits in.
 pub fn well() -> Color {
-    hex(0x0b0c0d)
+    hex(palette().well)
 }
 /// A selected tab, segment or row.
 pub fn on() -> Color {
-    hex(0x222428)
+    hex(palette().on)
 }
 /// A hovered or current row in a rail list.
 pub fn row_on() -> Color {
-    hex(0x1d1f22)
+    hex(palette().row_on)
 }
 /// A neutral count bubble.
 pub fn bubble() -> Color {
-    hex(0x2a2d31)
+    hex(palette().bubble)
 }
 /// A code chip (`rows.rs:40`) on a rail card.
 pub fn chip() -> Color {
-    hex(0x1f2125)
+    hex(palette().chip)
 }
 
 // ----------------------------------------------------------------- borders
 
 /// Between bands: title bar, strip, rails.
 pub fn line() -> Color {
-    hex(0x222427)
+    hex(palette().line)
 }
 /// Around a card.
 pub fn line_card() -> Color {
-    hex(0x25272b)
+    hex(palette().line_card)
 }
 /// Around a button or a field.
 pub fn line_control() -> Color {
-    hex(0x2e3135)
+    hex(palette().line_control)
 }
 /// Around a floating surface, and a keycap's edge.
 pub fn line_float() -> Color {
-    hex(0x34373b)
+    hex(palette().line_float)
 }
 /// Rows inside a table.
 pub fn line_row() -> Color {
-    hex(0x1d1f22)
+    hex(palette().line_row)
 }
 
 // -------------------------------------------------------------------- text
 
 /// Body text.
 pub fn text() -> Color {
-    hex(0xe6e7e8)
+    hex(palette().text)
 }
 /// Text on a selected surface, titles.
 pub fn text_strong() -> Color {
-    hex(0xf4f5f6)
+    hex(palette().text_strong)
 }
 /// Code and secondary body text.
 pub fn text_soft() -> Color {
-    hex(0xc9ccd0)
+    hex(palette().text_soft)
 }
 /// Captions, counts, anything that supports a primary value.
 pub fn muted() -> Color {
-    hex(0x9ba0a6)
+    hex(palette().muted)
 }
 /// Section labels (uppercase).
 pub fn label() -> Color {
-    hex(0x8d9298)
+    hex(palette().label)
 }
 /// An unselected tab's text and an icon at rest.
 pub fn idle() -> Color {
-    hex(0xa4a9ae)
+    hex(palette().idle)
 }
 /// Line numbers.
 pub fn faint() -> Color {
-    hex(0x666b71)
+    hex(palette().faint)
 }
 /// A keycap's glyph.
 pub fn key_text() -> Color {
-    hex(0xb9bdc2)
+    hex(palette().key_text)
 }
 
 // ------------------------------------------------------------------- hues
 
 /// The one accent: the primary action, your own desk.
 pub fn accent() -> Color {
-    hex(0x5cbfa9)
+    hex(palette().accent)
 }
 /// The accent as text and small glyphs (step numbers, ticks).
 pub fn accent_text() -> Color {
-    hex(0x6fd0ba)
+    hex(palette().accent_text)
 }
 /// Text on a filled accent button.
 pub fn accent_ink() -> Color {
-    hex(0x08201a)
+    hex(palette().accent_ink)
 }
 /// A primary button's pressed-in keycap.
 pub fn accent_key() -> Color {
-    hex(0x4aa893)
+    hex(palette().accent_key)
 }
 /// The focus halo around the button a popover hangs from.
 pub fn accent_halo() -> Color {
-    hex(0x173a33)
+    hex(palette().accent_halo)
 }
 /// A card's border when it is the accent's (the first draft commit).
 pub fn accent_line() -> Color {
-    hex(0x2b5a50)
+    hex(palette().accent_line)
 }
 /// A card's fill when it is the accent's.
 pub fn accent_well() -> Color {
-    hex(0x141a19)
+    hex(palette().accent_well)
 }
 /// Everything an AI wrote or is doing: agent desks, claims, `✦`.
 pub fn ai() -> Color {
-    hex(0xb8adff)
+    hex(palette().ai)
 }
 /// The AI hue as a surface (a claim's aside).
 pub fn ai_well() -> Color {
-    hex(0x131222)
+    hex(palette().ai_well)
 }
 /// The AI hue as a border.
 pub fn ai_line() -> Color {
-    hex(0x2a2740)
+    hex(palette().ai_line)
 }
 /// Information that is neither good nor bad: moved, a teammate's branch.
 pub fn info() -> Color {
-    hex(0x9db4f5)
+    hex(palette().info)
 }
 /// The info hue as a tag's fill.
 pub fn info_well() -> Color {
-    hex(0x1d2a3d)
+    hex(palette().info_well)
 }
 /// The info hue as a banner's fill and border.
 pub fn info_band() -> Color {
-    hex(0x16192a)
+    hex(palette().info_band)
 }
 pub fn info_band_line() -> Color {
-    hex(0x2a2f4a)
+    hex(palette().info_band_line)
 }
 /// A teammate's desk or branch.
 pub fn teammate() -> Color {
-    hex(0x8fa8f5)
+    hex(palette().teammate)
 }
 /// Good: new, passing, no conflicts.
 pub fn good() -> Color {
-    hex(0x7fd19b)
+    hex(palette().good)
 }
 pub fn good_well() -> Color {
-    hex(0x163029)
+    hex(palette().good_well)
 }
 /// Needs a decision: unassigned, a stopped rebase.
 pub fn warn() -> Color {
-    hex(0xe8b878)
+    hex(palette().warn)
 }
 pub fn warn_line() -> Color {
-    hex(0x5a4a2f)
+    hex(palette().warn_line)
 }
 /// Bad: failing, removed.
 pub fn bad() -> Color {
-    hex(0xf0938a)
+    hex(palette().bad)
 }
 /// The main branch and anything neutral on the map.
 pub fn neutral() -> Color {
-    hex(0x6b7076)
+    hex(palette().neutral)
 }
 /// A selected diff line: its fill and the bar on its left edge.
 pub fn selected() -> Color {
-    hex(0x1b2c40)
+    hex(palette().selected)
 }
 pub fn selected_bar() -> Color {
-    hex(0x6fa8ff)
+    hex(palette().selected_bar)
 }
 pub fn selected_text() -> Color {
-    hex(0xcfe0ff)
+    hex(palette().selected_text)
+}
+
+// ----------------------------------------------------------------- palette
+
+/// Every colour token, resolved against one theme. The window draws from the
+/// active one, so a token is a field read.
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Rgb,
+    titlebar: Rgb,
+    strip: Rgb,
+    strip_ai: Rgb,
+    rail: Rgb,
+    card: Rgb,
+    card_head: Rgb,
+    control: Rgb,
+    popover: Rgb,
+    toolbar: Rgb,
+    well: Rgb,
+    on: Rgb,
+    row_on: Rgb,
+    bubble: Rgb,
+    chip: Rgb,
+    line: Rgb,
+    line_card: Rgb,
+    line_control: Rgb,
+    line_float: Rgb,
+    line_row: Rgb,
+    text: Rgb,
+    text_strong: Rgb,
+    text_soft: Rgb,
+    muted: Rgb,
+    label: Rgb,
+    idle: Rgb,
+    faint: Rgb,
+    key_text: Rgb,
+    accent: Rgb,
+    accent_text: Rgb,
+    accent_ink: Rgb,
+    accent_key: Rgb,
+    accent_halo: Rgb,
+    accent_line: Rgb,
+    accent_well: Rgb,
+    ai: Rgb,
+    ai_well: Rgb,
+    ai_line: Rgb,
+    info: Rgb,
+    info_well: Rgb,
+    info_band: Rgb,
+    info_band_line: Rgb,
+    teammate: Rgb,
+    good: Rgb,
+    good_well: Rgb,
+    warn: Rgb,
+    warn_line: Rgb,
+    bad: Rgb,
+    neutral: Rgb,
+    selected: Rgb,
+    selected_bar: Rgb,
+    selected_text: Rgb,
+}
+
+/// The v3 canvas's own table: what the window draws in on the theme it was
+/// designed in, `studio`, exactly.
+const CANVAS: Palette = Palette {
+    bg: 0x0c0d0e,
+    titlebar: 0x111214,
+    strip: 0x0f1012,
+    strip_ai: 0x13121f,
+    rail: 0x121315,
+    card: 0x111214,
+    card_head: 0x16171a,
+    control: 0x1c1e21,
+    popover: 0x1a1c1f,
+    toolbar: 0x1f2125,
+    well: 0x0b0c0d,
+    on: 0x222428,
+    row_on: 0x1d1f22,
+    bubble: 0x2a2d31,
+    chip: 0x1f2125,
+    line: 0x222427,
+    line_card: 0x25272b,
+    line_control: 0x2e3135,
+    line_float: 0x34373b,
+    line_row: 0x1d1f22,
+    text: 0xe6e7e8,
+    text_strong: 0xf4f5f6,
+    text_soft: 0xc9ccd0,
+    muted: 0x9ba0a6,
+    label: 0x8d9298,
+    idle: 0xa4a9ae,
+    faint: 0x666b71,
+    key_text: 0xb9bdc2,
+    accent: 0x5cbfa9,
+    accent_text: 0x6fd0ba,
+    accent_ink: 0x08201a,
+    accent_key: 0x4aa893,
+    accent_halo: 0x173a33,
+    accent_line: 0x2b5a50,
+    accent_well: 0x141a19,
+    ai: 0xb8adff,
+    ai_well: 0x131222,
+    ai_line: 0x2a2740,
+    info: 0x9db4f5,
+    info_well: 0x1d2a3d,
+    info_band: 0x16192a,
+    info_band_line: 0x2a2f4a,
+    teammate: 0x8fa8f5,
+    good: 0x7fd19b,
+    good_well: 0x163029,
+    warn: 0xe8b878,
+    warn_line: 0x5a4a2f,
+    bad: 0xf0938a,
+    neutral: 0x6b7076,
+    selected: 0x1b2c40,
+    selected_bar: 0x6fa8ff,
+    selected_text: 0xcfe0ff,
+};
+
+impl Palette {
+    /// The canvas on `studio` as shipped; on any other theme, or a studio a
+    /// `gitten.toml` has edited, the canvas's proportions in that theme's
+    /// colours.
+    fn of(theme: &Theme) -> Self {
+        if theme.chrome == Theme::studio().chrome {
+            CANVAS
+        } else {
+            Palette::derived(theme)
+        }
+    }
+
+    /// The design's table, written in a theme's own terms. Each surface is
+    /// the step off the background the v3 canvas drew it at, and each well is
+    /// the share of its hue. On `studio`, the theme the canvas was drawn in,
+    /// this is the canvas to within a rounding step. On any other theme it is
+    /// the same proportions, so a `gitten.toml` theme recolours the whole
+    /// window and not only its diffs. The four hues a theme has no word for
+    /// (AI, info, a teammate, a warning) are fixed, lifted until they read.
+    fn derived(theme: &Theme) -> Self {
+        let (k, d) = (&theme.chrome, &theme.diff);
+        let ai = readable(0xb8adff, k.bg, 3.0);
+        let info = readable(0x9db4f5, k.bg, 3.0);
+        let warn = readable(0xe8b878, k.bg, 3.0);
+        Palette {
+            bg: k.bg,
+            titlebar: k.title_bg,
+            strip: k.status_bg,
+            strip_ai: mix(k.bg, ai, 0.0539),
+            rail: mix(k.bg, k.fg, 0.0291),
+            card: mix(k.bg, k.fg, 0.0245),
+            card_head: mix(k.bg, k.fg, 0.0489),
+            control: mix(k.bg, k.fg, 0.0795),
+            popover: k.raised,
+            toolbar: mix(k.bg, k.fg, 0.0948),
+            well: mix(k.bg, k.fg, -0.0046),
+            on: mix(k.bg, k.fg, 0.1086),
+            row_on: k.selection_bg,
+            bubble: k.keycap,
+            chip: mix(k.bg, k.fg, 0.0948),
+            line: k.border,
+            line_card: mix(k.bg, k.fg, 0.1223),
+            line_control: mix(k.bg, k.fg, 0.1667),
+            line_float: mix(k.bg, k.fg, 0.1942),
+            line_row: mix(k.bg, k.fg, 0.0841),
+            text: k.fg,
+            text_strong: mix(k.bg, k.fg, 1.0642),
+            text_soft: mix(k.bg, k.fg, 0.8777),
+            muted: k.dim,
+            label: mix(k.bg, k.fg, 0.6116),
+            idle: mix(k.bg, k.fg, 0.7156),
+            faint: k.faint,
+            key_text: mix(k.bg, k.fg, 0.8089),
+            accent: k.accent,
+            accent_text: mix(k.accent, k.fg, 0.1777),
+            accent_ink: mix(k.bg, k.accent, 0.0792),
+            accent_key: mix(k.accent, k.bg, 0.144),
+            accent_halo: mix(k.bg, k.accent, 0.2355),
+            accent_line: mix(k.bg, k.accent, 0.4253),
+            accent_well: mix(k.bg, k.accent, 0.075),
+            ai: readable(0xb8adff, k.bg, 3.0),
+            ai_well: mix(k.bg, ai, 0.0602),
+            ai_line: mix(k.bg, ai, 0.1887),
+            info: readable(0x9db4f5, k.bg, 3.0),
+            info_well: mix(k.bg, info, 0.1776),
+            info_band: mix(k.bg, info, 0.097),
+            info_band_line: mix(k.bg, info, 0.2336),
+            teammate: readable(0x8fa8f5, k.bg, 3.0),
+            good: d.adds_fg,
+            good_well: mix(k.bg, d.adds_fg, 0.1652),
+            warn: readable(0xe8b878, k.bg, 3.0),
+            warn_line: mix(k.bg, warn, 0.3498),
+            bad: k.error,
+            neutral: mix(k.bg, k.fg, 0.4557),
+            selected: k.selected_bg,
+            selected_bar: readable(0x6fa8ff, k.bg, 3.0),
+            selected_text: readable(0xcfe0ff, k.selected_bg, 4.5),
+        }
+    }
+}
+
+thread_local! {
+    static PALETTE: Cell<Palette> = const { Cell::new(CANVAS) };
+}
+
+fn palette() -> Palette {
+    PALETTE.with(Cell::get)
+}
+
+/// Points every token at `theme`. Called when the window's host is built or
+/// its theme changes; the UI thread is the only one that draws.
+pub fn use_theme(theme: &Theme) {
+    PALETTE.with(|p| p.set(Palette::of(theme)));
 }
 
 // ------------------------------------------------------------------ sizes
@@ -312,4 +527,91 @@ pub fn code() -> TextStyle {
 /// A keycap's glyph.
 pub fn key() -> TextStyle {
     TextStyle::new(10.5, 400.0).mono()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The derivation is the canvas in other words: run on studio it must
+    /// land within a few steps of every colour the canvas drew, or a theme
+    /// would get proportions the design never had.
+    #[test]
+    fn deriving_from_studio_lands_on_the_canvas() {
+        let p = Palette::derived(&Theme::studio());
+        let canvas = [
+            ("bg", p.bg, 0x0c0d0e),
+            ("titlebar", p.titlebar, 0x111214),
+            ("strip", p.strip, 0x0f1012),
+            ("strip_ai", p.strip_ai, 0x13121f),
+            ("rail", p.rail, 0x121315),
+            ("card", p.card, 0x111214),
+            ("card_head", p.card_head, 0x16171a),
+            ("control", p.control, 0x1c1e21),
+            ("popover", p.popover, 0x1a1c1f),
+            ("toolbar", p.toolbar, 0x1f2125),
+            ("well", p.well, 0x0b0c0d),
+            ("on", p.on, 0x222428),
+            ("row_on", p.row_on, 0x1d1f22),
+            ("bubble", p.bubble, 0x2a2d31),
+            ("chip", p.chip, 0x1f2125),
+            ("line", p.line, 0x222427),
+            ("line_card", p.line_card, 0x25272b),
+            ("line_control", p.line_control, 0x2e3135),
+            ("line_float", p.line_float, 0x34373b),
+            ("line_row", p.line_row, 0x1d1f22),
+            ("text", p.text, 0xe6e7e8),
+            ("text_strong", p.text_strong, 0xf4f5f6),
+            ("text_soft", p.text_soft, 0xc9ccd0),
+            ("muted", p.muted, 0x9ba0a6),
+            ("label", p.label, 0x8d9298),
+            ("idle", p.idle, 0xa4a9ae),
+            ("faint", p.faint, 0x666b71),
+            ("key_text", p.key_text, 0xb9bdc2),
+            ("accent", p.accent, 0x5cbfa9),
+            ("accent_text", p.accent_text, 0x6fd0ba),
+            ("accent_ink", p.accent_ink, 0x08201a),
+            ("accent_key", p.accent_key, 0x4aa893),
+            ("accent_halo", p.accent_halo, 0x173a33),
+            ("accent_line", p.accent_line, 0x2b5a50),
+            ("accent_well", p.accent_well, 0x141a19),
+            ("ai", p.ai, 0xb8adff),
+            ("ai_well", p.ai_well, 0x131222),
+            ("ai_line", p.ai_line, 0x2a2740),
+            ("info", p.info, 0x9db4f5),
+            ("info_well", p.info_well, 0x1d2a3d),
+            ("info_band", p.info_band, 0x16192a),
+            ("info_band_line", p.info_band_line, 0x2a2f4a),
+            ("teammate", p.teammate, 0x8fa8f5),
+            ("good", p.good, 0x7fd19b),
+            ("good_well", p.good_well, 0x163029),
+            ("warn", p.warn, 0xe8b878),
+            ("warn_line", p.warn_line, 0x5a4a2f),
+            ("bad", p.bad, 0xf0938a),
+            ("neutral", p.neutral, 0x6b7076),
+            ("selected", p.selected, 0x1b2c40),
+            ("selected_bar", p.selected_bar, 0x6fa8ff),
+            ("selected_text", p.selected_text, 0xcfe0ff),
+        ];
+        for (name, got, want) in canvas {
+            let off = [16, 8, 0]
+                .map(|shift| ((got >> shift) & 0xff).abs_diff((want >> shift) & 0xff))
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            assert!(
+                off <= 10,
+                "{name}: {got:06x} is not the canvas's {want:06x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_light_theme_gives_a_light_window() {
+        let light = Theme::light();
+        let p = Palette::of(&light);
+        assert_eq!(p.bg, light.chrome.bg);
+        assert!(gitten_core::theme::contrast(p.text, p.rail) >= 4.5);
+        assert!(gitten_core::theme::contrast(p.muted, p.card) >= 3.0);
+    }
 }

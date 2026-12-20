@@ -95,10 +95,19 @@ pub struct ShownDiff {
     pub source: DiffSource,
     pub label: String,
     pub files: Vec<FileDiff>,
+    /// The same files through core's syntax and intraline passes, coloured
+    /// by the theme: what the rows draw.
+    pub painted: Vec<crate::diff::File>,
 }
 
-/// A worker's answer, tagged with the wave it belongs to.
-type Landed = (u64, Reload, Result<Reloaded, String>);
+/// A worker's answer, tagged with the wave it belongs to. A diff carries its
+/// prepared form too, made on the worker, where the expensive passes belong.
+type Landed = (
+    u64,
+    Reload,
+    Result<Reloaded, String>,
+    Option<gitten_core::prepared::Prepared>,
+);
 
 pub struct State {
     pub repo: Handle,
@@ -211,15 +220,18 @@ impl State {
     /// one synchronous read: after this, every load goes through
     /// [`State::reload`].
     pub fn open(args: Args) -> Result<State, String> {
-        let startup = Startup::new("gitten-desktop", View::Commits).args(vec![
-            "commits".into(),
-            args.repo.display().to_string(),
-            args.limit.clone(),
-        ]);
+        let startup = Startup::new("gitten-desktop", View::Commits)
+            .theme("studio")
+            .args(vec![
+                "commits".into(),
+                args.repo.display().to_string(),
+                args.limit.clone(),
+            ]);
         let configured = startup
             .configure()
             .map_err(|_| "cannot read the configuration".to_string())?;
         let host = configured.host;
+        crate::tokens::use_theme(&host.theme);
         let repo = configured.repo.ok_or("not a git repository")?;
         let runner = Runner::new();
         let submitter = runner.submitter();
@@ -264,7 +276,11 @@ impl State {
         };
         for reload in state.all_reloads() {
             let answer = refresh::load(&reload, &*state.repo, &state.host, &Overrides::default());
-            state.land(reload, answer);
+            let prepared = match &answer {
+                Ok(Reloaded::Diff { files, .. }) => Some(crate::diff::prepare(files, &state.host)),
+                _ => None,
+            };
+            state.land(reload, answer, prepared);
         }
         state.show_current_file();
         Ok(state)
@@ -305,7 +321,11 @@ impl State {
         std::thread::spawn(move || {
             for reload in reloads {
                 let answer = refresh::load(&reload, &*repo, &host, &Overrides::default());
-                if tx.send((wave, reload, answer)).is_err() {
+                let prepared = match &answer {
+                    Ok(Reloaded::Diff { files, .. }) => Some(crate::diff::prepare(files, &host)),
+                    _ => None,
+                };
+                if tx.send((wave, reload, answer, prepared)).is_err() {
                     return;
                 }
                 if let Some(wake) = &waker {
@@ -336,7 +356,12 @@ impl State {
     }
 
     /// Folds one answer into the models.
-    fn land(&mut self, reload: Reload, answer: Result<Reloaded, String>) {
+    fn land(
+        &mut self,
+        reload: Reload,
+        answer: Result<Reloaded, String>,
+        prepared: Option<gitten_core::prepared::Prepared>,
+    ) {
         let loaded = match answer {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -372,10 +397,14 @@ impl State {
             Reloaded::Commits { prepared, .. } => self.commits.replace_prepared(prepared),
             Reloaded::Diff { label, files } => {
                 if let Reload::Diff { source } = reload {
+                    let painted = prepared
+                        .map(|p| crate::diff::paint(&p, &self.host.theme))
+                        .unwrap_or_default();
                     self.diff = Some(ShownDiff {
                         source,
                         label,
                         files,
+                        painted,
                     });
                 }
             }
@@ -423,11 +452,13 @@ impl State {
             self.show(Screen::Changes);
             return;
         }
-        let startup = Startup::new("gitten-desktop", View::Commits).args(vec![
-            "commits".into(),
-            desk.path.display().to_string(),
-            self.limit.clone(),
-        ]);
+        let startup = Startup::new("gitten-desktop", View::Commits)
+            .theme("studio")
+            .args(vec![
+                "commits".into(),
+                desk.path.display().to_string(),
+                self.limit.clone(),
+            ]);
         let repo = match startup.configure() {
             Ok(configured) => configured.repo,
             Err(_) => None,
@@ -556,10 +587,10 @@ pub fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    while let Ok((wave, reload, answer)) = s.landed_rx.try_recv() {
+    while let Ok((wave, reload, answer, prepared)) = s.landed_rx.try_recv() {
         s.loading = s.loading.saturating_sub(1);
         if s.latest.get(slot(&reload)) == Some(&wave) {
-            s.land(reload, answer);
+            s.land(reload, answer, prepared);
             changed = true;
         }
     }

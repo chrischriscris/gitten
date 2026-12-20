@@ -130,6 +130,8 @@ pub struct Startup {
     /// Where repository handles come from. The binary opener unless a client
     /// replaces it; see [`Opener`].
     opener: std::sync::Arc<dyn Opener>,
+    /// The theme this client opens in when `gitten.toml` names none.
+    theme: Option<&'static str>,
 }
 
 /// Everything startup produced before a repository was read.
@@ -281,7 +283,16 @@ impl Startup {
             extra: String::new(),
             args: std::env::args().skip(1).collect(),
             opener: std::sync::Arc::new(GitOpener),
+            theme: None,
         }
+    }
+
+    /// The theme this client opens in when `gitten.toml` names none: each
+    /// window has its own look, and the file still has the last word. A name
+    /// nothing registered leaves the shared default in place.
+    pub fn theme(mut self, name: &'static str) -> Self {
+        self.theme = Some(name);
+        self
     }
 
     /// The one line under the name in the usage text.
@@ -351,6 +362,9 @@ impl Startup {
         // rather than a dump of the built-ins.
         let path = config::path();
         let mut host = Host::new();
+        if let Some(name) = self.theme {
+            host.select_theme(name);
+        }
         clock.stage("host built");
         for w in config::load(&mut host, &path) {
             eprintln!("{}: {w}", self.binary);

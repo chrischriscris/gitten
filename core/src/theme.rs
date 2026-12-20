@@ -673,6 +673,91 @@ impl Theme {
         .rebuilt()
     }
 
+    /// The desktop window's own palette: the v3 design's cool neutral greys,
+    /// one teal accent, and a desaturated syntax set that sits under the diff
+    /// tints rather than competing with them.
+    ///
+    /// The design's diff rows are tinted, not coloured: the text on an added or
+    /// removed line stays the body grey, and the syntax pass and the changed
+    /// word carry the emphasis. So `added_fg` and `removed_fg` are the context
+    /// ink, and the word backgrounds are the step that says "here".
+    pub fn studio() -> Self {
+        use Kind::*;
+        let mut syntax = [Style::fg(0xc9ccd0); Kind::COUNT];
+        let mut set = |k: Kind, s: Style| syntax[k.index()] = s;
+        set(Comment, Style::fg(0x6f757c).italic());
+        set(Str, Style::fg(0xa6cf98));
+        set(Number, Style::fg(0xe3b07a));
+        set(Keyword, Style::fg(0x9db4f5));
+        set(Type, Style::fg(0x7cc7c4));
+        set(Constant, Style::fg(0xe3b07a));
+        set(Func, Style::fg(0xe6cf9a));
+        set(Property, Style::fg(0xc0c4c9));
+        set(Heading, Style::fg(0xf4f5f6).bold());
+        set(Strong, Style::fg(0xe6e7e8).bold());
+        set(Emphasis, Style::fg(0xc9ccd0).italic());
+        set(Link, Style::fg(0x9db4f5));
+
+        Self {
+            name: "studio".into(),
+            label: "Studio".into(),
+            family: "gitten".into(),
+            min_contrast: 3.5,
+            min_furniture: 3.0,
+            syntax,
+            diff: DiffPalette {
+                file_bg: 0x222428,
+                file_fg: 0xe6e7e8,
+                adds_fg: 0x7fd19b,
+                dels_fg: 0xf0938a,
+                hunk_bg: 0x15161a,
+                hunk_fg: 0x9ba0a6,
+                gutter_fg: 0x666b71,
+                rule: 0x25272b,
+                context_bg: 0x111214,
+                context_fg: 0xc9ccd0,
+                added_bg: 0x13281f,
+                added_fg: 0xc9ccd0,
+                added_word_bg: 0x245a40,
+                removed_bg: 0x2c1719,
+                removed_fg: 0xc9ccd0,
+                removed_word_bg: 0x5e2a28,
+                moved_removed_bg: 0x1b2030,
+                moved_added_bg: 0x1d2a3d,
+                absent_bg: 0x0c0d0e,
+            },
+            markdown: MarkdownPalette {
+                code_bar: 0x2e3135,
+                quote_bar: 0x2a3550,
+                marker: 0x6b7076,
+                rule: 0x25272b,
+            },
+            chrome: ChromePalette {
+                bg: 0x0c0d0e,
+                fg: 0xe6e7e8,
+                dim: 0x9ba0a6,
+                faint: 0x666b71,
+                accent: 0x5cbfa9,
+                title_bg: 0x111214,
+                status_bg: 0x0f1012,
+                border: 0x222427,
+                raised: 0x1a1c1f,
+                keycap: 0x2a2d31,
+                selection_bg: 0x1d1f22,
+                selected_bg: 0x1b2c40,
+                error: 0xf0938a,
+            },
+            lanes: vec![0x5cbfa9, 0x9db4f5, 0xb8adff, 0xe8b878, 0xf0938a, 0x7fd19b],
+            lane_overflow: 0x3a3d42,
+            authors: vec![0x6fa89a, 0x8193c4, 0x9a90c9, 0xb89a72, 0xb87d78, 0x74a888],
+            resolved: Vec::new(),
+            gutter: [0; Surface::COUNT],
+            marker: [0; Surface::COUNT],
+            dim: [0; Surface::COUNT],
+        }
+        .rebuilt()
+    }
+
     /// Gruvbox dark: warm retro groove.
     ///
     /// The same ratios as [`Theme::dark`], hue for hue — `file_bg` a visible
@@ -1734,6 +1819,7 @@ impl Themes {
             Theme::dark(),
             Theme::light(),
             Theme::slate(),
+            Theme::studio(),
             Theme::gruvbox(),
             Theme::catppuccin(),
             Theme::tokyo_night(),
@@ -1825,7 +1911,10 @@ pub fn contrast(a: Rgb, b: Rgb) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+/// `a` moved `t` of the way to `b`, channel by channel: `0.0` is `a`, `1.0`
+/// is `b`. How a client derives the surfaces a theme does not name (a rail a
+/// step off the background, an accent's well) in that theme's own terms.
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let ch = |shift: u32| {
         let (x, y) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
         ((x + (y - x) * t).round() as u32).min(255) << shift
@@ -1988,6 +2077,7 @@ mod tests {
                 "dark",
                 "light",
                 "slate",
+                "studio",
                 "gruvbox",
                 "catppuccin-mocha",
                 "tokyo-night",
@@ -2013,14 +2103,14 @@ mod tests {
         let mut mine = Theme::dark();
         mine.chrome.bg = 0x010203;
         r.register(mine);
-        assert_eq!(r.len(), 19, "registering a known name added an entry");
+        assert_eq!(r.len(), 20, "registering a known name added an entry");
         assert_eq!(r.get("dark").map(|t| t.chrome.bg), Some(0x010203));
 
         // And one nobody shipped is simply another theme.
         let mut theirs = Theme::slate();
         theirs.name = "solarized-ish".into();
         r.register(theirs);
-        assert_eq!(r.len(), 20);
+        assert_eq!(r.len(), 21);
         assert_eq!(r.names().last().copied(), Some("solarized-ish"));
     }
 
@@ -2028,7 +2118,8 @@ mod tests {
     fn cycling_wraps_and_survives_a_name_nobody_registered() {
         let r = Themes::builtin();
         assert_eq!(r.after("dark").map(|t| t.name.as_str()), Some("light"));
-        assert_eq!(r.after("slate").map(|t| t.name.as_str()), Some("gruvbox"));
+        assert_eq!(r.after("slate").map(|t| t.name.as_str()), Some("studio"));
+        assert_eq!(r.after("studio").map(|t| t.name.as_str()), Some("gruvbox"));
         assert_eq!(r.after("rose-pine").map(|t| t.name.as_str()), Some("guide"));
         assert_eq!(r.after("guide").map(|t| t.name.as_str()), Some("vercel"));
         assert_eq!(

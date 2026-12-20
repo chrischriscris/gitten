@@ -8,6 +8,7 @@
 //! `--snap out.png`, `--tree out.json`, `--script steps.json`, `--scene
 //! NAME` (see `SCENES`). `scripts/shot.sh` wraps them.
 
+mod diff;
 mod screens;
 mod session;
 mod shell;
