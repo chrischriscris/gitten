@@ -118,7 +118,9 @@ fn files_rail(s: &State) -> El {
     let mut rail = ui::rail("files", t::RAIL_LEFT_W, true)
         .px(10.0)
         .py(14.0)
-        .child(list.scroll(Default::default()).grow(1.0).min_h(0.0));
+        .child(ui::bar(
+            list.scroll(Default::default()).grow(1.0).min_h(0.0),
+        ));
     if !s.stashes.is_empty() {
         let mut stashes = col()
             .w_full()
@@ -261,7 +263,7 @@ fn diff_pane(s: &State) -> El {
             }
         }
     }
-    main.scroll(Default::default())
+    ui::bar(main.scroll(Default::default()))
 }
 
 fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {

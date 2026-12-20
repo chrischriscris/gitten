@@ -103,6 +103,7 @@ dependencies = [
  "gitten-core",
  "gitten-git",
  "rune",
+ "rune-kit-core",
 ]
 
 [[package]]
@@ -492,6 +493,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=0e644dd1010392233fd88222abcb7eefeab5882f#0e644dd1010392233fd88222abcb7eefeab5882f"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=0e644dd1010392233fd88222abcb7eefeab5882f#0e644dd1010392233fd88222abcb7eefeab5882f"
@@ -568,6 +577,19 @@ source = "git+https://github.com/anomalyco/rune?rev=0e644dd1010392233fd88222abcb
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=0e644dd1010392233fd88222abcb7eefeab5882f#0e644dd1010392233fd88222abcb7eefeab5882f"
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=0e644dd1010392233fd88222abcb7eefeab5882f#0e644dd1010392233fd88222abcb7eefeab5882f"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-core",
+ "rune-headless",
+ "rune-motion",
+ "rune-unicode",
+]
 
 [[package]]
 name = "rune-layout"

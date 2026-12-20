@@ -571,6 +571,20 @@ pub static ICON_MOVED: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h9l-3-3M14 11H5l3 3"/></svg>"#,
 );
 
+/// A scroll viewport with its scroll bar: Rune's `El::scroll` draws none of
+/// its own. Call it on the finished viewport (sized, keyed, children added),
+/// since the bar's wrapper takes over the viewport's outer sizing. It follows
+/// the system "Show scroll bars" setting, so with a trackpad the thumb shows
+/// while scrolling and when the pointer reaches the right edge.
+pub fn bar(viewport: El) -> El {
+    use rune_kit_core::{ScrollBar, ScrollBarStyle};
+    // Inside, over the content's right edge: a gutter would land past the
+    // viewport, under whatever pane is drawn beside it.
+    viewport.scroll_bar_styled(
+        ScrollBarStyle::native(t::muted().alpha(0.45), t::muted().alpha(0.75)).inside(),
+    )
+}
+
 /// The `+` that opens the worktree picker after the desk tabs.
 pub static ICON_PLUS: Icon = Icon::svg(
     "gitten-plus",

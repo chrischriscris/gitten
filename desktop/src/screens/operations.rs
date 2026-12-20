@@ -221,7 +221,9 @@ fn table(s: &State, visible: &[usize]) -> El {
         .min_h(0.0)
         .on_key(table_key)
         .child(column_header())
-        .child(list.scroll(Default::default()).grow(1.0).min_h(0.0))
+        .child(ui::bar(
+            list.scroll(Default::default()).grow(1.0).min_h(0.0),
+        ))
 }
 
 fn column_header() -> El {

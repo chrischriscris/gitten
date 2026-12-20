@@ -553,7 +553,7 @@ fn left_rail(s: &State) -> El {
         .px(10.0)
         .py(12.0)
         .child(kind_switcher(m.by))
-        .child(viewport)
+        .child(ui::bar(viewport))
         .child(hints(s))
 }
 
@@ -940,7 +940,7 @@ fn main_pane(s: &State) -> El {
             .virtual_rows_version(version);
         main = main.child(list);
     }
-    main.scroll(Default::default())
+    ui::bar(main.scroll(Default::default()))
 }
 
 /// Row `i` of the cards column is the current group's `i`-th hunk, keyed as

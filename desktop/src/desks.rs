@@ -119,7 +119,7 @@ pub fn overlay(s: &State) -> Option<El> {
     if matches.is_empty() {
         list = list.child(el().px(8.0).py(10.0).child(ui::muted("no worktrees")));
     }
-    let list = list.scroll(Default::default()).max_h(380.0);
+    let list = ui::bar(list.scroll(Default::default()).max_h(380.0));
 
     Some(
         ui::floating("desks-picker")

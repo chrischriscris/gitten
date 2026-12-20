@@ -279,7 +279,7 @@ fn commit_list(s: &State) -> El {
             tx.live_only();
         })
         .child(list);
-    viewport
+    ui::bar(viewport)
 }
 
 fn commit_row(s: &State, shown: usize) -> El {
@@ -549,7 +549,7 @@ fn detail_rail(s: &State) -> El {
         .min_h(0.0)
         .scroll(Default::default())
         .child(content);
-    rail = rail.child(scroll);
+    rail = rail.child(ui::bar(scroll));
 
     let actions = row()
         .key("commit-actions")
