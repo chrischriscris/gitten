@@ -58,9 +58,16 @@ pub struct Model {
     pub registry: Registry,
     pub ctx: Ctx,
     pub sections: Vec<SettingSection>,
-    /// Index into the visible, enabled rows (`visible`); what the
-    /// keyboard acts on.
+    /// Index into the visible rows (`visible`); what the keyboard
+    /// acts on.
     pub selected: usize,
+    /// Whether the keyboard has moved that selection (j/k, arrows,
+    /// top/bottom). Until it has, the selected row is drawn at rest
+    /// like every other row: a fill at rest reads as a hover the
+    /// mouse never made. A mouse press on a row or a control does
+    /// not set it; opening Settings and picking a section with the
+    /// mouse clear it.
+    pub keyboard_moved: bool,
     /// The dropdown row whose menu is open, by setting id.
     pub open_menu: Option<String>,
     /// The mode groups the Shortcuts section draws.
@@ -77,15 +84,23 @@ impl Default for Model {
             section: 0,
             search: TextEdit::new(""),
             registry: Registry::builtin(),
-            // This window draws one presentation and copies with the
-            // platform's ⌘C; the rows for both say so (see `Ctx`).
+            // This window draws one presentation, copies with the
+            // platform's ⌘C, truncates long lines, scrolls in pixels
+            // under the platform's own bar, and keeps fixed rails:
+            // those rows are not built here at all (the registry's
+            // `Ctx` gates each one). It does draw in the host's font.
             ctx: Ctx {
                 presentations_live: false,
                 copy_on_select_live: false,
+                wrap_live: false,
+                scrolling_live: false,
+                sidebar_live: false,
+                font_live: true,
                 ..Ctx::default()
             },
             sections: Vec::new(),
             selected: 0,
+            keyboard_moved: false,
             open_menu: None,
             groups: Vec::new(),
             drafts: HashMap::new(),
@@ -112,6 +127,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
 pub fn prepare(s: &mut State) {
     s.settings.search = TextEdit::new("");
     s.settings.selected = 0;
+    s.settings.keyboard_moved = false;
     s.settings.open_menu = None;
     rebuild(s);
     if s.settings.section >= s.settings.sections.len() {
@@ -243,6 +259,9 @@ fn apply_value(s: &mut State, id: &str, value: Value) {
     if id == "theme" {
         crate::tokens::use_theme(&s.host.theme);
     }
+    if id == "font_family" || id == "font_size" {
+        crate::tokens::use_font(&s.host.font);
+    }
     if DIFF_IDS.contains(&id) && s.diff.is_some() {
         s.diff = None;
         s.show_current_file();
@@ -312,13 +331,11 @@ fn visible(s: &State) -> Vec<(usize, usize)> {
     out
 }
 
-/// The visible rows the keyboard can land on: disabled rows are drawn
-/// with their reason and skipped, the way a menu skips what it cannot do.
+/// The visible rows the keyboard can land on. Every built row can be
+/// touched here: rows this client cannot draw are not built (the
+/// registry's `Ctx` gate), so there is no disabled row to skip.
 fn selectable(s: &State) -> Vec<(usize, usize)> {
     visible(s)
-        .into_iter()
-        .filter(|&(si, ri)| s.settings.sections[si].rows[ri].enabled())
-        .collect()
 }
 
 fn selected_row(s: &State) -> Option<(usize, usize)> {
@@ -372,13 +389,23 @@ fn settings_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     match name {
         "view.down" => move_selection(s, 1),
         "view.up" => move_selection(s, -1),
-        "view.top" => s.settings.selected = 0,
+        "view.top" => {
+            s.settings.selected = 0;
+            s.settings.keyboard_moved = true;
+        }
         "view.bottom" => {
             let n = selectable(s).len();
             s.settings.selected = n.saturating_sub(1);
+            s.settings.keyboard_moved = true;
         }
-        "view.left" => step_selected(s, -1),
-        "view.right" | "settings.apply" => step_selected(s, 1),
+        "view.left" => {
+            s.settings.keyboard_moved = true;
+            step_selected(s, -1)
+        }
+        "view.right" | "settings.apply" => {
+            s.settings.keyboard_moved = true;
+            step_selected(s, 1)
+        }
         "back" | "settings" => close(s),
         _ => return false,
     }
@@ -392,6 +419,7 @@ fn move_selection(s: &mut State, delta: i32) {
         return;
     }
     let current = s.settings.selected.min(n - 1) as i32;
+    s.settings.keyboard_moved = true;
     s.settings.selected = (current + delta).clamp(0, n as i32 - 1) as usize;
 }
 
@@ -450,15 +478,19 @@ fn nav(s: &State) -> El {
                 })
                 .hover_fill(t::row_on())
                 .focusable(true)
+                .focus_ring(2.0, -2.0, t::accent())
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.settings.section = i;
                     s.settings.search = TextEdit::new("");
                     s.settings.selected = 0;
+                    s.settings.keyboard_moved = false;
                     s.settings.open_menu = None;
                     // The keyboard belongs to the rows now, not the
                     // search field the click came from: focus the row
-                    // just pressed so j/k move instead of typing.
-                    tx.focus(format!("settings-nav-{nav_id}"), true);
+                    // just pressed so j/k move instead of typing —
+                    // without its ring, because a mouse press draws
+                    // none (the ring is for the keyboard only).
+                    tx.focus(format!("settings-nav-{nav_id}"), false);
                 })
                 .child(ui::words(
                     section.title.to_string(),
@@ -510,16 +542,26 @@ fn nav(s: &State) -> El {
         .py(12.0)
         .gap(10.0)
         .child(
-            Button::new("settings-back", "← Back")
-                .ghost()
-                .build()
-                .on_press(|s: &mut State, _tx: &mut Tx| close(s)),
+            // Left-aligned like the nav items under it, at their
+            // height and padding, not a centred button in the rail.
+            row()
+                .key("settings-back")
+                .w_full()
+                .h(30.0)
+                .px(10.0)
+                .items_center()
+                .radius(t::RADIUS_ROW)
+                .hover_fill(t::row_on())
+                .focusable(true)
+                .focus_ring(2.0, -2.0, t::accent())
+                .on_press(|s: &mut State, _tx: &mut Tx| close(s))
+                .child(ui::words("← Back to app", t::ui(), t::idle())),
         )
         .child(search)
         .child(el().w_full().child(list))
         .child(ui::spring())
         .child(ui::words(
-            "changes save to gitten.toml",
+            "Changes save to gitten.toml",
             t::small(),
             t::muted(),
         ))
@@ -586,10 +628,12 @@ fn content(s: &State) -> El {
         .h_full()
         .child(
             el().w_full().px(24.0).pt(20.0).pb(14.0).child(
-                col()
-                    .gap(3.0)
-                    .child(ui::words(title, t::heading(), t::text_strong()))
-                    .child(ui::words(desc, t::caption(), t::muted())),
+                el().w_full().max_w(t::SETTINGS_CONTENT_W).child(
+                    col()
+                        .gap(3.0)
+                        .child(ui::words(title, t::heading(), t::text_strong()))
+                        .child(ui::words(desc, t::caption(), t::muted())),
+                ),
             ),
         )
         .child(
@@ -602,7 +646,13 @@ fn content(s: &State) -> El {
                         .w_full()
                         .h_full()
                         .scroll(Default::default())
-                        .child(el().w_full().px(24.0).pb(32.0).child(col_content)),
+                        .child(
+                            el().w_full().px(24.0).pb(32.0).child(
+                                el().w_full()
+                                    .max_w(t::SETTINGS_CONTENT_W)
+                                    .child(col_content),
+                            ),
+                        ),
                 )),
         )
 }
@@ -616,36 +666,29 @@ fn card(s: &State, section_id: &str, rows: &[(usize, usize)]) -> El {
             card = card.child(el().h(1.0).mx(16.0).fill(t::line_row()));
         }
         let flat = selectable.iter().position(|p| *p == (si, ri));
-        let selected = flat == Some(s.settings.selected);
+        // The fill is the keyboard's selection, shown only once the
+        // keyboard has moved it (see `Model::keyboard_moved`).
+        let selected = s.settings.keyboard_moved && flat == Some(s.settings.selected);
         card = card.child(setting_row(s, si, ri, selected));
     }
     card
 }
 
-/// One row of a card: label and description left, the control right, and
-/// — when the row cannot be touched here — the reason under the
-/// description, in the warning ink, because "dimmed" alone never taught
-/// anyone anything.
+/// One row of a card: label and description left, the control right.
+/// The row itself is focusable, with the keyboard-only inset ring,
+/// so Tab can land on it; a mouse press focuses it without a ring.
 fn setting_row(s: &State, si: usize, ri: usize, selected: bool) -> El {
     let setting = &s.settings.sections[si].rows[ri];
-    let enabled = setting.enabled();
-    let mut left = col()
+    let left = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
         .child(ui::words(
             setting.label.to_string(),
             t::ui_strong(),
-            if enabled {
-                t::text_strong()
-            } else {
-                t::muted()
-            },
+            t::text_strong(),
         ))
         .child(ui::words(setting.desc.to_string(), t::caption(), t::muted()).wrap());
-    if let Some(reason) = &setting.off {
-        left = left.child(ui::words(reason.clone(), t::small(), t::warn()));
-    }
     row()
         .key(format!("setting-{}", setting.id))
         .w_full()
@@ -659,6 +702,9 @@ fn setting_row(s: &State, si: usize, ri: usize, selected: bool) -> El {
             rune::Color::TRANSPARENT
         })
         .hover_fill(t::row_on())
+        .focusable(true)
+        .focus_ring(2.0, -2.0, t::accent())
+        .focus_ring_radius(t::RADIUS_ROW)
         .child(left)
         .child(control(s, setting))
 }
@@ -686,7 +732,6 @@ fn segmented_sized(options: &[String]) -> bool {
 }
 
 fn control(s: &State, row: &SettingRow) -> El {
-    let enabled = row.enabled();
     let id = row.id.clone();
     match &row.kind {
         Kind::Toggle => {
@@ -694,7 +739,7 @@ fn control(s: &State, row: &SettingRow) -> El {
             ui::switch(
                 &format!("setting-{id}-switch"),
                 on,
-                enabled,
+                true,
                 move |s: &mut State| apply_value(s, &id, Value::Bool(!on)),
             )
         }
@@ -709,7 +754,7 @@ fn control(s: &State, row: &SettingRow) -> El {
                     &format!("setting-{id}"),
                     &refs,
                     selected,
-                    enabled,
+                    true,
                     move |s: &mut State, i: usize| {
                         if let Some(choice) = all.get(i) {
                             apply_value(s, &id, Value::Choice(choice.clone()));
@@ -726,32 +771,22 @@ fn control(s: &State, row: &SettingRow) -> El {
 }
 
 /// The stepped number: − and + around the value, one `stepped` notch at
-/// a time, clamped at the band. A disabled stepper is drawn unavailable
-/// with its reason on hover, like every other inert control here.
+/// a time, clamped at the band. The buttons carry the keyboard-only
+/// inset ring from `ui::Button`, like every control on this screen.
 fn stepper(setting: &SettingRow) -> El {
     let id = setting.id.clone();
-    let dec = Button::new(format!("setting-{id}-dec"), "−");
-    let dec = if setting.enabled() {
-        let id = id.clone();
-        let stepped_row = setting.clone();
-        dec.build().on_press(move |s: &mut State, _tx: &mut Tx| {
-            apply_value(s, &id, stepped(&stepped_row, -1))
-        })
-    } else {
-        dec.unavailable(setting.off.clone().unwrap_or_default())
-            .build()
-    };
-    let inc = Button::new(format!("setting-{id}-inc"), "+");
-    let inc = if setting.enabled() {
-        let id = id.clone();
-        let stepped_row = setting.clone();
-        inc.build().on_press(move |s: &mut State, _tx: &mut Tx| {
-            apply_value(s, &id, stepped(&stepped_row, 1))
-        })
-    } else {
-        inc.unavailable(setting.off.clone().unwrap_or_default())
-            .build()
-    };
+    let dec_id = id.clone();
+    let dec_row = setting.clone();
+    let dec = Button::new(format!("setting-{id}-dec"), "−")
+        .build()
+        .on_press(move |s: &mut State, _tx: &mut Tx| {
+            apply_value(s, &dec_id, stepped(&dec_row, -1))
+        });
+    let inc_id = id.clone();
+    let inc_row = setting.clone();
+    let inc = Button::new(format!("setting-{id}-inc"), "+")
+        .build()
+        .on_press(move |s: &mut State, _tx: &mut Tx| apply_value(s, &inc_id, stepped(&inc_row, 1)));
     row()
         .key(format!("setting-{id}-stepper"))
         .gap(6.0)
@@ -761,15 +796,7 @@ fn stepper(setting: &SettingRow) -> El {
             el().w(48.0)
                 .items_center()
                 .justify_center()
-                .child(ui::words(
-                    value_text(setting),
-                    t::ui(),
-                    if setting.enabled() {
-                        t::text_strong()
-                    } else {
-                        t::muted()
-                    },
-                )),
+                .child(ui::words(value_text(setting), t::ui(), t::text_strong())),
         )
         .child(inc)
 }
@@ -835,7 +862,7 @@ fn text_row(s: &State, setting: &SettingRow) -> El {
 fn dropdown_trigger(setting: &SettingRow) -> El {
     let id = setting.id.clone();
     let current = setting.value.as_choice().unwrap_or_default();
-    let mut trigger = row()
+    row()
         .key(format!("setting-{id}-menu"))
         .h(t::BUTTON_H)
         .px(11.0)
@@ -848,29 +875,16 @@ fn dropdown_trigger(setting: &SettingRow) -> El {
         .press_scale(t::motion::PRESS_SCALE_WIDE)
         .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
         .border(1.0, t::line_control())
-        .focusable(setting.enabled())
-        .focus_ring(2.0, 1.0, t::accent())
-        .child(ui::words(
-            titled(current),
-            t::ui(),
-            if setting.enabled() {
-                t::text()
-            } else {
-                t::muted()
-            },
-        ))
-        .child(icon(&ICON_CHEVRON, 12.0).color(t::muted()));
-    if setting.enabled() {
-        trigger = trigger.on_press(move |s: &mut State, _tx: &mut Tx| {
+        .focusable(true)
+        .focus_ring(2.0, -2.0, t::accent())
+        .on_press(move |s: &mut State, _tx: &mut Tx| {
             s.settings.open_menu = match &s.settings.open_menu {
                 Some(open) if open == &id => None,
                 _ => Some(id.clone()),
             };
-        });
-    } else {
-        trigger = trigger.layer_opacity(0.45);
-    }
-    trigger
+        })
+        .child(ui::words(titled(current), t::ui(), t::text()))
+        .child(icon(&ICON_CHEVRON, 12.0).color(t::muted()))
 }
 
 /// The open dropdown: a floating card under its trigger, one row per
@@ -911,6 +925,7 @@ fn dropdown(s: &State) -> Option<El> {
                 })
                 .hover_fill(t::row_on())
                 .focusable(true)
+                .focus_ring(2.0, -2.0, t::accent())
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
                     apply_value(s, &id, Value::Choice(option.clone()));
                     s.settings.open_menu = None;

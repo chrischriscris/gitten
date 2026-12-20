@@ -13,7 +13,7 @@ use std::cell::Cell;
 
 use gitten_core::theme::{Rgb, Theme, mix, readable};
 use rune::Color;
-use rune::tok::TextStyle;
+use rune::tok::{Family, TextStyle};
 
 fn hex(rgb: Rgb) -> Color {
     Color::srgb(rgb)
@@ -446,6 +446,50 @@ pub fn use_theme(theme: &Theme) {
     PALETTE.with(|p| p.set(Palette::of(theme)));
 }
 
+/// The host's face for code, as the mono styles below draw it: a family
+/// and a point size. Set from the host when the window opens and when
+/// the Font rows change it, the way [`use_theme`] is — before that the
+/// mono slot at the design size, so a style read outside a window
+/// draws as it always did.
+#[derive(Clone, Copy)]
+struct Face {
+    size: f32,
+    family: Family,
+}
+
+thread_local! {
+    static FACE: Cell<Face> = const {
+        Cell::new(Face {
+            size: 12.5,
+            family: Family::Mono,
+        })
+    };
+}
+
+/// Points the mono styles at `font`: code in the diff views at its
+/// size, paths and shas in its family at their own design sizes (the
+/// row says "family for code" and "point size for code"; the chrome
+/// keep theirs). An empty family or a size that is not a size keeps
+/// the shape already set, rather than pointing the window at nothing.
+pub fn use_font(font: &gitten_core::font::Font) {
+    let family = font.family.trim();
+    let size = font.size;
+    FACE.with(|f| {
+        let mut face = f.get();
+        if !family.is_empty() {
+            face.family = Family::intern(family);
+        }
+        if size.is_finite() && size > 0.0 {
+            face.size = size;
+        }
+        f.set(face);
+    });
+}
+
+fn face() -> Face {
+    FACE.with(Cell::get)
+}
+
 // ------------------------------------------------------------------ motion
 
 /// What moves, and on which of Rune's springs and curves. Every motion here
@@ -548,6 +592,9 @@ pub const RAIL_LEFT_W: f32 = 264.0;
 pub const RAIL_RIGHT_W: f32 = 330.0;
 /// The Settings screen's section column.
 pub const SETTINGS_NAV_W: f32 = 240.0;
+/// The Settings screen's content column at its widest: title,
+/// description and cards, left-aligned in whatever room is left.
+pub const SETTINGS_CONTENT_W: f32 = 720.0;
 /// A settings switch's track and thumb: the thumb travels `SWITCH_W` minus
 /// thumb and insets between its two ends.
 pub const SWITCH_W: f32 = 38.0;
@@ -589,17 +636,22 @@ pub fn title() -> TextStyle {
 pub fn heading() -> TextStyle {
     TextStyle::new(15.0, 600.0)
 }
-/// Paths, shas and anything git spells.
+/// Paths, shas and anything git spells: the host's family (see
+/// [`use_font`]) at the design size.
 pub fn mono() -> TextStyle {
-    TextStyle::new(12.5, 400.0).mono()
+    TextStyle::new(12.5, 400.0).family(face().family)
 }
 /// `mono` at caption size, for chips and sha columns.
 pub fn mono_small() -> TextStyle {
-    TextStyle::new(12.0, 400.0).mono()
+    TextStyle::new(12.0, 400.0).family(face().family)
 }
-/// One diff line: mono at the line's own height.
+/// One diff line: the host's family at the host's point size, at the
+/// line's own height.
 pub fn code() -> TextStyle {
-    TextStyle::new(12.5, 400.0).mono().lh(LINE_H)
+    let face = face();
+    TextStyle::new(face.size, 400.0)
+        .family(face.family)
+        .lh(LINE_H)
 }
 /// A keycap's glyph.
 pub fn key() -> TextStyle {
@@ -681,6 +733,25 @@ mod tests {
                 "{name}: {got:06x} is not the canvas's {want:06x}"
             );
         }
+    }
+
+    /// The Font rows are live: `code()` takes the host's family and
+    /// point size, `mono()` its family at the design size.
+    #[test]
+    fn code_reads_the_hosts_font() {
+        let font = gitten_core::font::Font {
+            family: "Menlo".into(),
+            size: 18.0,
+            monospaced: true,
+            advance: 0.602,
+        };
+        use_font(&font);
+        assert_eq!(code().size, 18.0);
+        assert_eq!(code().family, Family::intern("Menlo"));
+        assert_eq!(mono().size, 12.5);
+        assert_eq!(mono().family, Family::intern("Menlo"));
+        assert_eq!(mono_small().family, Family::intern("Menlo"));
+        assert_eq!(code().line_height, LINE_H);
     }
 
     #[test]

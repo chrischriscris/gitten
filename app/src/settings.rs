@@ -12,9 +12,12 @@
 //!
 //! What draws the rows is a client's business (the desktop window's
 //! Settings screen today). What a row *is* — label, one-line description,
-//! kind, current value, and whether touching it does anything here, with
-//! the reason when it does not — is decided here, once, from the live
-//! host. Building the rows is a snapshot: a client rebuilds when it opens
+//! kind, current value, and whether this client draws it at all are
+//! decided here, once, from the live host and the client's [`Ctx`]. A
+//! row a client cannot draw is not built for it: no disabled row with a
+//! reason, because the terminal drawing it live and the window not
+//! drawing it at all are both honoured by the same registry, and a
+//! panel that shows a knob it cannot turn is a lie in either client. Building the rows is a snapshot: a client rebuilds when it opens
 //! the panel and after every `apply`, never per frame.
 //!
 //! # Applying
@@ -141,8 +144,9 @@ pub enum Kind {
 }
 
 /// One row of the panel: what it edits, what it is called, what it holds,
-/// one line saying what the knob does — and, when touching it does
-/// nothing in this client, the reason, stated rather than the row hidden.
+/// and one line saying what the knob does. A row a client does not
+/// draw (see `Def::show`) is never built, so every row here can be
+/// touched in the client that built it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     /// The stable identity `apply` takes. A label may be reworded; an id
@@ -152,14 +156,6 @@ pub struct Row {
     pub desc: &'static str,
     pub kind: Kind,
     pub value: Value,
-    /// `Some(reason)` when the row is drawn but cannot be touched here.
-    pub off: Option<String>,
-}
-
-impl Row {
-    pub fn enabled(&self) -> bool {
-        self.off.is_none()
-    }
 }
 
 /// One group of rows, under a heading.
@@ -172,22 +168,43 @@ pub struct Section {
 }
 
 /// What a client's world adds to the registry's own knowledge: the names
-/// of the diff presentations this client knows, and whether the two
-/// client-shaped facts a row's `off` reason depends on hold here. A
-/// client with no settings screen never builds a `Ctx`; a second one
-/// fills in its own answers rather than forking the registry.
+/// of the diff presentations this client knows, and whether the
+/// client-shaped facts a row's visibility depends on hold here — this
+/// client draws more than one presentation, copies on a finished drag,
+/// wraps long lines, scrolls by counted rows, sizes its sidebar by
+/// share, draws in the host's font. A client with no settings screen
+/// never builds a `Ctx`; a second one fills in its own answers rather
+/// than forking the registry. The default is the fully capable client,
+/// every row built, which is what the registry tests build against; a
+/// real client sets the facts it cannot honour to false, and the rows
+/// those facts gate are absent from its panel rather than drawn off.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ctx {
     /// The presentation names `diff.layout` may hold, in picker order.
     pub layouts: Vec<String>,
     /// Whether this client draws more than one presentation. Where it
-    /// draws one, the Layout row states that instead of offering a choice
-    /// with no effect.
+    /// draws one, `layout` has no choice to offer and its row is not built.
     pub presentations_live: bool,
     /// Whether a completed drag copies in this client. The terminal's
     /// selection machinery does; a window with the platform's own ⌘C does
-    /// not, and its row says so.
+    /// not, and its row is not built.
     pub copy_on_select_live: bool,
+    /// Whether this client wraps a line too wide for the window. A
+    /// client that truncates long lines, as the desktop window does,
+    /// has no wrap policy to choose and does not build the row.
+    pub wrap_live: bool,
+    /// Whether this client's lists scroll by counted rows and margins
+    /// (`scroll`, `scrolloff`) and draw the host's scrollbar. A
+    /// pixel-scrolled window, whose bar and edge behaviour are the
+    /// platform's, does not build those rows.
+    pub scrolling_live: bool,
+    /// Whether this client sizes its left column by the host's sidebar
+    /// share. A window with fixed rails does not build the row.
+    pub sidebar_live: bool,
+    /// Whether this client draws text in the host's font. A terminal
+    /// owns its own type and does not build these rows; the desktop
+    /// window reads them live into its code style.
+    pub font_live: bool,
 }
 
 impl Default for Ctx {
@@ -196,6 +213,10 @@ impl Default for Ctx {
             layouts: vec!["unified".into(), "split".into()],
             presentations_live: true,
             copy_on_select_live: true,
+            wrap_live: true,
+            scrolling_live: true,
+            sidebar_live: true,
+            font_live: true,
         }
     }
 }
@@ -224,8 +245,11 @@ pub struct Def {
     pub set: fn(&mut Host, &Value) -> Result<(), String>,
     /// Where the value is saved: `(section, key)` in `gitten.toml`.
     pub save: (&'static str, &'static str),
-    /// Why the row cannot be touched in this client, when it cannot.
-    pub off: Option<fn(&Ctx) -> Option<String>>,
+    /// Whether a client draws this row at all, from its [`Ctx`]: `None`
+    /// means every client that builds rows draws it, `Some(f)` only a
+    /// client whose answer is true. A row not drawn is not built (see
+    /// [`Registry::build`]), never drawn disabled with a reason.
+    pub show: Option<fn(&Ctx) -> bool>,
 }
 
 struct SectionDef {
@@ -255,15 +279,15 @@ impl Registry {
             sections: Vec::new(),
             defs: Vec::new(),
         };
-        r.section("shortcuts", "Shortcuts", "keys and the commands they run");
+        r.section("shortcuts", "Shortcuts", "Keys and the commands they run");
 
         r.defs.push(Def {
             section: "general",
             section_title: "General",
-            section_desc: "how the window behaves",
+            section_desc: "How the window behaves",
             id: "motion",
             label: "Motion",
-            desc: "travel to a new place, or land at once",
+            desc: "Travel to a new place, or land at once",
             kind: |_, _| Kind::Choice(Motion::ALL.iter().map(|m| m.name().into()).collect()),
             get: |h| Value::Choice(h.motion.name().into()),
             set: |h, v| match v.as_choice().and_then(Motion::from_name) {
@@ -274,15 +298,15 @@ impl Registry {
                 None => Err("motion must be system, full or off".into()),
             },
             save: ("view", "motion"),
-            off: None,
+            show: None,
         });
         r.defs.push(Def {
             section: "general",
             section_title: "General",
-            section_desc: "how the window behaves",
+            section_desc: "How the window behaves",
             id: "copy_on_select",
             label: "Copy on select",
-            desc: "a finished drag puts the selection on the clipboard",
+            desc: "A finished drag puts the selection on the clipboard",
             kind: |_, _| Kind::Toggle,
             get: |h| Value::Bool(h.mouse.copy_on_select),
             set: |h, v| {
@@ -292,19 +316,16 @@ impl Registry {
                 Ok(())
             },
             save: ("mouse", "copy_on_select"),
-            off: Some(|ctx| {
-                (!ctx.copy_on_select_live)
-                    .then(|| "the terminal copies — this window uses ⌘C".into())
-            }),
+            show: Some(|ctx| ctx.copy_on_select_live),
         });
 
         r.defs.push(Def {
             section: "appearance",
             section_title: "Appearance",
-            section_desc: "theme and type",
+            section_desc: "Theme and type",
             id: "theme",
             label: "Theme",
-            desc: "the palette the window reads",
+            desc: "The palette the window reads",
             kind: |h, _| Kind::Choice(h.themes.names().into_iter().map(Into::into).collect()),
             get: |h| Value::Choice(h.theme.name.clone()),
             set: |h, v| {
@@ -315,15 +336,15 @@ impl Registry {
                 }
             },
             save: ("theme", "name"),
-            off: None,
+            show: None,
         });
         r.defs.push(Def {
             section: "appearance",
             section_title: "Appearance",
-            section_desc: "theme and type",
+            section_desc: "Theme and type",
             id: "font_family",
             label: "Font",
-            desc: "family for code",
+            desc: "Family for code",
             kind: |h, _| {
                 let mut names = vec![h.font.family.clone()];
                 for known in ["JetBrainsMono Nerd Font Mono", "Menlo"] {
@@ -345,15 +366,15 @@ impl Registry {
                 }
             },
             save: ("font", "family"),
-            off: None,
+            show: Some(|ctx| ctx.font_live),
         });
         r.defs.push(Def {
             section: "appearance",
             section_title: "Appearance",
-            section_desc: "theme and type",
+            section_desc: "Theme and type",
             id: "font_size",
             label: "Font size",
-            desc: "point size for code",
+            desc: "Point size for code",
             kind: |_, _| Kind::Number {
                 min: 4.0,
                 max: 96.0,
@@ -365,16 +386,16 @@ impl Registry {
                 Ok(())
             },
             save: ("font", "size"),
-            off: None,
+            show: Some(|ctx| ctx.font_live),
         });
 
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "layout",
             label: "Layout",
-            desc: "unified, or side by side",
+            desc: "Unified, or side by side",
             kind: |_, ctx| Kind::Choice(ctx.layouts.clone()),
             get: |h| Value::Choice(h.layout.clone()),
             set: |h, v| {
@@ -388,17 +409,15 @@ impl Registry {
                 }
             },
             save: ("diff", "layout"),
-            off: Some(|ctx| {
-                (!ctx.presentations_live).then(|| "one presentation in this window".into())
-            }),
+            show: Some(|ctx| ctx.presentations_live),
         });
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "wrap",
             label: "Wrap",
-            desc: "where a line too wide for the window breaks",
+            desc: "Where a line too wide for the window breaks",
             kind: |h, _| Kind::Choice(h.wrap.names().into_iter().map(Into::into).collect()),
             get: |h| Value::Choice(h.wrap.selected().into()),
             set: |h, v| {
@@ -409,15 +428,15 @@ impl Registry {
                 }
             },
             save: ("diff", "wrap"),
-            off: None,
+            show: Some(|ctx| ctx.wrap_live),
         });
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "algorithm",
             label: "Algorithm",
-            desc: "which lines correspond",
+            desc: "Which lines correspond",
             kind: |h, _| Kind::Choice(h.differ.names().into_iter().map(Into::into).collect()),
             get: |h| Value::Choice(h.differ.selected().into()),
             set: |h, v| {
@@ -428,15 +447,15 @@ impl Registry {
                 }
             },
             save: ("diff", "algorithm"),
-            off: None,
+            show: None,
         });
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "whitespace",
             label: "Whitespace",
-            desc: "how much of it has to match",
+            desc: "How much of it has to match",
             kind: |_, _| Kind::Choice(Whitespace::ALL.iter().map(|w| w.name().into()).collect()),
             get: |h| Value::Choice(h.differ.whitespace.name().into()),
             set: |h, v| match v.as_choice().and_then(Whitespace::from_name) {
@@ -447,15 +466,15 @@ impl Registry {
                 None => Err("whitespace must be one of exact, trailing, change, all".into()),
             },
             save: ("diff", "whitespace"),
-            off: None,
+            show: None,
         });
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "context",
             label: "Context",
-            desc: "unchanged lines around each hunk",
+            desc: "Unchanged lines around each hunk",
             kind: |_, _| Kind::Number {
                 min: 0.0,
                 max: 100.0,
@@ -467,15 +486,15 @@ impl Registry {
                 Ok(())
             },
             save: ("diff", "context"),
-            off: None,
+            show: None,
         });
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "moves",
             label: "Moved blocks",
-            desc: "shortest block reported as moved; 0 is off",
+            desc: "Shortest block reported as moved; 0 is off",
             kind: |_, _| Kind::Number {
                 min: 0.0,
                 max: 1000.0,
@@ -487,15 +506,15 @@ impl Registry {
                 Ok(())
             },
             save: ("diff", "moves"),
-            off: None,
+            show: None,
         });
         r.defs.push(Def {
             section: "diff",
             section_title: "Diff",
-            section_desc: "how a change is read and drawn",
+            section_desc: "How a change is read and drawn",
             id: "indent_heuristic",
             label: "Indent heuristic",
-            desc: "slide hunk edges by indentation, as git does",
+            desc: "Slide hunk edges by indentation, as git does",
             kind: |_, _| Kind::Toggle,
             get: |h| Value::Bool(h.differ.indent_heuristic),
             set: |h, v| {
@@ -505,16 +524,16 @@ impl Registry {
                 Ok(())
             },
             save: ("diff", "indent_heuristic"),
-            off: None,
+            show: None,
         });
 
         r.defs.push(Def {
             section: "scrolling",
             section_title: "Scrolling",
-            section_desc: "how far a scroll goes, and its margins",
+            section_desc: "How far a scroll goes, and its margins",
             id: "scroll",
             label: "Scroll",
-            desc: "rows per notch of the wheel",
+            desc: "Rows per notch of the wheel",
             kind: |_, _| Kind::Number {
                 min: 1.0,
                 max: 100.0,
@@ -526,15 +545,15 @@ impl Registry {
                 Ok(())
             },
             save: ("view", "scroll"),
-            off: None,
+            show: Some(|ctx| ctx.scrolling_live),
         });
         r.defs.push(Def {
             section: "scrolling",
             section_title: "Scrolling",
-            section_desc: "how far a scroll goes, and its margins",
+            section_desc: "How far a scroll goes, and its margins",
             id: "scrolloff",
             label: "Scrolloff",
-            desc: "lead the cursor keeps at the edge; 0 reaches it",
+            desc: "Lead the cursor keeps at the edge; 0 reaches it",
             kind: |_, _| Kind::Number {
                 min: 0.0,
                 max: 50.0,
@@ -546,15 +565,15 @@ impl Registry {
                 Ok(())
             },
             save: ("view", "scrolloff"),
-            off: None,
+            show: Some(|ctx| ctx.scrolling_live),
         });
         r.defs.push(Def {
             section: "scrolling",
             section_title: "Scrolling",
-            section_desc: "how far a scroll goes, and its margins",
+            section_desc: "How far a scroll goes, and its margins",
             id: "scrollbar",
             label: "Scrollbar",
-            desc: "drawn beside a list too long to fit",
+            desc: "Drawn beside a list too long to fit",
             kind: |_, _| Kind::Toggle,
             get: |h| Value::Bool(h.view.scrollbar),
             set: |h, v| {
@@ -564,15 +583,15 @@ impl Registry {
                 Ok(())
             },
             save: ("view", "scrollbar"),
-            off: None,
+            show: Some(|ctx| ctx.scrolling_live),
         });
         r.defs.push(Def {
             section: "scrolling",
             section_title: "Scrolling",
-            section_desc: "how far a scroll goes, and its margins",
+            section_desc: "How far a scroll goes, and its margins",
             id: "sidebar",
             label: "Sidebar width",
-            desc: "the left column's share of the window",
+            desc: "The left column's share of the window",
             kind: |_, _| Kind::Number {
                 min: 0.2,
                 max: 0.5,
@@ -584,7 +603,7 @@ impl Registry {
                 Ok(())
             },
             save: ("view", "sidebar"),
-            off: None,
+            show: Some(|ctx| ctx.sidebar_live),
         });
 
         // The sections arrive with their first definition, then take the
@@ -636,15 +655,23 @@ impl Registry {
     /// Every section with its rows spelled from the live host: the value
     /// each knob holds now, and the choices its registry holds now. A
     /// snapshot — rebuild it when the host or the registries change, not
-    /// per frame.
+    /// per frame. Rows the client's [`Ctx`] does not draw (see
+    /// [`Def::show`]) are absent, and a section those rows emptied is
+    /// absent too; Shortcuts, which never held rows, stays.
     pub fn build(&self, host: &Host, ctx: &Ctx) -> Vec<Section> {
         self.sections
             .iter()
-            .map(|s| {
-                let mut rows: Vec<Row> = self
+            .filter_map(|s| {
+                let defs: Vec<&Def> = self
                     .defs
                     .iter()
-                    .filter(|d| d.section == s.id)
+                    .filter(|d| d.section == s.id && d.show.map(|f| f(ctx)).unwrap_or(true))
+                    .collect();
+                if defs.is_empty() && self.defs.iter().any(|d| d.section == s.id) {
+                    return None;
+                }
+                let mut rows: Vec<Row> = defs
+                    .into_iter()
                     .map(|def| {
                         let mut kind = (def.kind)(host, ctx);
                         let value = (def.get)(host);
@@ -660,7 +687,6 @@ impl Registry {
                             desc: def.desc,
                             kind,
                             value,
-                            off: def.off.and_then(|f| f(ctx)),
                         }
                     })
                     .collect();
@@ -668,12 +694,12 @@ impl Registry {
                 // rows in definition order, which registration order
                 // already is; `rows` needs no sort.
                 rows.dedup_by(|a, b| a.id == b.id);
-                Section {
+                Some(Section {
                     id: s.id,
                     title: s.title,
                     desc: s.desc,
                     rows,
-                }
+                })
             })
             .collect()
     }
@@ -973,23 +999,51 @@ mod tests {
     }
 
     #[test]
-    fn a_row_can_be_off_with_its_reason() {
+    fn a_client_that_cannot_draw_a_row_does_not_get_it() {
         let reg = Registry::builtin();
+        // A client shaped like the desktop window: one presentation,
+        // the platform's own copy and scrolling, fixed rails, long
+        // lines truncated — and the host's font in its code.
         let ctx = Ctx {
             presentations_live: false,
             copy_on_select_live: false,
+            wrap_live: false,
+            scrolling_live: false,
+            sidebar_live: false,
             ..Ctx::default()
         };
         let sections = reg.build(&Host::new(), &ctx);
-        let layout = row(&sections, "layout");
-        assert!(!layout.enabled());
-        assert_eq!(
-            layout.off.as_deref(),
-            Some("one presentation in this window")
-        );
-        let copy = row(&sections, "copy_on_select");
-        assert!(!copy.enabled() && copy.off.is_some());
-        assert!(row(&sections, "motion").enabled());
+        let ids: Vec<&str> = sections
+            .iter()
+            .flat_map(|s| s.rows.iter().map(|r| r.id.as_str()))
+            .collect();
+        for absent in [
+            "layout",
+            "copy_on_select",
+            "wrap",
+            "scroll",
+            "scrolloff",
+            "scrollbar",
+            "sidebar",
+        ] {
+            assert!(
+                !ids.contains(&absent),
+                "{absent} was built for a client that cannot draw it"
+            );
+        }
+        for present in ["motion", "theme", "font_family", "font_size", "algorithm"] {
+            assert!(ids.contains(&present), "{present} missing");
+        }
+        // Scrolling held only rows that client cannot draw, so the
+        // section goes with them; Shortcuts holds no rows by design
+        // and stays.
+        let titles: Vec<&str> = sections.iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["General", "Appearance", "Diff", "Shortcuts"]);
+        // The same registry under a client that can draw them — the
+        // terminal's shape — builds every row again: hiding is a
+        // `Ctx` answer, not a deletion.
+        let full = reg.build(&Host::new(), &Ctx::default());
+        assert_eq!(len(&full), 16);
     }
 
     #[test]
@@ -1010,15 +1064,15 @@ mod tests {
         reg.register(Def {
             section: "general",
             section_title: "General",
-            section_desc: "how the window behaves",
+            section_desc: "How the window behaves",
             id: "example_toggle",
             label: "Example toggle",
-            desc: "a knob an extension brought",
+            desc: "A knob an extension brought",
             kind: |_, _| Kind::Toggle,
             get,
             set,
             save: ("view", "scrollbar"),
-            off: None,
+            show: None,
         });
         let mut host = Host::new();
         let sections = reg.build(&host, &Ctx::default());

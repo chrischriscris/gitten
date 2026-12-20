@@ -388,7 +388,9 @@ impl Button {
             .fill(fill)
             .hover_fill(hover)
             .focusable(true)
-            .focus_ring(2.0, 1.0, t::accent())
+            // Keyboard-only, inset like the title-bar tabs: a press
+            // leaves no ring behind it.
+            .focus_ring(2.0, -2.0, t::accent())
             .child(words(self.label, style, fg));
         if self.weight == Weight::Normal {
             let line = if self.halo {
@@ -534,7 +536,8 @@ pub fn segmented_on(
         let pick = pick.clone();
         let mut label = slot(i, item, if on { t::text_strong() } else { t::idle() })
             .radius(t::RADIUS_SEGMENT)
-            .focusable(enabled);
+            .focusable(enabled)
+            .focus_ring(2.0, -2.0, t::accent());
         if enabled {
             label = label.on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i));
         }
@@ -576,7 +579,7 @@ pub fn switch(key: &str, on: bool, enabled: bool, pick: impl Fn(&mut State) + 's
         .press_scale(t::motion::PRESS_SCALE)
         .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
         .focusable(enabled)
-        .focus_ring(2.0, 1.0, t::accent())
+        .focus_ring(2.0, -2.0, t::accent())
         .child(
             el().key(format!("{key}-thumb"))
                 .absolute(x, t::SWITCH_INSET)
@@ -754,10 +757,11 @@ pub static ICON_CLOSE: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4"/></svg>"#,
 );
 
-/// The gear in the title bar, opening Settings.
+/// The gear in the title bar, opening Settings: a cog — an eight-tooth
+/// outline round a centre hole.
 pub static ICON_GEAR: Icon = Icon::svg(
     "gitten-gear",
-    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2.4M8 11.8v2.4M1.8 8h2.4M11.8 8h2.4M3.6 3.6l1.7 1.7M10.7 10.7l1.7 1.7M12.4 3.6l-1.7 1.7M5.3 10.7l-1.7 1.7"/></svg>"#,
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6.17 3.24L6.72 1.42L9.28 1.42L9.83 3.24L10.07 3.34L11.75 2.45L13.55 4.25L12.66 5.93L12.76 6.17L14.58 6.72L14.58 9.28L12.76 9.83L12.66 10.07L13.55 11.75L11.75 13.55L10.07 12.66L9.83 12.76L9.28 14.58L6.72 14.58L6.17 12.76L5.93 12.66L4.25 13.55L2.45 11.75L3.34 10.07L3.24 9.83L1.42 9.28L1.42 6.72L3.24 6.17L3.34 5.93L2.45 4.25L4.25 2.45L5.93 3.34Z"/><circle cx="8" cy="8" r="2.1"/></svg>"#,
 );
 
 /// The filter mark in the worktree picker's field.

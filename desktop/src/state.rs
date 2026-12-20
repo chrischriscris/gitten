@@ -268,6 +268,7 @@ impl State {
         let config_path = configured.config;
         let host = configured.host;
         crate::tokens::use_theme(&host.theme);
+        crate::tokens::use_font(&host.font);
         let repo = configured
             .repo
             .ok_or_else(|| Exit::Failed("gitten-desktop: not a git repository\n".into()))?;
