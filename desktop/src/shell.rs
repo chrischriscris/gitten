@@ -10,7 +10,7 @@ use rune::{Align, Cx, El, Side, Transition, Tx, col, el, icon, row};
 use crate::screens;
 use crate::state::{DeskKind, Screen, State};
 use crate::tokens as t;
-use crate::ui::{self, Button, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
+use crate::ui::{self, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let leading = cx.chrome_insets().leading.max(78.0);
@@ -64,6 +64,11 @@ fn titlebar(s: &State, leading: f32) -> El {
             DeskKind::Mine => ui::dot(t::accent(), 7.0),
             DeskKind::Agent => ui::ring(t::ai(), 7.0),
         };
+        // The close button of a desk this window is not on takes no width at
+        // rest; hovering the tab opens it. Rune has no hover-driven layout,
+        // so the tab reports itself hovered and the width below follows.
+        let hover_path = path.clone();
+        let shown_close = desk.here || s.hovered_desk.as_deref() == Some(path.as_slice());
         let mut tab = row()
             .key(format!("desk:{}", String::from_utf8_lossy(path)))
             .matched(format!("desk:{}", String::from_utf8_lossy(path)))
@@ -76,17 +81,51 @@ fn titlebar(s: &State, leading: f32) -> El {
             .transition_motion(t::motion::OPEN, t::motion::CLOSE)
             .h(t::TAB_H)
             .px(12.0)
-            .gap(7.0)
             .items_center()
             .radius(t::RADIUS_CONTROL)
-            .fill(if on {
-                t::on()
-            } else {
-                rune::Color::TRANSPARENT
-            })
             .hover_fill(t::on())
+            .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
+            .press_scale(t::motion::PRESS_SCALE_WIDE)
+            .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
             .hover_group()
             .focusable(true)
+            .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
+                let changed = if inside {
+                    if s.hovered_desk.as_deref() == Some(hover_path.as_slice()) {
+                        false
+                    } else {
+                        s.hovered_desk = Some(hover_path.clone());
+                        true
+                    }
+                } else if s.hovered_desk.as_deref() == Some(hover_path.as_slice()) {
+                    s.hovered_desk = None;
+                    true
+                } else {
+                    false
+                };
+                if changed {
+                    tx.animated();
+                }
+            });
+        if on {
+            // One pill for the selected tab, matched across tabs so switching
+            // desk slides it there; first child, so it paints behind the
+            // dot, the name and the close button.
+            tab = tab.child(
+                el().key("desk-pill")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(t::RADIUS_CONTROL)
+                    .fill(t::on())
+                    .matched("desk-pill")
+                    .matched_in_place()
+                    .matched_motion(t::motion::SLIDE),
+            );
+        }
+        let mut content = row()
+            .gap(t::TAB_CLOSE_GAP)
+            .items_center()
             .child(mark)
             .child(ui::words(
                 desk.name.clone(),
@@ -96,29 +135,42 @@ fn titlebar(s: &State, leading: f32) -> El {
         if desk.here {
             let changed = s.files.changed();
             if changed > 0 {
-                tab = tab.child(ui::bubble(changed.to_string(), t::key_text()));
+                content = content.child(ui::bubble(changed.to_string(), t::key_text()));
             }
         }
+        tab = tab.child(content);
         if multiple {
             let close_path = path.clone();
-            let mut close = el()
+            let close = el()
                 .key(format!("desk-close-{i}"))
                 .label(format!("Close {}", desk.name))
-                .size(16.0, 16.0)
+                .size(t::TAB_CLOSE_W, t::TAB_CLOSE_W)
                 .items_center()
                 .justify_center()
-                .radius(4.0)
+                .radius(t::RADIUS_KEY)
                 .hover_fill(t::on())
                 .on_press(move |s: &mut State, _tx: &mut Tx| s.close_desk(&close_path))
+                .ml(t::TAB_CLOSE_GAP)
                 .child(
                     icon(&ICON_CLOSE, 10.0)
                         .color(t::muted())
                         .group_color(t::text()),
                 );
-            if !desk.here {
-                close = close.group_opacity(0.0, 1.0);
-            }
-            tab = tab.child(close);
+            // The gap before the button is inside the width that springs, so
+            // a closed button leaves nothing behind it: the tab's right
+            // padding is its left padding again.
+            let close_w = if shown_close {
+                t::TAB_CLOSE_GAP + t::TAB_CLOSE_W
+            } else {
+                0.0
+            };
+            tab = tab.child(
+                el().animated_width(close_w, t::motion::TAB_CLOSE)
+                    .clip_x()
+                    .opacity(if shown_close { 1.0 } else { 0.0 })
+                    .opacity_motion(t::motion::TAB_CLOSE)
+                    .child(close),
+            );
         }
         tabs =
             tabs.child(tab.on_press(move |s: &mut State, _tx: &mut Tx| s.switch_desk(desk_index)));
@@ -135,6 +187,9 @@ fn titlebar(s: &State, leading: f32) -> El {
         .radius(t::RADIUS_CONTROL)
         .focusable(true)
         .hover_fill(t::on())
+        .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
+        .press_scale(t::motion::PRESS_SCALE)
+        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
         .on_press(|s: &mut State, tx: &mut Tx| crate::desks::toggle(s, tx))
         .child(icon(&ICON_PLUS, 14.0).color(t::idle()));
     if s.desk_badge > 0 {
@@ -162,7 +217,11 @@ fn titlebar(s: &State, leading: f32) -> El {
         .child(desk_strip)
         .child(
             ui::icon_button("open-map", &ICON_MAP, s.screen == Screen::Map)
-                .on_press(|s: &mut State, _tx: &mut Tx| s.show(Screen::Map)),
+                .help("Map")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    tx.color_motion(t::motion::EASE);
+                    s.show(Screen::Map)
+                }),
         )
         .child(
             ui::icon_button(
@@ -170,17 +229,13 @@ fn titlebar(s: &State, leading: f32) -> El {
                 &ICON_OPERATIONS,
                 s.screen == Screen::Operations,
             )
-            .on_press(|s: &mut State, _tx: &mut Tx| s.show(Screen::Operations)),
+            .help("Operations")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.color_motion(t::motion::EASE);
+                s.show(Screen::Operations)
+            }),
         )
-        .child(
-            el().w(180.0).ml(6.0).child(
-                Button::new("goto", "Go to…")
-                    .keys("⌘K")
-                    .build()
-                    .w_full()
-                    .justify_between(),
-            ),
-        )
+        .child(ui::goto_field())
 }
 
 /// The strip under the title bar, opened with the view switch: a screen

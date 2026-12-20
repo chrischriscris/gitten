@@ -420,8 +420,39 @@ pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
         .justify_center()
         .fill(fill)
         .hover_fill(t::on())
+        .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
+        .press_scale(t::motion::PRESS_SCALE)
+        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
         .focusable(true)
         .child(icon(glyph, 16.0).color(fg))
+}
+
+/// The title bar's command bar: `Go to…` with its keycap, at tab height.
+/// A field to look into, not a button to press: an inset well on the title
+/// bar, its line brightening on hover, the label quiet like a placeholder.
+/// Nothing is wired to its press yet; it is the palette's placeholder.
+pub fn goto_field() -> El {
+    row()
+        .key("goto")
+        .shrink_by(0.0)
+        .w(180.0)
+        .h(t::TAB_H)
+        .px(9.0)
+        .gap(6.0)
+        .items_center()
+        .radius(t::RADIUS_CONTROL)
+        .fill(t::well())
+        .border(1.0, t::line_control())
+        .hover_border(t::line_float())
+        .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
+        .press_scale(t::motion::PRESS_SCALE_WIDE)
+        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, t::accent())
+        .child(icon(&ICON_FILTER, 14.0).color(t::idle()))
+        .child(words("Go to…", t::ui(), t::idle()))
+        .child(spring())
+        .child(kbd("⌘K"))
 }
 
 /// A segmented control: the view switch, a filter, a group-by. `pick` runs

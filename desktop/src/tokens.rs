@@ -448,13 +448,13 @@ pub fn use_theme(theme: &Theme) {
 
 // ------------------------------------------------------------------ motion
 
-/// What moves, and on which of Rune's springs. Every motion here shows where
-/// something went: a row to its new list, a pill to its new segment, a
-/// popover out of its button. Nothing moves at rest, so none of it costs a
-/// frame while the window is idle.
+/// What moves, and on which of Rune's springs and curves. Every motion here
+/// shows where something went: a row to its new list, a pill to its new
+/// segment, a popover out of its button. Nothing moves at rest, so none of
+/// it costs a frame while the window is idle.
 pub mod motion {
-    use rune::Spring;
     use rune::tok::motion as m;
+    use rune::{Curve, Spring};
 
     /// A selection pill sliding to the segment just picked.
     pub const SLIDE: Spring = m::SNAP;
@@ -465,6 +465,27 @@ pub mod motion {
     /// A popover opening out of its button, and closing back into it.
     pub const OPEN: Spring = m::MORPH;
     pub const CLOSE: Spring = m::MORPH_EXIT;
+    /// A desk tab's close button opening on hover and closing on leave.
+    pub const TAB_CLOSE: Spring = m::SNAP;
+    /// How far a press shrinks a small square control about its centre.
+    pub const PRESS_SCALE: f32 = 0.94;
+    /// The same for a wide one, a tab or a field: the same give in points
+    /// reads as a lurch across 180 of them.
+    pub const PRESS_SCALE_WIDE: f32 = 0.98;
+    /// A press going down: pointer-tied, barely a spring, so the control
+    /// answers under the hand rather than after it.
+    pub const PRESS: Spring = m::INSTANT;
+    /// A press letting go: a release with a little life in it.
+    pub const RELEASE: Spring = m::POP;
+    /// A hover arriving: a quick fade in. Without a curve Rune lands a
+    /// hover at once on the way in.
+    pub const HOVER: Curve = m::CSS_ENTER;
+    /// A hover leaving: the same fade, quicker on the way out.
+    pub const HOVER_EXIT: Curve = m::CSS_EXIT;
+    /// A control changing state: its fill and tint ease to the new state
+    /// instead of snapping. Rune has no per-element fill curve, so this is
+    /// carried by `Tx::color_motion` on the change that flips the state.
+    pub const EASE: Spring = m::SETTLE;
 }
 
 // ------------------------------------------------------------------ sizes
@@ -479,6 +500,9 @@ pub const BUTTON_H: f32 = 28.0;
 pub const BUTTON_SM_H: f32 = 22.0;
 /// A desk tab and an icon button.
 pub const TAB_H: f32 = 30.0;
+/// A desk tab's close button, and the gap before it at rest and open alike.
+pub const TAB_CLOSE_W: f32 = 16.0;
+pub const TAB_CLOSE_GAP: f32 = 7.0;
 /// A segment inside a segmented control.
 pub const SEGMENT_H: f32 = 26.0;
 /// One diff line.

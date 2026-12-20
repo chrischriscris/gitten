@@ -139,6 +139,10 @@ pub struct State {
     pub desks_fresh_open: Vec<Vec<u8>>,
     /// Worktrees not open with new work: the count bubble on `+`.
     pub desk_badge: usize,
+    /// The desk tab under the pointer, whose close button is open though it
+    /// is not this window's desk. Rune has no hover-driven layout, so the
+    /// title bar reads this to width the button in.
+    pub hovered_desk: Option<Vec<u8>>,
     desk_survey_rx: Option<Receiver<(u64, Vec<Entry>)>>,
     desk_survey_id: u64,
     desk_survey_pending: bool,
@@ -281,6 +285,7 @@ impl State {
             desks_selected: 0,
             desks_fresh_open: Vec::new(),
             desk_badge: 0,
+            hovered_desk: None,
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
@@ -699,6 +704,9 @@ impl State {
             return;
         }
         self.save_desks();
+        if self.hovered_desk.as_deref() == Some(path) {
+            self.hovered_desk = None;
+        }
         let was_here = self.here_bytes == path;
         self.sync_desk_entries();
         if was_here && let Some(i) = self.desks.iter().position(|d| d.raw_path == next) {
