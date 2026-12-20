@@ -486,6 +486,22 @@ pub mod motion {
     /// instead of snapping. Rune has no per-element fill curve, so this is
     /// carried by `Tx::color_motion` on the change that flips the state.
     pub const EASE: Spring = m::SETTLE;
+    /// An item gliding sideways when a neighbour arrives, leaves or widens
+    /// beside it: a desk tab when a neighbour closes or opens its close
+    /// button, a strip fact when a count beside it changes width. It carries
+    /// the item's own frame (`El::frame_motion`), so the item changes in
+    /// place and takes its new place on this spring, with no snapshot of
+    /// the old item left behind to ghost against it.
+    pub const GLIDE: Spring = m::REFLOW;
+    /// How long a load may run before its placeholder is allowed to appear
+    /// (`El::enter_delay` on the placeholder). A load that lands inside the
+    /// delay never shows one at all — no `loading` flashing for a frame on a
+    /// desk switch, in the strip or in the body — and one that runs longer
+    /// earns its placeholder only once it is noticeable. A desk switch's
+    /// reload wave lands at ~0.15–0.17 s in the frame capture, so the delay
+    /// sits past that: at 0.15 s the placeholder's fade-in begins one frame
+    /// before the wave lands and flashes at near-zero opacity.
+    pub const LOADING_DELAY: f32 = 0.2;
 }
 
 // ------------------------------------------------------------------ sizes

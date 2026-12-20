@@ -73,10 +73,14 @@ fn titlebar(s: &State, leading: f32) -> El {
         // never read as a pair; the selected tab's hover is the pill colour
         // itself, underneath the pill.
         let hover = if on { t::on() } else { t::row_on() };
+        // No `matched` on the tab itself: only the pill flies (`desk-pill`
+        // below). A matched tab would fly its whole subtree as a scaled
+        // snapshot of its old frame whenever it changed parent or slot, and
+        // the tab's real motion — a neighbour closing, its own close button
+        // widening — is its frame changing in place, which `GLIDE` springs.
         let mut tab = row()
             .key(format!("desk:{}", String::from_utf8_lossy(path)))
-            .matched(format!("desk:{}", String::from_utf8_lossy(path)))
-            .matched_motion(t::motion::MOVE)
+            .frame_motion(t::motion::GLIDE)
             .transition(
                 Transition::scale(0.96)
                     .combined(Transition::offset(0.0, -4.0))
@@ -134,7 +138,16 @@ fn titlebar(s: &State, leading: f32) -> El {
                     .matched_motion(t::motion::SLIDE),
             );
         }
+        // Keyed by what it is: the pill is inserted as the tab's first child
+        // on selection and removed on deselection, and unkeyed siblings are
+        // reconciled by index, so without a key the pill's arrival shifted
+        // the content one slot — Rune exited the old copy and entered a new
+        // one over it, the doubled label. Keyed, it stays put while the pill
+        // flies behind it. The close wrapper below stays unkeyed on purpose:
+        // keying it too stops the pill's flight (it lands in one frame), and
+        // unkeyed it shows no ghost.
         let mut content = row()
+            .key("desk-content")
             .gap(t::TAB_CLOSE_GAP)
             .items_center()
             .child(mark)
@@ -160,7 +173,10 @@ fn titlebar(s: &State, leading: f32) -> El {
                 .justify_center()
                 .radius(t::RADIUS_KEY)
                 .hover_fill(t::on())
-                .on_press(move |s: &mut State, _tx: &mut Tx| s.close_desk(&close_path))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.color_motion(t::motion::EASE);
+                    s.close_desk(&close_path)
+                })
                 .ml(t::TAB_CLOSE_GAP)
                 .child(
                     icon(&ICON_CLOSE, 10.0)
@@ -183,11 +199,17 @@ fn titlebar(s: &State, leading: f32) -> El {
                     .child(close),
             );
         }
-        tabs =
-            tabs.child(tab.on_press(move |s: &mut State, _tx: &mut Tx| s.switch_desk(desk_index)));
+        tabs = tabs.child(tab.on_press(move |s: &mut State, tx: &mut Tx| {
+            // The label's colour flips idle <-> strong with the desk; ease
+            // it like the title-bar buttons ease theirs.
+            tx.color_motion(t::motion::EASE);
+            s.switch_desk(desk_index)
+        }));
     }
     let mut add = row()
         .key("desks-add")
+        // Follows the last tab sideways when one opens or closes.
+        .frame_motion(t::motion::GLIDE)
         .label("Open a worktree as a tab")
         .h(t::TAB_H)
         .min_w(26.0)

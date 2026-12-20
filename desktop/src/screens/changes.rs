@@ -31,10 +31,19 @@ pub fn strip(s: &State) -> El {
     if let Some(popover) = preview::overlay(s) {
         strip = strip.child(popover);
     }
+    // Every item is keyed by what it is, so a different item landing in the
+    // strip never inherits another item's slot and morphs in over its text:
+    // the upstream fact, the uncommitted count and the loading placeholder
+    // each mount and leave as themselves. `GLIDE` carries each one sideways
+    // when a neighbour's width changes in a commit an input caused.
     let upstream = s.head_branch().and_then(|b| b.upstream.as_ref());
     if let Some(up) = upstream {
         let remote = up.remote.to_string_lossy().into_owned();
-        strip = strip.child(ui::fact(&remote, &arrows(up.ahead, up.behind)));
+        strip = strip.child(
+            ui::fact(&remote, &arrows(up.ahead, up.behind))
+                .key("strip-upstream")
+                .frame_motion(t::motion::GLIDE),
+        );
     }
     let files = s.files.changed();
     let staged = s.files.staged_hunks();
@@ -43,10 +52,22 @@ pub fn strip(s: &State) -> El {
         uncommitted.push_str(&format!(" · {} staged", ui::count(staged as usize, "hunk")));
     }
     if s.files.available() {
-        strip = strip.child(ui::fact("uncommitted", &uncommitted));
+        strip = strip.child(
+            ui::fact("uncommitted", &uncommitted)
+                .key("strip-uncommitted")
+                .frame_motion(t::motion::GLIDE),
+        );
     }
     if s.loading > 0 {
-        strip = strip.child(ui::muted("loading"));
+        // Delayed: a load that lands inside `LOADING_DELAY` never shows this
+        // at all, so a desk switch's brief reload does not flash `loading`
+        // over the count it replaces.
+        strip = strip.child(
+            ui::muted("loading")
+                .key("strip-loading")
+                .frame_motion(t::motion::GLIDE)
+                .enter_delay(t::motion::LOADING_DELAY),
+        );
     }
     let ahead = upstream.and_then(|u| u.ahead).unwrap_or(0);
     let behind = upstream.and_then(|u| u.behind).unwrap_or(0);
@@ -67,7 +88,10 @@ pub fn strip(s: &State) -> El {
             .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.push")),
         preview::Kind::Push,
     );
-    strip.child(ui::spring()).child(pull).child(push)
+    strip
+        .child(ui::spring().key("strip-spring"))
+        .child(pull)
+        .child(push)
 }
 
 pub fn body(s: &State) -> El {
@@ -247,16 +271,28 @@ fn diff_pane(s: &State) -> El {
         .px(20.0)
         .py(16.0)
         .gap(12.0);
+    // Each state keyed by what it is, so one never morphs into another's
+    // slot; the loading placeholder is centred like the empty state it
+    // stands in for, and delayed (see the strip) so a quick load shows the
+    // empty body straight through to its result. `switch_desk` has already
+    // cleared the previous desk's diff, so nothing of it is shown here.
     match &s.diff {
         None if s.files.available() && s.files.visible_len() == 0 => {
             main = main
                 .items_center()
                 .justify_center()
-                .child(ui::muted("no uncommitted changes"));
+                .child(ui::muted("no uncommitted changes").key("changes-empty"));
         }
-        None => main = main.child(ui::muted("loading")),
+        None => {
+            main = main.items_center().justify_center().child(
+                ui::muted("loading")
+                    .key("changes-loading")
+                    .enter_delay(t::motion::LOADING_DELAY),
+            );
+        }
         Some(diff) if diff.files.is_empty() => {
-            main = main.child(ui::muted(format!("{} · no changes", diff.label)))
+            main = main
+                .child(ui::muted(format!("{} · no changes", diff.label)).key("changes-diff-empty"))
         }
         Some(diff) => {
             for (i, file) in diff.painted.iter().enumerate() {

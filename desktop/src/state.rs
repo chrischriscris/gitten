@@ -555,6 +555,10 @@ impl State {
             d.here = d.path == desk.path;
         }
         self.files = files::Files::unavailable();
+        // The new desk's files land as part of the switch the reader asked
+        // for, so they move on screen like a write's do instead of snapping
+        // the pill and the tabs to their places mid-slide.
+        self.animate_files = true;
         self.diff = None;
         self.head = None;
         self.local.clear();
