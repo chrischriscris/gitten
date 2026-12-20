@@ -613,6 +613,8 @@ pub const SETTINGS_NAV_W: f32 = 240.0;
 /// The Settings screen's content column at its widest: title,
 /// description and cards, left-aligned in whatever room is left.
 pub const SETTINGS_CONTENT_W: f32 = 720.0;
+/// One more level of indent in the Review rail's file tree.
+pub const TREE_INDENT: f32 = 12.0;
 /// A settings switch's track and thumb: the thumb travels `SWITCH_W` minus
 /// thumb and insets between its two ends.
 pub const SWITCH_W: f32 = 38.0;

@@ -21,6 +21,7 @@ use gitten_core::refs::HeadState;
 use gitten_core::review::{self, By, Group, GroupKey, HunkId, HunkItem, Kind};
 use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
+use gitten_core::tree::{self, RowKind, Tree};
 use rune::{
     Anim, AnimExt, El, GrowthSpec, Key, KeyEvent, TextEdit, Tx, WakeKey, col, el, icon, row,
     text_input,
@@ -156,6 +157,15 @@ pub struct Model {
     /// Bumped when a group collapses or expands, so the rail cache knows
     /// its flattened sequence changed without a regroup.
     collapsed_version: u64,
+    /// File view's tree over the groups (leaf `i` is group `i`), rebuilt
+    /// with the groups in [`Model::rebuild`]; the rail folds it through
+    /// `core::tree` rather than repeating each file's directory.
+    tree: Tree,
+    /// File-view folders folded in the rail, by their tree id.
+    tree_collapsed: HashSet<String>,
+    /// Bumped when a tree folder folds or opens, as `collapsed_version`
+    /// is for kind groups.
+    tree_collapsed_version: u64,
     /// A marked card still sliding away, and the next card rising into
     /// its place. At most one of each, and never for long.
     leaving: Option<Leaving>,
@@ -171,13 +181,36 @@ pub struct Model {
     reduced_motion: Cell<bool>,
 }
 
-/// One row of the left rail's virtual list: a group header, a hunk under the
+/// One row of the left rail's virtual list: a kind-group header, a
+/// file-tree folder or file header (File view), a hunk under the
 /// selected group, or one of the detail lines a Renamed/Generated group
-/// carries. Indices point into [`Model::groups`].
+/// carries. Indices point into [`Model::groups`]; a tree file's `group`
+/// is its tree leaf. `Group`'s flag says its detail lines are in the
+/// flattened rows under it.
+#[derive(Clone)]
 enum RailRow {
-    Group(usize),
-    Hunk(usize, usize),
-    Detail { key: String, text: String },
+    Group(usize, bool),
+    Folder {
+        id: String,
+        name: String,
+        depth: usize,
+        total: usize,
+        done: usize,
+        collapsed: bool,
+    },
+    File {
+        group: usize,
+        depth: usize,
+        name: String,
+        path: String,
+        total: usize,
+        done: usize,
+    },
+    Hunk(usize, usize, f32),
+    Detail {
+        key: String,
+        text: String,
+    },
 }
 
 /// The flattened rail and what it was flattened from: the groups version and
@@ -187,6 +220,7 @@ struct RailCache {
     version: u64,
     for_version: u64,
     for_collapsed: u64,
+    for_tree_collapsed: u64,
     selected: Option<GroupKey>,
     rows: Vec<RailRow>,
 }
@@ -246,6 +280,20 @@ impl Model {
             By::Kind => groups,
             By::File => review::by_file(groups),
         };
+        self.tree = match self.by {
+            By::Kind => Tree::default(),
+            By::File => {
+                let paths: Vec<&str> = self
+                    .groups
+                    .iter()
+                    .map(|g| match &g.key {
+                        GroupKey::File(path) => path.as_str(),
+                        GroupKey::Kind(_) => "",
+                    })
+                    .collect();
+                Tree::build(&paths)
+            }
+        };
         self.normalize();
         if self.card_sequence() != before {
             self.rows_version = self.rows_version.wrapping_add(1);
@@ -280,13 +328,17 @@ impl Model {
         }
     }
 
-    /// Refreshes the flattened rail when the groups or the selection moved:
-    /// the hunk rows exist only under the selected group, and the detail
-    /// lines follow their group either way.
+    /// Refreshes the flattened rail when the groups, the selection or a
+    /// fold moved: the hunk rows exist only under the selected group, and
+    /// the detail lines follow their group either way. In File view the
+    /// sequence is the tree's rows instead: folders, then each file with
+    /// the selected file's hunks under it. Nothing here runs on a frame
+    /// the cache already covers.
     fn sync_rail(&self) {
         let mut cache = self.rail.borrow_mut();
         if cache.for_version == self.estimates_version
             && cache.for_collapsed == self.collapsed_version
+            && cache.for_tree_collapsed == self.tree_collapsed_version
             && cache.selected == self.selected
         {
             return;
@@ -294,52 +346,112 @@ impl Model {
         cache.version = cache.version.wrapping_add(1);
         cache.for_version = self.estimates_version;
         cache.for_collapsed = self.collapsed_version;
+        cache.for_tree_collapsed = self.tree_collapsed_version;
         cache.selected = self.selected.clone();
         let mut rows = Vec::new();
+        if self.by == By::File {
+            let counts: Vec<tree::Counts> = self
+                .groups
+                .iter()
+                .map(|g| tree::Counts {
+                    total: g.items.len(),
+                    done: g
+                        .items
+                        .iter()
+                        .filter(|item| self.reviewed.contains(&item.id))
+                        .count(),
+                })
+                .collect();
+            for row in self.tree.flatten(&self.tree_collapsed, &counts) {
+                match row.kind {
+                    RowKind::Folder => rows.push(RailRow::Folder {
+                        collapsed: self.tree_collapsed.contains(&row.id),
+                        id: row.id,
+                        name: row.name,
+                        depth: row.depth,
+                        total: row.total,
+                        done: row.done,
+                    }),
+                    RowKind::File => {
+                        let Some(gi) = row.leaf else { continue };
+                        let selected = self
+                            .groups
+                            .get(gi)
+                            .is_some_and(|g| self.selected.as_ref() == Some(&g.key));
+                        rows.push(RailRow::File {
+                            group: gi,
+                            depth: row.depth,
+                            name: row.name,
+                            path: row.id,
+                            total: row.total,
+                            done: row.done,
+                        });
+                        if selected {
+                            // The file's hunks sit one level past its name:
+                            // the row's base inset and chevron slot, plus a
+                            // level per depth and one more for the hunks.
+                            let indent = 10.0 + (row.depth as f32 + 1.0) * t::TREE_INDENT + 26.0;
+                            for ii in 0..self.groups[gi].items.len() {
+                                rows.push(RailRow::Hunk(gi, ii, indent));
+                            }
+                        }
+                    }
+                }
+            }
+            cache.rows = rows;
+            return;
+        }
         for (gi, group) in self.groups.iter().enumerate() {
-            rows.push(RailRow::Group(gi));
             // A collapsed group contributes only its heading: its hunk and
             // detail rows fold away until it is opened again.
-            if self.collapsed.contains(&slug_of(&group.key)) {
+            let folded = self.collapsed.contains(&slug_of(&group.key));
+            let details: Vec<String> = if folded {
+                Vec::new()
+            } else {
+                match group.kind() {
+                    Some(Kind::Renamed) => {
+                        let mut seen: Vec<&str> = Vec::new();
+                        for item in &group.items {
+                            if let Some(detail) = item.detail.as_deref()
+                                && review::is_one_identifier(detail)
+                                && !seen.contains(&detail)
+                            {
+                                seen.push(detail);
+                            }
+                        }
+                        seen.iter().map(|s| s.to_string()).collect()
+                    }
+                    Some(Kind::Generated) => {
+                        let mut seen: Vec<&str> = Vec::new();
+                        for item in &group.items {
+                            if !seen.contains(&item.path.as_str()) {
+                                seen.push(&item.path);
+                            }
+                        }
+                        if seen.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![seen.join(" · ")]
+                        }
+                    }
+                    _ => Vec::new(),
+                }
+            };
+            rows.push(RailRow::Group(gi, !details.is_empty()));
+            if folded {
                 continue;
             }
             if self.selected.as_ref() == Some(&group.key) {
                 for ii in 0..group.items.len() {
-                    rows.push(RailRow::Hunk(gi, ii));
+                    rows.push(RailRow::Hunk(gi, ii, 26.0));
                 }
             }
             let slug = slug_of(&group.key);
-            match group.kind() {
-                Some(Kind::Renamed) => {
-                    let mut seen: Vec<&str> = Vec::new();
-                    for item in &group.items {
-                        if let Some(detail) = item.detail.as_deref()
-                            && review::is_one_identifier(detail)
-                            && !seen.contains(&detail)
-                        {
-                            seen.push(detail);
-                            rows.push(RailRow::Detail {
-                                key: format!("detail-{slug}-{}", seen.len() - 1),
-                                text: detail.to_string(),
-                            });
-                        }
-                    }
-                }
-                Some(Kind::Generated) => {
-                    let mut seen: Vec<&str> = Vec::new();
-                    for item in &group.items {
-                        if !seen.contains(&item.path.as_str()) {
-                            seen.push(&item.path);
-                        }
-                    }
-                    if !seen.is_empty() {
-                        rows.push(RailRow::Detail {
-                            key: format!("detail-{slug}-0"),
-                            text: seen.join(" · "),
-                        });
-                    }
-                }
-                _ => {}
+            for (di, text) in details.into_iter().enumerate() {
+                rows.push(RailRow::Detail {
+                    key: format!("detail-{slug}-{di}"),
+                    text,
+                });
             }
         }
         cache.rows = rows;
@@ -425,11 +537,33 @@ impl Model {
         }
     }
 
-    /// Opens a group in the rail (a no-op when it is already open).
+    /// Opens a group in the rail (a no-op when it is already open). In
+    /// File view the group is a file, so this opens every tree folder
+    /// holding it: landing on a file inside a folded folder opens the
+    /// folder, as landing on a folded group opens the group.
     fn expand(&mut self, key: &GroupKey) {
         if self.collapsed.remove(&slug_of(key)) {
             self.collapsed_version = self.collapsed_version.wrapping_add(1);
         }
+        if self.by == By::File
+            && let Some(gi) = self.groups.iter().position(|g| &g.key == key)
+        {
+            let mut opened = false;
+            for id in self.tree.ancestors_of(gi) {
+                opened |= self.tree_collapsed.remove(&id);
+            }
+            if opened {
+                self.tree_collapsed_version = self.tree_collapsed_version.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Folds a file-tree folder away to its heading, or opens it again.
+    fn toggle_tree_folder(&mut self, id: String) {
+        if !self.tree_collapsed.remove(&id) {
+            self.tree_collapsed.insert(id);
+        }
+        self.tree_collapsed_version = self.tree_collapsed_version.wrapping_add(1);
     }
 
     /// Folds a group's rail rows away to its heading, or opens them again.
@@ -507,6 +641,30 @@ impl Model {
 
     fn move_group(&mut self, step: isize) {
         if self.groups.is_empty() {
+            return;
+        }
+        if self.by == By::File {
+            // j/k walk the files in tree order, folded or not; selecting
+            // the file opens its folders (`expand`, through `select_group`).
+            let order = self.tree.leaves_in_order();
+            if order.is_empty() {
+                return;
+            }
+            let cur = self
+                .selected
+                .as_ref()
+                .and_then(|key| self.groups.iter().position(|g| &g.key == key))
+                .and_then(|gi| order.iter().position(|leaf| *leaf == gi))
+                .unwrap_or(0);
+            let next = if step >= 0 {
+                (cur + 1).min(order.len() - 1)
+            } else {
+                cur.saturating_sub(1)
+            };
+            if next != cur {
+                let key = self.groups[order[next]].key.clone();
+                self.select_group(key);
+            }
             return;
         }
         let cur = self
@@ -1000,11 +1158,13 @@ fn rail_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
     let m = &s.review;
     let cache = m.rail.borrow();
     match cache.rows.get(i) {
-        Some(RailRow::Group(gi)) => match m.groups.get(*gi) {
+        Some(RailRow::Group(gi, _)) => match m.groups.get(*gi) {
             Some(group) => format!("group-{}", slug_of(&group.key)).into(),
             None => Cow::Borrowed("group-?"),
         },
-        Some(RailRow::Hunk(gi, ii)) => match m.groups.get(*gi).and_then(|g| g.items.get(*ii)) {
+        Some(RailRow::Folder { id, .. }) => format!("tree-folder-{id}").into(),
+        Some(RailRow::File { path, .. }) => format!("group-file-{path}").into(),
+        Some(RailRow::Hunk(gi, ii, _)) => match m.groups.get(*gi).and_then(|g| g.items.get(*ii)) {
             Some(item) => format!("hunk-row-{}", item.index).into(),
             None => Cow::Borrowed("hunk-row-?"),
         },
@@ -1019,7 +1179,7 @@ fn rail_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
 fn rail_estimate(s: &State, i: usize) -> f32 {
     let cache = s.review.rail.borrow();
     match cache.rows.get(i) {
-        Some(RailRow::Group(_)) => 34.0,
+        Some(RailRow::Group(..) | RailRow::Folder { .. } | RailRow::File { .. }) => 34.0,
         Some(RailRow::Hunk(..)) => 33.0,
         Some(RailRow::Detail { .. }) => 23.0,
         None => 32.0,
@@ -1032,32 +1192,67 @@ fn rail_row(s: &State, i: usize) -> El {
     let m = &s.review;
     let entry = {
         let cache = m.rail.borrow();
-        match cache.rows.get(i) {
-            Some(RailRow::Group(gi)) => Some((*gi, None)),
-            Some(RailRow::Hunk(gi, ii)) => Some((*gi, Some(*ii))),
-            Some(RailRow::Detail { text, .. }) => {
-                return el().w_full().pb(2.0).child(detail_line(text.clone()));
-            }
-            None => None,
+        cache.rows.get(i).cloned()
+    };
+    let Some(entry) = entry else {
+        return el().w_full().h(32.0);
+    };
+    let inner = match entry {
+        RailRow::Detail { text, .. } => detail_line(text),
+        RailRow::Folder {
+            id,
+            name,
+            depth,
+            total,
+            done,
+            collapsed,
+        } => tree_folder_row(&id, &name, depth, total, done, collapsed),
+        RailRow::File {
+            group: gi,
+            depth,
+            name,
+            path,
+            total,
+            done,
+        } => {
+            let Some(group) = m.groups.get(gi) else {
+                return el().w_full().h(32.0);
+            };
+            tree_file_row(
+                group.key.clone(),
+                &name,
+                &path,
+                depth,
+                total,
+                done,
+                m.selected.as_ref() == Some(&group.key),
+            )
         }
-    };
-    let Some((gi, ii)) = entry else {
-        return el().w_full().h(32.0);
-    };
-    let Some(group) = m.groups.get(gi) else {
-        return el().w_full().h(32.0);
-    };
-    let inner = match ii {
-        None => group_row(
-            group,
-            m.selected.as_ref() == Some(&group.key),
-            &m.reviewed,
-            m.collapsed.contains(&slug_of(&group.key)),
-        ),
-        Some(pos) => match group.items.get(pos) {
-            Some(item) => hunk_row(group.key.clone(), item, pos == m.current),
-            None => return el().w_full().h(32.0),
-        },
+        RailRow::Group(gi, has_detail) => {
+            let Some(group) = m.groups.get(gi) else {
+                return el().w_full().h(32.0);
+            };
+            let selected = m.selected.as_ref() == Some(&group.key);
+            let folded = m.collapsed.contains(&slug_of(&group.key));
+            // The chevron says whether this group's rows are actually
+            // showing under it: its hunks when it is the selected group,
+            // its detail lines whenever they were flattened in. A group
+            // that is neither shows neither, chevron right.
+            let showing = !folded && (selected || has_detail);
+            let Some(kind) = group.kind() else {
+                return el().w_full().h(32.0);
+            };
+            group_row(group, kind, selected, showing)
+        }
+        RailRow::Hunk(gi, pos, indent) => {
+            let Some(group) = m.groups.get(gi) else {
+                return el().w_full().h(32.0);
+            };
+            match group.items.get(pos) {
+                Some(item) => hunk_row(group.key.clone(), item, pos == m.current, indent),
+                None => return el().w_full().h(32.0),
+            }
+        }
     };
     // No presence fade here either, for the same reason as the cards: the
     // marked row leaves this list in the commit the next row takes the
@@ -1200,35 +1395,33 @@ fn marker(kind: Kind) -> El {
     }
 }
 
-fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>, collapsed: bool) -> El {
-    let (slug, label, mark) = match &group.key {
-        GroupKey::Kind(kind) => (
-            kind.slug().to_string(),
-            kind.name().to_string(),
-            marker(*kind),
-        ),
-        GroupKey::File(path) => {
-            let done = group.items.iter().all(|item| reviewed.contains(&item.id));
-            let mark = if done {
-                marker(Kind::Reviewed)
-            } else {
-                marker(Kind::Unreviewed)
-            };
-            (format!("file-{path}"), path.clone(), mark)
-        }
-    };
-    let label = match &group.key {
-        GroupKey::Kind(_) => ui::words(label, t::ui(), t::text()),
-        GroupKey::File(path) => ui::path(path).shrink().min_w(0.0),
-    };
+/// A kind group's heading. Its chevron reflects what is actually
+/// showing under it (`showing`: the group's hunks when selected, its
+/// detail lines whenever flattened in, neither while folded) — a group
+/// that is not selected shows no hunks, so its chevron points right
+/// until choosing it makes them show. Pressing the chevron folds what
+/// shows, or chooses the group when nothing shows; pressing the heading
+/// itself chooses the group (and opens it, in `select_group`).
+fn group_row(group: &Group, kind: Kind, selected: bool, showing: bool) -> El {
+    let slug = kind.slug();
+    let label = ui::words(kind.name().to_string(), t::ui(), t::text());
     let key = group.key.clone();
-    // The chevron folds the group away to this heading; pressing the
-    // heading itself chooses the group (and opens it, in `select_group`).
     let toggle_key = group.key.clone();
-    let chevron = ui::disclosure(format!("group-{slug}-toggle"), !collapsed)
+    let chevron = ui::disclosure(format!("group-{slug}-toggle"), showing)
         .focusable(true)
-        .help(if collapsed { "Expand" } else { "Fold" })
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.toggle_collapsed(toggle_key.clone()));
+        .help(if showing { "Fold" } else { "Expand" })
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            // Showing, or selected-but-folded: flipping the fold flips
+            // what shows. Otherwise nothing of the group's is showing
+            // because it is not chosen, so the chevron chooses it (which
+            // also unfolds it) rather than folding a state already shut.
+            if showing || selected {
+                s.review.toggle_collapsed(toggle_key.clone());
+            } else {
+                finalize_leaving(s, tx, false);
+                s.review.select_group(toggle_key.clone());
+            }
+        });
     row()
         .key(format!("group-{slug}"))
         .w_full()
@@ -1249,13 +1442,119 @@ fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>, collapse
             s.review.select_group(key.clone())
         })
         .child(chevron)
-        .child(mark)
+        .child(marker(kind))
         .child(label)
         .child(ui::spring())
         .child(ui::words(group.items.len().to_string(), t::caption(), t::key_text()).shrink_by(0.0))
 }
 
-fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
+/// A File-view folder heading: chevron, the (compacted) folder name and
+/// its reviewed/total hunk count, or a ✓ when everything under it is
+/// reviewed. The chevron and the row alike fold and open it.
+fn tree_folder_row(
+    id: &str,
+    name: &str,
+    depth: usize,
+    total: usize,
+    done: usize,
+    collapsed: bool,
+) -> El {
+    let row_id = id.to_string();
+    let chevron_id = id.to_string();
+    let chevron = ui::disclosure(format!("tree-folder-{id}-toggle"), !collapsed)
+        .focusable(true)
+        .help(if collapsed { "Expand" } else { "Fold" })
+        .on_press(move |s: &mut State, _tx: &mut Tx| {
+            s.review.toggle_tree_folder(chevron_id.clone())
+        });
+    let trailing = if total > 0 && done == total {
+        marker(Kind::Reviewed)
+    } else {
+        let text = if done == 0 {
+            total.to_string()
+        } else {
+            format!("{done}/{total}")
+        };
+        ui::words(text, t::caption(), t::key_text()).shrink_by(0.0)
+    };
+    row()
+        .key(format!("tree-folder-{id}"))
+        .w_full()
+        .pl(10.0 + depth as f32 * t::TREE_INDENT)
+        .pr(10.0)
+        .py(7.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .fill(rune::Color::TRANSPARENT)
+        .hover_fill(t::row_on())
+        .focusable(true)
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.toggle_tree_folder(row_id.clone()))
+        .child(chevron)
+        .child(
+            ui::words(name.to_string(), t::ui(), t::text())
+                .min_w(0.0)
+                .truncate()
+                .help(id.to_string()),
+        )
+        .child(ui::spring())
+        .child(trailing)
+}
+
+/// A File-view file row: the file name only (its folders are the rows
+/// above), its hunk count, or a ✓ when every hunk is reviewed. No
+/// chevron: the hunks under a file show because the file is selected,
+/// not because anyone folded them open, so a chevron here would point
+/// down for the selected file and right for every other — the same lie
+/// the kind groups had. Pressing the row selects the file, as a
+/// File-view group heading did.
+fn tree_file_row(
+    key: GroupKey,
+    name: &str,
+    path: &str,
+    depth: usize,
+    total: usize,
+    done: usize,
+    selected: bool,
+) -> El {
+    let trailing = if total > 0 && done == total {
+        marker(Kind::Reviewed)
+    } else {
+        ui::words(total.to_string(), t::caption(), t::key_text()).shrink_by(0.0)
+    };
+    row()
+        .key(format!("group-file-{path}"))
+        .w_full()
+        // Indented past a folder's chevron and gap, so the name aligns
+        // with the folder names at this depth.
+        .pl(10.0 + depth as f32 * t::TREE_INDENT + 26.0)
+        .pr(10.0)
+        .py(7.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .fill(if selected {
+            t::row_on()
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover_fill(t::row_on())
+        .focusable(true)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            finalize_leaving(s, tx, false);
+            s.review.select_group(key.clone())
+        })
+        .child(
+            ui::words(name.to_string(), t::mono_small(), t::text())
+                .min_w(0.0)
+                .truncate()
+                .help(path.to_string()),
+        )
+        .child(ui::spring())
+        .child(trailing)
+}
+
+fn hunk_row(group: GroupKey, item: &HunkItem, current: bool, indent: f32) -> El {
     let path_color = if current {
         t::selected_text()
     } else {
@@ -1310,7 +1609,7 @@ fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
         .matched(format!("hunk-row-{}", item.index))
         .matched_motion(t::motion::MOVE)
         .w_full()
-        .pl(26.0)
+        .pl(indent)
         .pr(10.0)
         .py(7.0)
         .gap(8.0)
