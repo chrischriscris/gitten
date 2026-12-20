@@ -3,13 +3,14 @@
 //! a glance. Left rail filters and ordering, canvas in the middle, the
 //! selected branch's facts and actions on the right.
 
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::acquire::branch_map;
 use gitten_core::branchmap::{BranchView, Filter, Kind, LocalSnap, MapData, default_selection};
 use rune::tok::TextStyle;
-use rune::{Color, El, LineCap, Path, Shape, Tx, canvas, col, el, row};
+use rune::{Color, El, LineCap, Path, ScrollPos, Shape, Tx, canvas, col, el, row};
 
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -59,7 +60,9 @@ pub enum SpaceBy {
 pub struct Model {
     rx: Option<Receiver<MapData>>,
     requested: bool,
-    pub data: Option<MapData>,
+    data: Option<MapData>,
+    scene: RefCell<Option<(SceneKey, Scene)>>,
+    view: View,
     pub show_mine: bool,
     pub show_agent: bool,
     pub show_teammate: bool,
@@ -82,6 +85,11 @@ impl Default for Model {
             requested: false,
             rx: None,
             data: None,
+            scene: RefCell::default(),
+            view: View {
+                origin: [0.; 2],
+                size: [CANVAS_W, CANVAS_H],
+            },
             show_mine: true,
             show_agent: true,
             show_teammate: true,
@@ -97,7 +105,53 @@ impl Default for Model {
     }
 }
 
+#[derive(PartialEq)]
+struct SceneKey {
+    filters: [bool; 5],
+    spacing: SpaceBy,
+    scale: f32,
+    selected: Option<String>,
+}
+
+// Keep a band on either side of the viewport so normal scrolling stays
+// on Rune's live path. Rebuild only when crossing a band boundary.
+const BAND: f32 = 256.;
+#[derive(Clone, Copy)]
+struct View {
+    origin: [f32; 2],
+    size: [f32; 2],
+}
+
 impl Model {
+    fn scene(&self, data: &MapData) -> Ref<'_, Scene> {
+        let filters = [
+            self.show_mine,
+            self.show_agent,
+            self.show_teammate,
+            self.show_origin,
+            self.show_stale,
+        ];
+        let mut cache = self.scene.borrow_mut();
+        if !cache.as_ref().is_some_and(|(k, _)| {
+            k.filters == filters
+                && k.spacing == self.space_by
+                && k.scale == self.scale
+                && k.selected == self.selected
+        }) {
+            *cache = Some((
+                SceneKey {
+                    filters,
+                    spacing: self.space_by,
+                    scale: self.scale,
+                    selected: self.selected.clone(),
+                },
+                layout(data, self),
+            ));
+        }
+        drop(cache);
+        Ref::map(self.scene.borrow(), |c| &c.as_ref().unwrap().1)
+    }
+
     fn filter_on(&self, filter: Filter) -> bool {
         match filter {
             Filter::Mine => self.show_mine,
@@ -161,6 +215,7 @@ pub fn poll(s: &mut State) -> bool {
         match rx.try_recv() {
             Ok(data) => {
                 let first = s.map.data.is_none();
+                s.map.scene.take();
                 s.map.data = Some(data);
                 changed = true;
                 let model = &mut s.map;
@@ -605,21 +660,30 @@ fn place_branch(
 
 // ------------------------------------------------------------------ drawing
 
-fn scene_shape(scene: &Scene, scale: f32) -> Shape {
+fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
+    let [x, y] = view.origin;
+    let [w, h] = view.size;
+    let top = y - BAND;
+    let bottom = y + h + BAND * 2.;
+    let right = x + w + BAND * 2.;
     let mut shape = Shape::new();
 
     // Faint dot grid across the canvas.
-    let mut gy = 11.0;
-    while gy < scene.height {
-        let mut gx = 11.0;
-        while gx < scene.width {
+    // Preserve the grid phase as the visible band moves.
+    let first = |v: f32| 11. + (v.max(0.) / GRID_GAP).floor() * GRID_GAP;
+    let mut gy = first(top);
+    while gy < scene.height.min(bottom) {
+        let mut gx = first(x - BAND);
+        while gx < scene.width.min(right) {
             shape = shape.rect([gx - 0.75, gy - 0.75, 1.5, 1.5], t::line());
             gx += GRID_GAP;
         }
         gy += GRID_GAP;
     }
 
-    if let Some(trunk) = &scene.trunk {
+    if let Some(trunk) = &scene.trunk
+        && (top..=bottom).contains(&trunk.y)
+    {
         shape = shape.line(
             [trunk.start_x, trunk.y],
             [trunk.head_x, trunk.y],
@@ -648,6 +712,12 @@ fn scene_shape(scene: &Scene, scale: f32) -> Shape {
     }
 
     for branch in &scene.branches {
+        // A cubic stays inside its control bounds. Keep forks crossing
+        // the viewport even when neither endpoint is visible.
+        let fy = branch.fork.1;
+        if fy.max(branch.y) < top || fy.min(branch.y) > bottom {
+            continue;
+        }
         let color = if branch.stale {
             t::neutral()
         } else {
@@ -663,6 +733,9 @@ fn scene_shape(scene: &Scene, scale: f32) -> Shape {
             )
             .line_to([branch.head_x, branch.y]);
         shape = shape.stroke_path(&path, 2.5 * scale, LineCap::Round, color);
+        if !(top..=bottom).contains(&branch.y) {
+            continue;
+        }
         for (i, x) in branch.commits_x.iter().enumerate() {
             if i == 0 {
                 continue;
@@ -894,10 +967,10 @@ fn canvas_pane(s: &State) -> El {
             .justify_center()
             .child(ui::muted("loading"));
     };
-    let scene = layout(data, &s.map);
+    let scene = s.map.scene(data);
     let width = scene.width.max(10.0);
     let height = scene.height.max(10.0);
-    let shape = scene_shape(&scene, s.map.scale);
+    let shape = scene_shape(&scene, s.map.scale, s.map.view);
     let mut content = el()
         .key("map-content")
         .size(width, height)
@@ -915,6 +988,15 @@ fn canvas_pane(s: &State) -> El {
                 .w_full()
                 .h_full()
                 .scroll_xy()
+                .on_layout(|s: &mut State, r| s.map.view.size = [r[2], r[3]])
+                .on_scroll_offset_state(|s: &mut State, pos: ScrollPos, tx: &mut Tx| {
+                    let origin = pos.offset.map(|v| (v.max(0.) / BAND).floor() * BAND);
+                    if s.map.view.origin == origin {
+                        tx.live_only();
+                    } else {
+                        s.map.view.origin = origin;
+                    }
+                })
                 .child(content),
         )
         .child(zoom_controls(s))
@@ -1310,7 +1392,12 @@ mod tests {
         assert!(model.branch_visible(&data.branches[1]));
         assert!(!model.branch_visible(&data.branches[2]));
 
+        let lanes = model.scene(&data).branches.as_ptr();
+        model.view.origin[1] += BAND;
+        assert_eq!(model.scene(&data).branches.as_ptr(), lanes);
+        assert_eq!(model.scene(&data).branches.len(), 2);
         model.toggle(Filter::Stale);
+        assert_eq!(model.scene(&data).branches.len(), 3);
         assert!(model.show_stale);
         assert!(model.branch_visible(&data.branches[2]));
 
