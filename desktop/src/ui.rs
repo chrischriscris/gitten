@@ -64,16 +64,36 @@ pub fn section_row(label: &str, right: impl Into<String>) -> El {
 /// A path split the way the design draws one: the directory muted, the
 /// file name in full colour (`gui/src/` `view.rs`). A narrow column cuts
 /// the directory first: the name is what tells two rows apart.
+///
+/// The row itself shrinks (`shrink`, `min_w(0)`): in a card header the path
+/// is the part that gives, never the controls beside it. Inside, the
+/// directory carries the huge shrink factor, so it truncates away before
+/// the name is touched; the name truncates only once the directory is gone
+/// and it alone is wider than the room. The whole path is on hover, for
+/// the times it was cut.
 pub fn path(full: &str) -> El {
+    let (dir, name) = path_parts(full);
+    row().min_w(0.0).shrink().child(dir).child(name)
+}
+
+/// The two halves of [`path`], for a header row that lays its own trailing
+/// matter between the directory's and the name's turn to shrink: the
+/// caller puts them in one flex row with that matter, and the factors
+/// here — the directory's an outsized `shrink_by(60000)` against the
+/// name's `truncate` (1), the caller's matter in between — hold the
+/// order: directory first, name last, neither touched while the other
+/// still has room to give. Each half carries the whole path on hover.
+pub fn path_parts(full: &str) -> (El, El) {
     let (dir, name) = gitten_core::path::split_dir_name(full);
-    row()
-        .min_w(0.0)
-        .child(
-            words(dir, t::mono(), t::muted())
-                .shrink_by(1000.0)
-                .truncate(),
-        )
-        .child(words(name, t::mono(), t::text()).truncate())
+    (
+        words(dir, t::mono(), t::muted())
+            .shrink_by(60000.0)
+            .truncate()
+            .help(full.to_string()),
+        words(name, t::mono(), t::text())
+            .truncate()
+            .help(full.to_string()),
+    )
 }
 
 /// A strip fact: `origin ↑2`, `branch main`. A muted name, then its value.
@@ -105,6 +125,7 @@ pub fn count(n: usize, noun: &str) -> String {
 /// A keycap: `⌘K`, `V`, `⇧⌘P`.
 pub fn kbd(keys: &str) -> El {
     el().h(17.0)
+        .shrink_by(0.0)
         .px(4.0)
         .items_center()
         .radius(t::RADIUS_KEY)
@@ -115,6 +136,7 @@ pub fn kbd(keys: &str) -> El {
 /// A keycap inside a filled accent button.
 pub fn kbd_on_accent(keys: &str) -> El {
     el().h(17.0)
+        .shrink_by(0.0)
         .px(4.0)
         .items_center()
         .radius(t::RADIUS_KEY)
@@ -190,8 +212,10 @@ impl Tone {
 }
 
 /// A small word in a tinted box: `moved`, `new`, `unreviewed`.
+/// Never shrinks: a header's controls stay whole while a path gives.
 pub fn tag(s: impl Into<String>, tone: Tone) -> El {
     el().h(18.0)
+        .shrink_by(0.0)
         .px(7.0)
         .items_center()
         .radius(t::RADIUS_TAG)
@@ -330,8 +354,11 @@ impl Button {
         } else {
             style
         };
+        // Never shrinks on its own: a caller that grows a button over a
+        // full-width row overrides this with `.grow(..)` after `build()`.
         let mut b = row()
             .key(self.key)
+            .shrink_by(0.0)
             .h(h)
             .px(if self.small { 8.0 } else { 11.0 })
             .gap(6.0)

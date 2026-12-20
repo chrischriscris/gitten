@@ -785,11 +785,7 @@ fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>) -> El {
         .child(mark)
         .child(label)
         .child(ui::spring())
-        .child(ui::words(
-            group.items.len().to_string(),
-            t::caption(),
-            t::key_text(),
-        ))
+        .child(ui::words(group.items.len().to_string(), t::caption(), t::key_text()).shrink_by(0.0))
 }
 
 fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
@@ -807,10 +803,11 @@ fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
     let mut label = row()
         .grow(1.0)
         .min_w(0.0)
+        .help(item.path.clone())
         .items_center()
         .child(
             ui::words(dir.to_string(), t::mono_small(), t::muted())
-                .shrink_by(1000.0)
+                .shrink_by(60000.0)
                 .truncate(),
         )
         .child(ui::words(name.to_string(), t::mono_small(), path_color).truncate());
@@ -865,11 +862,12 @@ fn hunk_row(group: GroupKey, item: &HunkItem, current: bool) -> El {
 }
 
 fn detail_line(text: String) -> El {
-    el().w_full()
-        .pl(26.0)
-        .pr(10.0)
-        .pb(4.0)
-        .child(ui::words(text, t::mono_small(), t::muted()))
+    el().w_full().pl(26.0).pr(10.0).pb(4.0).child(
+        ui::words(text.clone(), t::mono_small(), t::muted())
+            .min_w(0.0)
+            .truncate()
+            .help(text),
+    )
 }
 
 fn hints(s: &State) -> El {
@@ -996,14 +994,25 @@ fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
     if item.kind == Kind::Moved {
         return moved_card(m, item, reviewed, mark, theme);
     }
+    // One shrinking row for the path and its range, the rail's hunk row
+    // flattened the same way: the directory truncates first, then the
+    // range (`shrink_by(1000)` against the name's `truncate` at 1), and the
+    // file name only once it alone is wider than the room left. The tag
+    // and the Reviewed button never shrink; the spring after the tag
+    // still takes whatever room is left.
+    let (dir, name) = ui::path_parts(&item.path);
+    let mut label = row()
+        .shrink()
+        .min_w(0.0)
+        .items_center()
+        .child(dir)
+        .child(name);
+    if let Some(text) = range_text(item) {
+        label = label.child(ui::muted(text).truncate().shrink_by(1000.0).ml(10.0));
+    }
     let card = ui::card(format!("hunk-{}", item.index)).child(
         ui::card_head()
-            .child(ui::path(&item.path))
-            .child(
-                range_text(item)
-                    .map(|text| ui::muted(text))
-                    .unwrap_or_else(ui::spring),
-            )
+            .child(label)
             .child(ui::tag(item.kind.tag(), tone(item.kind)))
             .child(ui::spring())
             .child(reviewed_button(item, reviewed, mark)),
@@ -1023,21 +1032,33 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Th
     let expanded = m.shown.contains(&item.id) && !reviewed;
     let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
+    // The hunk card's flattened row, with the detail and the line count as
+    // the matter that shrinks between the directory and the name. Show
+    // and Reviewed never shrink.
+    let (dir, name) = ui::path_parts(&item.path);
+    let mut label = row()
+        .shrink()
+        .min_w(0.0)
+        .items_center()
+        .child(dir)
+        .child(name);
+    if let Some(detail) = &item.detail {
+        label = label.child(
+            ui::words(detail.clone(), t::mono_small(), t::text())
+                .truncate()
+                .shrink_by(1000.0)
+                .ml(10.0),
+        );
+    }
+    label = label.child(ui::muted(lines_text).truncate().shrink_by(1000.0).ml(10.0));
     let head = row()
         .w_full()
         .px(14.0)
         .py(10.0)
         .gap(10.0)
         .items_center()
-        .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()))
-        .child(ui::path(&item.path).min_w(0.0))
-        .child(
-            item.detail
-                .as_ref()
-                .map(|detail| ui::words(detail.clone(), t::mono_small(), t::text()))
-                .unwrap_or_else(ui::spring),
-        )
-        .child(ui::muted(lines_text))
+        .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
+        .child(label)
         .child(ui::spring())
         .child(
             Button::new(
@@ -1208,7 +1229,12 @@ fn comment_card(i: usize, comment: &Comment) -> El {
         .radius(t::RADIUS_CONTROL)
         .fill(rune::Color::TRANSPARENT)
         .border(1.0, t::line_card())
-        .child(ui::words(place, t::mono_small(), t::muted()))
+        .child(
+            ui::words(place.clone(), t::mono_small(), t::muted())
+                .min_w(0.0)
+                .truncate()
+                .help(place),
+        )
         .child(ui::words(comment.text.clone(), t::ui(), t::text_soft()))
         .child(ui::words("draft", t::small(), t::muted()))
 }

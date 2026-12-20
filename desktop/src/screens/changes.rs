@@ -180,7 +180,8 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
             ui::words(file.path_text.clone(), t::mono_small(), fg)
                 .grow(1.0)
                 .min_w(0.0)
-                .truncate(),
+                .truncate()
+                .help(file.path_text.clone()),
         );
     match file.section {
         Section::Untracked => r = r.child(ui::tag("new", Tone::Good)),
@@ -192,7 +193,7 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
         r = r.child(ui::tag("renamed", Tone::Info));
     }
     if let Some((staged, total)) = s.files.counts().get(file.path.as_bytes()) {
-        r = r.child(ui::muted(format!("{staged}/{total}")));
+        r = r.child(ui::muted(format!("{staged}/{total}")).shrink_by(0.0));
     }
     r
 }
@@ -267,7 +268,9 @@ fn diff_pane(s: &State) -> El {
 }
 
 fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
+    // The counts never shrink: the path beside them is what gives.
     let mut stats = row()
+        .shrink_by(0.0)
         .gap(4.0)
         .child(ui::words(
             format!("+{}", file.adds),
