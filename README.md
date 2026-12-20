@@ -78,26 +78,27 @@ Release build, Apple M1 Pro. Each row is reproduced by a command in
 
 ## Building
 
-You need macOS, [rustup](https://rustup.rs) (the toolchain is pinned in
-`rust-toolchain.toml`, tracking whatever Zed pins), and a `git` binary on
-your `PATH`. The first build compiles GPUI out of Zed's tree — several
-minutes, once.
+You need macOS, [rustup](https://rustup.rs) (a toolchain is pinned in
+`rust-toolchain.toml` at the root and another in `desktop/`), and a `git`
+binary on your `PATH`. The first desktop build compiles Rune — ~3 min, once;
+after that, seconds.
 
 ```sh
 git clone https://github.com/chrischriscris/gitten && cd gitten
-./dev gui     commits               # the window, on this repository's history
-./dev gui     diff . HEAD~2..HEAD   # or a diff on any revspec
+./dev app                            # the window, on this repository
+./dev app ~/src/somerepo --screen history   # or another repo, on a screen
 ```
 
-`gui` and `web` rebuild and relaunch on save. Everything else:
+`web` rebuilds and relaunches on save, and the window does too with
+`./dev app --watch`. Everything else:
 
 ```sh
 ./dev tui    diff . HEAD~2..HEAD    # the terminal client
 ./dev web    diff --fixtures        # the loopback agent API; prints a URL
+./dev shot   changes                # a headless screenshot of the window
 ./dev dump   commits ~/src/somerepo # one frame on stdout, timing on stderr
 ./dev check                         # everything headless: tests + benchmarks
 ./dev config > gitten.toml           # a complete, correct starting config
-./dev bundle                        # target/gitten.app — icon and all
 ```
 
 Debug builds and the stats overlay are the defaults, because that is the loop

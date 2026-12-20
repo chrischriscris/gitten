@@ -150,6 +150,7 @@ commit.
 ./dev                               what it does, and the rest of the flags
 ./dev tui     diff . HEAD~2..HEAD   the terminal
 ./dev web     diff --fixtures       the agent API; prints a URL, opens nothing
+./dev app     [REPO] [--screen NAME]  the desktop window; --watch rebuilds on save
 ./dev dump    commits ~/src 600     one frame on stdout, timing on stderr.
                                     COLS, ROWS, LAYOUT, WRAP, THEME, AT, FRAMES
 ./dev check                         everything headless

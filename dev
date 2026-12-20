@@ -4,6 +4,8 @@
 #   ./dev                            what this says
 #   ./dev tui       diff . HEAD~2..HEAD
 #   ./dev web       diff --fixtures
+#   ./dev app       [REPO] [--screen NAME]         the desktop window; --watch rebuilds on save
+#   ./dev shot      NAME [REPO]                    a headless screenshot of the window
 #   ./dev dump      commits ~/Projects/git 600     one frame, no takeover
 #   ./dev baseline                                 build the pinned GPUI window
 #                                                  (tag gpui-baseline) and print its path:
@@ -19,6 +21,7 @@
 #   ./dev export                                   build prod and install to PATH
 #
 #   ./dev --release tui diff .       when you need honest numbers
+#   ./dev --dry-run app               print the command, build and launch nothing
 #   GITTEN_STATS=0 ./dev tui          without the frame readout
 #
 # **Debug and the stats readout by default**, because this is the loop you
@@ -36,23 +39,29 @@
 # It lives in `[profile.release]` in Cargo.toml, so `dump` and ./export share
 # the same artifacts instead of dirtying them by dropping the flag.
 #
-# `web` rebuilds and relaunches on every save. `tui` does not, and
-# cannot: it owns the terminal's stdin, so it cannot be backgrounded for a
-# watcher to sit in front of. Quit it with `q` and press up-enter — the rebuild
-# is the same 2.5 s either way. `./dev dump` is the watchable one, because a
-# frame on stdout interrupts nobody.
+# `web`, and `app --watch` for the window, rebuild and relaunch on every save.
+# `tui` does not, and cannot: it owns the terminal's stdin, so it cannot be
+# backgrounded for a watcher to sit in front of. Quit it with `q` and press
+# up-enter — the rebuild is the same 2.5 s either way. `./dev dump` is the
+# watchable one, because a frame on stdout interrupts nobody.
 #
 # Colour, font, `[diff]` and `[keys]` changes need none of this: gitten.toml
 # reloads live in every client, on the next frame. Use this for code.
 set -uo pipefail
+# Where the caller stood, before the cd below moves us: a relative REPO for
+# `app`/`shot` is theirs, and no REPO at all opens their directory. `./dev app`
+# run from another repository opens that one, not this checkout.
+CALLER_PWD="$PWD"
 cd "$(dirname "$0")"
 
 PROFILE=debug
 FLAGS=()
+DRY_RUN=0
 while true; do
   case "${1:-}" in
     --release) PROFILE=release; FLAGS=(--release); shift ;;
     --debug)   shift ;;   # the default; accepted so it can be written explicitly
+    --dry-run) DRY_RUN=1; shift ;;  # app/shot: print the command, run nothing
     *) break ;;
   esac
 done
@@ -73,6 +82,49 @@ usage() {
   # The comment block at the top of this file, however long it grows.
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
   exit "${1:-0}"
+}
+
+# <path> as an absolute path, resolved against where the caller stood and
+# with `.`/`..` folded lexically, so a REPO that does not exist yet (a
+# --dry-run names one happily) still prints the path it meant.
+abs_path() {
+  local path=$1 part result=""
+  case "$path" in
+    /*) ;;
+    *) path="$CALLER_PWD/$path" ;;
+  esac
+  local -a parts=() kept=()
+  local n=0 i
+  IFS='/' read -ra parts <<< "$path"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      ''|.) ;;
+      ..)
+        if [ "$n" -gt 0 ]; then
+          n=$((n - 1))
+          unset kept[$n]
+        fi
+        ;;
+      *)
+        kept[$n]=$part
+        n=$((n + 1))
+        ;;
+    esac
+  done
+  for ((i = 0; i < n; i++)); do
+    result="$result/${kept[$i]}"
+  done
+  printf '%s\n' "${result:-/}"
+}
+
+# A command line, quoted so it runs as printed. What --dry-run shows.
+print_command() {
+  local arg line=""
+  for arg in "$@"; do
+    [ -n "$line" ] && line="$line "
+    line="$line$(printf '%q' "$arg")"
+  done
+  printf '%s\n' "$line"
 }
 
 # Everything a client is built out of. `find -newer` walks these, so keep it to
@@ -100,11 +152,52 @@ build() { # build <crate>
   dim "── $((SECONDS - start))s$note ──────────────────"
 }
 
+# The desktop binary cargo leaves, honouring CARGO_TARGET_DIR the way
+# `baseline bench` does for its own. A relative CARGO_TARGET_DIR is
+# desktop/'s, because that is where the build runs.
+desktop_bin() {
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    case "$CARGO_TARGET_DIR" in
+      /*) printf '%s/%s/gitten-desktop\n' "$CARGO_TARGET_DIR" "$PROFILE" ;;
+      *)  printf '%s/desktop/%s/%s/gitten-desktop\n' "$PWD" "$CARGO_TARGET_DIR" "$PROFILE" ;;
+    esac
+  else
+    printf '%s/desktop/target/%s/gitten-desktop\n' "$PWD" "$PROFILE"
+  fi
+}
+
+build_desktop() { # the desktop workspace, quiet like build()
+  local log
+  log=$(mktemp)
+  dim "── building gitten-desktop ──────────────────"
+  local start=$SECONDS
+  if ! (cd desktop && cargo build "${FLAGS[@]}") >"$log" 2>&1; then
+    grep -vE '^\s*(Compiling|Finished|Blocking|Downloaded|Updating)' "$log"
+    rm -f "$log"
+    red "── build failed ─────────────────────────────"
+    return 1
+  fi
+  rm -f "$log"
+  local note=""
+  [ "$PROFILE" = debug ] && note=" · debug, timings meaningless"
+  dim "── $((SECONDS - start))s$note ──────────────────"
+}
+
 # Rebuild and relaunch on every save. For clients that do not read stdin, which
-# is why `tui` is not one of them.
-watch_run() { # watch_run <crate> <binary> [args...]
-  local crate=$1 bin=$2
+# is why `tui` is not one of them. The builder is a function name rather than
+# a crate, because the desktop builds its own workspace and not a crate of
+# this one: `web` passes build_web, `app --watch` passes build_desktop.
+build_web() { build gitten-web; }
+
+watch_run() { # watch_run <build-function> <binary> <watch-path...> -- [args...]
+  local build_fn=$1 bin=$2
   shift 2
+  local watch=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    watch+=("$1")
+    shift
+  done
+  [ "${1:-}" = "--" ] && shift
   local marker running=""
   marker=$(mktemp)
 
@@ -120,7 +213,7 @@ watch_run() { # watch_run <crate> <binary> [args...]
     # replaced only when the binary replacing it exists. A failed build leaves
     # the old one alone — yesterday's binary behind an error message beats no
     # window at all.
-    build "$crate" || return
+    "$build_fn" || return
 
     # Swap only now, and let the old one finish dying before the new one
     # starts: web listens on a fixed port and desktop owns
@@ -148,7 +241,7 @@ watch_run() { # watch_run <crate> <binary> [args...]
   # walking the whole tree. 400 ms of latency on a 3-second rebuild is nothing.
   while true; do
     sleep 0.4
-    if [ -n "$(find "${WATCH[@]}" \( -name '*.rs' -o -name '*.toml' -o -name '*.js' \
+    if [ -n "$(find "${watch[@]}" \( -name '*.rs' -o -name '*.toml' -o -name '*.js' \
                 -o -name '*.css' -o -name '*.html' \) -newer "$marker" -print -quit 2>/dev/null)" ]; then
       touch "$marker"
       cycle "$@"
@@ -201,9 +294,109 @@ baseline_bin() {
   printf '%s\n' "$target/release/gitten-gui"
 }
 
+if [ "$DRY_RUN" = 1 ]; then
+  case "$WHAT" in
+    app|desktop|window|shot) ;;
+    *)
+      red "--dry-run: only app and shot print a command and run nothing"
+      exit 2
+      ;;
+  esac
+fi
+
 case "$WHAT" in
   web|api)
-    watch_run gitten-web "target/$PROFILE/gitten-web" "$@"
+    watch_run build_web "target/$PROFILE/gitten-web" "${WATCH[@]}" -- "$@"
+    ;;
+
+  app|desktop|window)
+    # `./dev app [REPO] [--screen NAME] [--watch|-w]`: build the desktop
+    # workspace and open REPO in the window, foreground. REPO is the first
+    # bare word and no REPO opens the caller's directory; everything else
+    # (a LIMIT, --screen, Rune flags) passes through to the binary, whose
+    # --screen is read wherever it sits.
+    repo=""
+    watch_flag=0
+    rest=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --watch|-w) watch_flag=1; shift ;;
+        --dry-run)  DRY_RUN=1; shift ;;
+        --screen|--script|--snap|--tree|--scene|--scale)
+          # Flags that take a value: the value is theirs, not the REPO's.
+          if [ $# -ge 2 ]; then rest+=("$1" "$2"); shift 2; else rest+=("$1"); shift; fi
+          ;;
+        -*)
+          rest+=("$1"); shift ;;
+        *)
+          if [ -z "$repo" ]; then repo=$1; else rest+=("$1"); fi
+          shift ;;
+      esac
+    done
+    repo=$(abs_path "${repo:-$CALLER_PWD}")
+    desk_bin=$(desktop_bin)
+    if [ "$DRY_RUN" = 1 ]; then
+      [ "$watch_flag" = 1 ] && printf '# --watch: rebuild and relaunch on every save\n'
+      printf '(cd %q && cargo build' "$PWD/desktop"
+      for flag in "${FLAGS[@]}"; do printf ' %q' "$flag"; done
+      printf ')\n'
+      print_command "$desk_bin" commits "$repo" "${rest[@]}"
+      exit 0
+    fi
+    if [ "$watch_flag" = 1 ]; then
+      # core/git/app ride along in WATCH: the window is built out of them
+      # too, and a save there must rebuild it like any other.
+      watch_run build_desktop "$desk_bin" "${WATCH[@]}" desktop/src desktop/Cargo.toml -- commits "$repo" "${rest[@]}"
+    else
+      build_desktop || exit 1
+      exec "$desk_bin" commits "$repo" "${rest[@]}"
+    fi
+    ;;
+
+  shot)
+    # `./dev shot NAME [REPO] [rest...]`: photograph the window headless.
+    # NAME is shot.sh's scene name, REPO resolves like app's, and the rest
+    # is shot.sh's own (a --script, Rune flags), passed through untouched.
+    while [ "${1:-}" = "--dry-run" ]; do DRY_RUN=1; shift; done
+    name="${1:-}"
+    if [ -z "$name" ]; then
+      red "usage: ./dev shot NAME [REPO] [rest...]"
+      exit 2
+    fi
+    shift
+    repo=""
+    rest=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --dry-run) DRY_RUN=1; shift ;;
+        --repo)
+          if [ $# -ge 2 ]; then repo=$2; shift 2; else shift; fi ;;
+        --repo=*) repo="${1#--repo=}"; shift ;;
+        --script|--snap|--tree|--scene|--scale)
+          if [ $# -ge 2 ]; then rest+=("$1" "$2"); shift 2; else rest+=("$1"); shift; fi ;;
+        -*)
+          rest+=("$1"); shift ;;
+        *)
+          if [ -z "$repo" ]; then repo=$1; else rest+=("$1"); fi
+          shift ;;
+      esac
+    done
+    repo=$(abs_path "${repo:-$CALLER_PWD}")
+    # A shot is a look, not a visit: desk-tab state goes to a scratch file
+    # unless the caller put it somewhere, never into the repo's .git.
+    if [ -z "${GITTEN_DESKS:-}" ]; then
+      GITTEN_DESKS=$(mktemp)
+      export GITTEN_DESKS
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+      printf 'GITTEN_DESKS=%q ' "$GITTEN_DESKS"
+      print_command "$PWD/desktop/scripts/shot.sh" "$name" --repo "$repo" "${rest[@]}"
+      exit 0
+    fi
+    "$PWD/desktop/scripts/shot.sh" "$name" --repo "$repo" "${rest[@]}"
+    status=$?
+    [ "$status" -eq 0 ] || exit "$status"
+    printf '%s\n' "$PWD/desktop/shots/$name.png"
     ;;
 
   tui|terminal)

@@ -38,6 +38,14 @@ case " $* " in *" --script "*) ;; *)
   echo '[{"t":6.0,"type":"mark","name":"settled"}]' > shots/.settle.json
   settle="--script shots/.settle.json" ;;
 esac
-./target/debug/gitten-desktop commits "$repo" $scene $settle "$@" \
+# The binary cargo build just left, honouring CARGO_TARGET_DIR like
+# everything else that builds here; a relative one is this directory's,
+# which is where the build above ran.
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  bin="$CARGO_TARGET_DIR/debug/gitten-desktop"
+else
+  bin="./target/debug/gitten-desktop"
+fi
+"$bin" commits "$repo" $scene $settle "$@" \
   --snap "shots/$name.png" --tree "shots/$name.json" --scale 2
 echo "shots/$name.png shots/$name.json"
