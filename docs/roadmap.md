@@ -87,8 +87,10 @@ surface, not mechanism: drag-reorder, multi-select, a todo pane.
 Tracked elsewhere, so they are not re-planned here: `cli/`, extension loading,
 code hot reload, the gix port beyond its start in #7, semantic diffs,
 `\ No newline at end of file`, cross-file move detection, GPUI render tests,
-Linux builds — see [architecture.md](architecture.md) § "Not built yet", which
-is the canonical record of gaps; update both together.
+and day-to-day Linux development (the Linux packaging has landed — a `v*`
+tag publishes tarballs and `.deb`s; see [releasing.md](releasing.md)) — see
+[architecture.md](architecture.md) § "Not built yet", which is the canonical
+record of gaps; update both together.
 
 Three standing notes. First, the `cli/` door stays optional for a desktop v1 —
 build it whenever a command name first feels ambiguous, which is exactly when

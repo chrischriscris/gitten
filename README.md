@@ -31,8 +31,9 @@ built for the part of the day where code arrives faster than you can read it:
 a branch an agent pushed, a stack you need to land, a rebase you want to take
 back.
 
-> **Pre-release.** macOS, built from source, no releases yet. Expect the
-> config format to move before 0.1. [Status](#status) has the details.
+> **Pre-release.** macOS and Linux, built from source; Linux artifacts are
+> published by CI on version tags. Expect the config format to move before
+> 0.1. [Status](#status) has the details.
 
 ## What it does
 
@@ -67,16 +68,25 @@ Underneath:
 
 ## Building
 
-You need macOS, [rustup](https://rustup.rs) (the toolchains are pinned) and
-`git` on your `PATH`. The first desktop build compiles Rune, about three
-minutes, once.
+You need macOS or Linux, [rustup](https://rustup.rs) (the toolchains are
+pinned) and `git` on your `PATH`. On Linux the window also loads your
+desktop's Wayland/X11, Vulkan and fontconfig libraries at runtime — the
+usual packages (`libwayland-client0`, `libxkbcommon0`, `libvulkan1`,
+`libfontconfig1` on Debian/Ubuntu; a desktop install has them already).
+The first desktop build compiles Rune, about three minutes, once.
 
 ```sh
 git clone https://github.com/chrischriscris/gitten && cd gitten
 ./dev app                      # the window, on this repository
 ./dev app ~/src/somerepo       # or on another one
-./export                       # install Gitten.app and the `gitten` command
+./export                       # install the `gitten` command, Gitten.app on
+                               # macOS, a .desktop launcher on Linux
 ```
+
+On Linux you can skip building: a version tag publishes a tarball and a
+`.deb` per architecture (x86_64, aarch64) — see
+[docs/releasing.md](docs/releasing.md) for artifacts, checksums and the
+runtime list.
 
 `./dev` is the one way in. Run it bare for the full list; the ones you will
 reach for:
@@ -170,10 +180,16 @@ Release build, Apple M1 Pro. Each is reproduced by a command in
 
 ## Status
 
-- **macOS only, for now.** The source is kept portable on purpose (no
-  `cfg(target_os)`, no macOS-only crate) and CI builds and tests the workspace
-  on Linux, but nobody develops there yet.
-- **No releases.** Build from source.
+- **macOS first, Linux never ruled out.** The source is kept portable on
+  purpose (no `cfg(target_os)`, no macOS-only crate, OSC 52 clipboard) and
+  the window now builds, tests (clippy included) and renders headless on
+  Linux in CI. Nobody develops there day-to-day yet, and no real Linux
+  desktop session has opened the window — see
+  [docs/releasing.md](docs/releasing.md#verified-and-not) for exactly what
+  was exercised and what wasn't.
+- **Linux releases from tags; macOS from source.** A `v*` tag publishes
+  Linux tarballs and `.deb`s with checksums. On macOS, `./export` is still
+  the install.
 - **Not built yet:** loading extensions from outside the binary, undo from the
   Operations screen, `gix` reads in place of the `git` binary. The full list is
   kept current in [docs/architecture.md](docs/architecture.md#not-built-yet).

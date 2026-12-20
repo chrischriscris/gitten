@@ -22,6 +22,7 @@ which numbers those decisions rest on, and the diagrams.
 | [blobs.md](blobs.md) | bytes with no lines: classify, read, rasterize, draw |
 | [extending.md](extending.md) | every seam, with a worked example each |
 | [roadmap.md](roadmap.md) | build order from viewer to product, one block at a time |
+| [releasing.md](releasing.md) | cutting a Linux release: artifacts, checksums, runtime libraries, what's verified |
 | [competition.md](competition.md) | what else is out there, what to steal and when |
 
 ## Agents
