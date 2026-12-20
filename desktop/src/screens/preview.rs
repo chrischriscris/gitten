@@ -367,8 +367,12 @@ fn title_row(title: &str, target: Option<&str>) -> El {
     r
 }
 
-fn commits_list(commits: &[Commit]) -> El {
-    let mut list = col().w_full().gap(5.0);
+/// The commits a push or pull would move, in a viewport of its own so a long
+/// list scrolls instead of pushing the facts and command off the window.
+/// `total` is the count the title names; the read stops at 50, and the rest
+/// is said in one line rather than left for the reader to infer.
+fn commits_list(commits: &[Commit], total: Option<u32>) -> El {
+    let mut list = col().w_full().gap(5.0).pr(10.0);
     for c in commits {
         list = list.child(
             row()
@@ -384,8 +388,20 @@ fn commits_list(commits: &[Commit]) -> El {
                 ),
         );
     }
-    list
+    if let Some(more) = total.and_then(|n| (n as usize).checked_sub(commits.len()))
+        && more > 0
+    {
+        list = list.child(ui::muted(format!("{more} more")));
+    }
+    ui::bar(
+        list.key("preview-commits")
+            .scroll(Default::default())
+            .max_h(COMMITS_MAX_H),
+    )
 }
+
+/// Tall enough for about a dozen rows; past that the list scrolls.
+const COMMITS_MAX_H: f32 = 280.0;
 
 fn lower(facts: El, command: El) -> El {
     col()
@@ -445,7 +461,7 @@ fn push_preview(s: &State) -> El {
         // touch.
         _ if plan.kind == PushKind::Elsewhere => {}
         Some(Ok(p)) => match &p.commits {
-            Ok(list) => root = root.child(commits_list(list).mt(10.0)),
+            Ok(list) => root = root.child(commits_list(list, plan.ahead).mt(10.0)),
             // No list for a new branch whose remote has no default branch.
             Err(_) if plan.kind == PushKind::New => {}
             Err(error) => {
@@ -513,7 +529,7 @@ fn pull_preview(s: &State) -> El {
         None => (None, None),
     };
     match incoming {
-        Some(Ok(list)) => root = root.child(commits_list(list).mt(10.0)),
+        Some(Ok(list)) => root = root.child(commits_list(list, plan.behind).mt(10.0)),
         Some(Err(error)) => {
             root = root.child(ui::words(error.clone(), t::small(), t::warn()).mt(10.0))
         }
