@@ -20,6 +20,15 @@ case "$name" in
 esac
 repo=".."
 case " $* " in *" --repo "*) repo="" ;; esac
-./target/debug/gitten-desktop ${repo:+--repo "$repo"} $scene "$@" \
+# Without a script the snap is the first frame, before any background read
+# lands. Six script-seconds of nothing (about one real second: script time
+# is not wall time) lets them, so a screen never needs to fetch
+# early just to be photographed. Pass --script to drive it instead.
+settle=""
+case " $* " in *" --script "*) ;; *)
+  echo '[{"t":6.0,"type":"mark","name":"settled"}]' > shots/.settle.json
+  settle="--script shots/.settle.json" ;;
+esac
+./target/debug/gitten-desktop ${repo:+--repo "$repo"} $scene $settle "$@" \
   --snap "shots/$name.png" --tree "shots/$name.json" --scale 2
 echo "shots/$name.png shots/$name.json"
