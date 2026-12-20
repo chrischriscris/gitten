@@ -1,176 +1,213 @@
-# gitten
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-dark.svg">
+    <img src="docs/brand/lockup-light.svg" alt="gitten: the git client for the age of AI" width="420">
+  </picture>
+</p>
 
-The git client for the age of AI: a desktop app for reviewing, shaping and
-undoing changes, yours and your agents', written in Rust on
-[GPUI](https://github.com/zed-industries/zed). The terminal client keeps
-lazygit's keyboard model. The name is what the graph gutter draws: strands
-weaving past each other.
+<p align="center">
+  A desktop app for reviewing, shaping and undoing changes, yours and your agents'.
+</p>
 
-<!--
-  Screenshots wanted here: the commit list on a repository with a real
-  history, and a side-by-side diff. Nothing staged before then — a screenshot
-  of an empty repo sells nothing.
--->
+<p align="center">
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#building">Building</a> ·
+  <a href="#for-agents">For agents</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-## How this was built
+<p align="center">
+  <a href="docs/images/promo.mp4">
+    <img src="docs/images/promo-poster.png" alt="Play the 30-second tour: Review, Map, Changes, and an agent driving gitten over JSON" width="900">
+  </a>
+  <br>
+  <sub><a href="docs/images/promo.mp4">▶ Watch the 30-second tour</a></sub>
+</p>
 
-**gitten is fully AI-written — every line of Rust, every decision record, this
-README.** A human sets direction, reviews, and deletes what does not survive;
-coding agents do the writing. That is stated up front rather than left to be
-discovered, because the project makes two claims about it:
+gitten is a native window written in Rust on [Rune](https://github.com/anomalyco/rune),
+with a terminal client and a JSON door for agents over the same core. It is
+built for the part of the day where code arrives faster than you can read it:
+a branch an agent pushed, a stack you need to land, a rebase you want to take
+back.
 
-- **It does not show in the usual places.** Every design choice has a record
-  in [docs/decisions/](docs/decisions/) — what was tried, what the numbers
-  said, what it would take to revisit — and every number quoted anywhere in
-  the docs carries the command that reproduces it
-  ([docs/measurements.md](docs/measurements.md)).
-- **It is checked, not trusted.** The diff algorithms are compared hunk by
-  hunk against git itself; the themes are asserted legible by tests; the
-  pipeline is benchmarked at synthetic scale and against pathological real
-  fixtures.
+> **Pre-release.** macOS, built from source, no releases yet. Expect the
+> config format to move before 0.1. [Status](#status) has the details.
 
-Judge it accordingly.
+## What it does
 
-## Status
-
-Pre-release, and honest about it:
-
-- **Reads only.** Browsing history and reading diffs work. Staging,
-  committing, pushing and rebasing do not exist yet.
-- **macOS binaries only.** The source is kept portable on purpose — no
-  `cfg(target_os)` anywhere, no macOS-only crate — but nobody has compiled it
-  on Linux, so portability is a property of the source and not of a binary.
-- **No releases.** Build from source (below), and expect config-format churn
-  before 0.1.
-- The rest of what is missing — extension loading, panes, a diff cache,
-  `gix` reads — is kept current in
-  [docs/architecture.md](docs/architecture.md#not-built-yet).
-
-## What works
-
-| | |
+| Screen | |
 |---|---|
-| Commit list | topo-order graph gutter, one colour per branch, capped at 12 lanes with the overflow drawn honestly |
-| Diff algorithms | histogram, patience and Myers written from scratch in `core` (a crate with zero dependencies), verified against git's own changed lines and hunk positions |
-| Layouts | unified and side-by-side, cycled live with `s`; wrapping with `w` adds rows, never taller ones |
-| Intraline | word-level second pass over changed pairs; moved blocks flagged beside their kind, three-line minimum |
-| Syntax highlighting | a hand-written scanner over twenty-odd languages, chosen over tree-sitter on measurement |
-| Markdown diffs | rendered as blocks; tables wider than the window are squeezed per column rather than broken across rows |
-| Themes | seven shipped palettes, contrast floors asserted by test, editable live in `gitten.toml` |
-| Config | `gitten.toml` hot-reloads on the next frame — colours, font, algorithm, layouts, keybindings |
-| Scale | git/git's 82k-commit history and a 714k-line pull request are fixtures, not stress tests |
+| **Changes** | Uncommitted work: files, the selected file's diff, and a draft commit. Stage by hunk, write the message, commit. Pull and push from the title bar, with a preview of what moves. |
+| **Review** | A branch against the base it is nearest, grouped by kind, file, commit or topic. Mark each hunk reviewed and the next one rises into its place; comment as you go. |
+| **History** | The commit graph in topo order, one colour per branch, with the cursor commit's files and diff beside it. |
+| **Map** | Every branch as a line leaving trunk where it forked: yours, your agents', your teammates', the stacked and the stale. Drag a branch onto another to rebase it, ⌥-drag to merge. |
+| **Operations** | Every change to HEAD, from the reflog, so you can see what just happened and where you were before it. |
 
-Clients share one pipeline: the GPUI window (the product), a terminal client
-(`gitten-tui`), and a non-interactive agent door (`cli/`). A loopback JSON API
-(`gitten-web`) serves the same pipeline to agents. Anything two of them need
-lives in `core`.
+<p align="center">
+  <img src="docs/images/review.png" alt="Review: a branch's hunks grouped by kind, each marked reviewed as you go" width="100%">
+  <img src="docs/images/history.png" alt="History: the commit graph with the selected commit's files" width="49%">
+  <img src="docs/images/changes.png" alt="Changes: uncommitted files, a rendered Markdown diff and the draft commit" width="49%">
+</p>
 
-## Numbers
+Underneath:
 
-Release build, Apple M1 Pro. Each row is reproduced by a command in
-[docs/measurements.md](docs/measurements.md):
-
-| | |
-|---|---|
-| frame cost independent of diff size | 15 µs/frame at 740k rows (terminal client) |
-| git/git, 82k commits, loaded | 156 ms |
-| our histogram vs spawning `git diff --histogram` | 3.2 ms vs 31 ms, same input |
+- **Diffs are ours, not git's.** Histogram, patience and Myers are written from
+  scratch in `core` and checked hunk by hunk against git's own answer. git
+  supplies the content, two processes per diff however many files.
+- **Unified or split, wrapped or not, switched live.** Word-level intraline
+  highlighting, moved blocks flagged, syntax colour for twenty-odd languages,
+  and Markdown diffs rendered as the document they describe.
+- **Writes go through the `git` binary**, so hooks, credential helpers, SSH
+  agents and your `.gitconfig` behave exactly as they do in your terminal.
+- **One config file.** `gitten.toml` holds colours, font, diff settings and
+  every key binding, and reloads on the next frame.
+- **Fast on real history.** git/git's 82k commits and a 714k-line pull request
+  are fixtures, not stress tests. Numbers below.
 
 ## Building
 
-You need macOS, [rustup](https://rustup.rs) (a toolchain is pinned in
-`rust-toolchain.toml` at the root and another in `desktop/`), and a `git`
-binary on your `PATH`. The first desktop build compiles Rune — ~3 min, once;
-after that, seconds.
+You need macOS, [rustup](https://rustup.rs) (the toolchains are pinned) and
+`git` on your `PATH`. The first desktop build compiles Rune, about three
+minutes, once.
 
 ```sh
 git clone https://github.com/chrischriscris/gitten && cd gitten
-./dev app                            # the window, on this repository
-./dev app ~/src/somerepo --screen history   # or another repo, on a screen
+./dev app                      # the window, on this repository
+./dev app ~/src/somerepo       # or on another one
+./export                       # install Gitten.app and the `gitten` command
 ```
 
-`web` rebuilds and relaunches on save, and the window does too with
-`./dev app --watch`. Everything else:
+`./dev` is the one way in. Run it bare for the full list; the ones you will
+reach for:
 
 ```sh
-./dev tui    diff . HEAD~2..HEAD    # the terminal client
-./dev web    diff --fixtures        # the loopback agent API; prints a URL
-./dev shot   changes                # a headless screenshot of the window
-./dev dump   commits ~/src/somerepo # one frame on stdout, timing on stderr
-./dev check                         # everything headless: tests + benchmarks
-./dev config > gitten.toml           # a complete, correct starting config
+./dev app --watch              # rebuild and relaunch the window on save
+./dev tui diff . HEAD~2..HEAD  # the terminal client
+./dev check                    # everything headless: tests and benchmarks
+./dev lint                     # the repository's rules that a grep can hold
+./dev config > gitten.toml     # a complete, correct starting config
 ```
 
-Debug builds and the stats overlay are the defaults, because that is the loop
-you iterate in. Frame *timings* are meaningless outside `--release`; the row
-and cell counts are still worth watching.
+Debug builds are the default and their frame timings mean nothing. Use
+`./dev --release …` for honest numbers.
 
-Headless checks, if you would rather not run the script:
+## For agents
 
-```sh
-cargo test -p gitten-core     # correctness, sub-second
-cargo run -q -p gitten-git --example diffcheck --release . HEAD~50
-                             # our differs against git's own answer
-```
+gitten is written by coding agents and built to be driven by them. Two
+separate things live here.
 
-## Keys
+### Working in this repository
 
-lazygit's model: one key, one verb. The defaults:
-
-| | |
+| Read | Why |
 |---|---|
-| `j` / `k` or arrows | move · `ctrl-d` / `ctrl-u` page · `g` / `G` jump to top and bottom |
-| `s` / `w` | cycle layout / cycle wrapping, live |
-| `T` | cycle theme |
-| drag, `y`, `ctrl-a` | select, copy, select all (in the terminal, a drag copies on release) |
-| `q` / `?` | quit · key help — the terminal derives its help panel from the same `[keys]` table |
+| [AGENTS.md](AGENTS.md) (also `CLAUDE.md`) | The constitution: three rules in priority order, the one architectural boundary, what not to do. Read it first. |
+| [docs/README.md](docs/README.md) | Index of every system doc and [decision record](docs/decisions/). |
+| [docs/features.md](docs/features.md) | Every command, its keys, and the file in each client that answers it. Generated by `./dev features`. |
+| [desktop/README.md](desktop/README.md) | How a screen is built, before touching anything in `desktop/`. |
 
-A binding is data, not a `match`: every default lives in `core::command`,
-every client reads the same `[keys]` table in `gitten.toml`, and the help
-panel is derived from it rather than written by hand.
+The habits that save the most rework:
+
+- **`core/` never knows a UI exists** and has no dependencies. Anything two
+  clients need goes there.
+- **Never open a window to check your work.** `./dev shot NAME` renders a
+  screen headless to a PNG plus an element tree you can assert on.
+- **Narrow checks while iterating:** `cargo test -p gitten-core` runs in under
+  a second. `./dev check` and `./dev lint` before a commit.
+- **Numbers come with the command that measured them**, from a release build.
+  [docs/measurements.md](docs/measurements.md) has every one.
+
+### Using gitten from an agent
+
+The same pipeline the window draws from, as data:
+
+```sh
+alias gitten='cargo run -q -p gitten --'    # the agent door, from a checkout
+
+gitten inspect rows . HEAD~3..HEAD --json   # a diff as rows, one JSON object on stdout
+gitten inspect graph . 200 --json           # commits with lanes, hues and merges
+gitten dispatch --run down,down --json      # step named commands through a headless view
+python3 tools/mcp/server.py                 # the same, as a stdio MCP server
+./dev web diff .                            # or a loopback HTTP API
+```
+
+Stdout is one JSON object and nothing else. Failures are `{error, code, hint}`
+on stderr with a nonzero exit. References:
+[inspect and dispatch](docs/agent-inspect.md) ·
+[`--json` contract](docs/agent-json.md) ·
+[MCP server](docs/agent-mcp.md) ·
+[web API](docs/agent-web.md) ·
+[perf gate](docs/agent-perf.md).
 
 ## How it fits together
 
-One rule holds the shape: **`core/` never knows a UI exists.** No GPUI, no
-I/O, an empty `[dependencies]` — which is why it compiles in a second and its
-tests need no window. `gitten-git` is the only crate that talks to a
-repository (writes through the `git` binary today, reads meant for `gix`);
-`gitten-app` holds `gitten.toml` and the command line; each client is drawing
-and input, and nothing else.
+One core, several doors. `core` holds everything that is not drawing or I/O,
+`git` is the only crate that touches a repository, and each client is drawing
+and input, nothing else. Anything two clients need is a bug until it lives in
+`core`.
 
-```
-gitten-core                                   zero deps — differs, graph, rows, keys, themes
-gitten-git · gitten-app                        the only git boundary · gitten.toml and the cli
-gitten-desktop │ gitten-tui │ gitten-web │ yours    the window │ the tty │ the agent API │ next
-```
+| Path | Crate | |
+|---|---|---|
+| `core/` | `gitten-core` | Everything that is not drawing or I/O. Compiles in a second, tests need no window. |
+| `git/` | `gitten-git` | The `Repo` trait: reads and writes, through the `git` binary today. |
+| `app/` | `gitten-app` | Config, the command line, acquisition, the shared panes and verbs. |
+| `desktop/` | `gitten-desktop` | **The product.** The Rune window, in its own workspace. |
+| `tui/` | `gitten-tui` | The keyboard-first terminal client. |
+| `cli/` | `gitten` | `inspect` and `dispatch`, the agent door. |
+| `web/` | `gitten-web` | A loopback JSON API over the same pipeline. |
+| `docs/` | | Systems, decisions, measurements. Start at [docs/README.md](docs/README.md). |
 
-Start reading at [docs/README.md](docs/README.md). `AGENTS.md` holds the
-philosophy — three rules and the tie-break between them — and is short on
-purpose.
+## Numbers
+
+Release build, Apple M1 Pro. Each is reproduced by a command in
+[docs/measurements.md](docs/measurements.md).
+
+| | |
+|---|---|
+| Frame cost, independent of diff size | 15 µs a frame at 740k rows (terminal client) |
+| git/git, 82k commits, loaded | 156 ms |
+| Our histogram vs spawning `git diff --histogram` | 3.2 ms vs 31 ms, same input |
+
+## Status
+
+- **macOS only, for now.** The source is kept portable on purpose (no
+  `cfg(target_os)`, no macOS-only crate) and CI builds and tests the workspace
+  on Linux, but nobody develops there yet.
+- **No releases.** Build from source.
+- **Not built yet:** loading extensions from outside the binary, undo from the
+  Operations screen, `gix` reads in place of the `git` binary. The full list is
+  kept current in [docs/architecture.md](docs/architecture.md#not-built-yet).
+
+## How this was built
+
+**gitten is fully AI-written**: every line of Rust, every decision record, this
+README. A human sets direction, reviews, and deletes what does not survive;
+coding agents do the writing. Two claims follow from that, and both can be
+checked:
+
+- **The reasoning is written down.** Every design choice has a record in
+  [docs/decisions/](docs/decisions/): what was tried, what the numbers said,
+  what it would take to revisit.
+- **The output is checked, not trusted.** The differs are compared against git
+  itself, the themes are asserted legible by tests, and the pipeline is
+  benchmarked at synthetic scale and on pathological real fixtures.
 
 ## Contributing
 
-Issues are open and read. Before opening a PR, know how this repository runs:
+Issues are open and read. Before a pull request:
 
-- `AGENTS.md` is the constitution. It is a few hundred words; read it.
+- Read [AGENTS.md](AGENTS.md). It is short.
 - If a [decision record](docs/decisions/) covers what you are changing, the
   record wins until you have numbers that beat it.
-- `core/` stays dependency-free and UI-free. A change that needs either
-  belongs in another crate.
+- `core/` stays free of dependencies and UI.
 - Performance claims arrive with the command that measured them, and
-  `./check.sh` passes.
+  `./dev check` passes.
 
-AI-assisted contributions are welcome and expected — nearly all of this tree
-was written that way. What is not welcome is unreviewed output: a PR is read
-like any other, and the bar is identical whether the typing was done by a
-person or a model.
+AI-assisted contributions are welcome and expected. Unreviewed output is not:
+a pull request is read the same way whoever did the typing.
 
 ## Licence
 
-Dual-licensed under either of
-
-- MIT ([LICENSE-MIT](LICENSE-MIT))
-- Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option. Unless a contribution states otherwise, it is licensed under
-both, per Apache-2.0 §5.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your
+option. Unless a contribution says otherwise, it is licensed under both, per
+Apache-2.0 §5.
