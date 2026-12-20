@@ -42,10 +42,18 @@ fn main() {
         min_size: Some((1100.0, 640.0)),
         ..AppSpec::new("gitten", (1440.0, 900.0), unreachable_init, shell::view)
     };
-    App::new(spec)
+    let app = App::new(spec)
         .titlebar(Titlebar::new(tokens::TITLEBAR_H))
-        .with_state(state)
-        .run();
+        .with_state(state);
+    // `GITTEN_START_QUIT`: end at the first frame on screen, so a clock
+    // around the process is the time to interactive. `State::open` reads
+    // everything that frame draws, so its rows are the first rows.
+    let app = if gitten_app::env::start_quit() {
+        app.on_frame_presented(|_| std::process::exit(0))
+    } else {
+        app
+    };
+    app.run();
 }
 
 fn unreachable_init() -> State {
