@@ -454,7 +454,12 @@ pub fn use_theme(theme: &Theme) {
 /// it costs a frame while the window is idle.
 pub mod motion {
     use rune::tok::motion as m;
-    use rune::{Curve, Spring};
+    use rune::{Anim, Curve, Spring};
+
+    /// A presence change that lands at once: no enter or exit fade. For rows
+    /// that swap in place, where a fade would paint the leaving row over the
+    /// arriving one (review's cards and rail rows when a mark regroups).
+    pub const INSTANT: Anim = Anim::INSTANT;
 
     /// A selection pill sliding to the segment just picked.
     pub const SLIDE: Spring = m::SNAP;

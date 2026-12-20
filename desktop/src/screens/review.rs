@@ -97,10 +97,15 @@ pub struct Model {
     /// where each hunk sits in them.
     painted: Vec<diff::File>,
     painted_at: HashMap<HunkId, (usize, usize)>,
-    /// Bumped whenever the grouping changes (load, mark, regroup), so the
-    /// virtual lists can skip re-deriving their row keys and height
-    /// estimates while it stands.
-    version: u64,
+    /// Bumped whenever a card's settled height may have changed (load,
+    /// mark, regroup, a moved card opened), so the cards list can skip
+    /// re-deriving its height estimates while it stands.
+    estimates_version: u64,
+    /// Bumped only when the selected group's card sequence changes, so
+    /// the cards list skips re-deriving its row keys while it stands, and
+    /// a mark that leaves the sequence alone (every mark by file) does
+    /// not rekey the list at all.
+    rows_version: u64,
     /// The left rail flattened into one indexable sequence for its virtual
     /// list, rebuilt only when the groups or the selection change.
     rail: RefCell<RailCache>,
@@ -150,13 +155,26 @@ impl Model {
     }
 
     fn rebuild(&mut self) {
-        self.version = self.version.wrapping_add(1);
+        let before = self.card_sequence();
+        self.estimates_version = self.estimates_version.wrapping_add(1);
         let groups = review::classify(&self.files, &self.reviewed);
         self.groups = match self.by {
             By::Kind => groups,
             By::File => review::by_file(groups),
         };
         self.normalize();
+        if self.card_sequence() != before {
+            self.rows_version = self.rows_version.wrapping_add(1);
+        }
+    }
+
+    /// The selected group's hunks, as the cards list keys them: what a
+    /// rows-version bump is owed to.
+    fn card_sequence(&self) -> Vec<usize> {
+        match self.group() {
+            Some(group) => group.items.iter().map(|item| item.index).collect(),
+            None => Vec::new(),
+        }
     }
 
     fn normalize(&mut self) {
@@ -183,11 +201,11 @@ impl Model {
     /// lines follow their group either way.
     fn sync_rail(&self) {
         let mut cache = self.rail.borrow_mut();
-        if cache.for_version == self.version && cache.selected == self.selected {
+        if cache.for_version == self.estimates_version && cache.selected == self.selected {
             return;
         }
         cache.version = cache.version.wrapping_add(1);
-        cache.for_version = self.version;
+        cache.for_version = self.estimates_version;
         cache.selected = self.selected.clone();
         let mut rows = Vec::new();
         for (gi, group) in self.groups.iter().enumerate() {
@@ -263,6 +281,43 @@ impl Model {
         self.group()?.items.get(self.current)
     }
 
+    /// What `item`'s card row measures at its settled height: the head
+    /// (the card's border rides inside it) plus one [`t::LINE_H`] per
+    /// painted line the body shows (none folded away), and the 12 pt gap
+    /// in its padding. The heights the virtual list estimates its rows
+    /// by, and the offsets placements are summed from, so the two never
+    /// disagree about where a card sits.
+    fn card_height(&self, item: &HunkItem) -> f32 {
+        let lines = self
+            .painted_at
+            .get(&item.id)
+            .map(|&(f, h)| self.painted[f].hunks[h].lines.len())
+            .unwrap_or_else(|| item.lines.len());
+        let (head, shown) = if item.kind == Kind::Moved {
+            // `py(10)` over a small button: 44 pt of head, lines only when
+            // the person opened it and it is not reviewed.
+            let expanded = self.shown.contains(&item.id) && !self.reviewed.contains(&item.id);
+            (44.0, expanded.then_some(lines))
+        } else {
+            let folded = self.reviewed.contains(&item.id);
+            (t::CARD_HEAD_H, (!folded).then_some(lines))
+        };
+        head + shown.map_or(0.0, |n| n as f32 * t::LINE_H) + 12.0
+    }
+
+    /// The scroll offset that puts the current card's header at the top of
+    /// the cards viewport: the settled heights of the cards above it in
+    /// its group.
+    fn top_offset(&self) -> Option<f32> {
+        let group = self.group()?;
+        Some(
+            group.items[..self.current.min(group.items.len())]
+                .iter()
+                .map(|item| self.card_height(item))
+                .sum(),
+        )
+    }
+
     /// Regroups by kind or by file, keeping the hunk the person was on.
     fn group_by(&mut self, by: By) {
         if self.by == by {
@@ -287,6 +342,8 @@ impl Model {
         if self.groups.iter().any(|g| g.key == key) {
             self.selected = Some(key);
             self.current = 0;
+            self.estimates_version = self.estimates_version.wrapping_add(1);
+            self.rows_version = self.rows_version.wrapping_add(1);
         }
     }
 
@@ -307,8 +364,23 @@ impl Model {
     }
 
     fn toggle_current(&mut self) {
-        if let Some(id) = self.current_item().map(|item| item.id.clone()) {
-            self.toggle(id);
+        let Some(id) = self.current_item().map(|item| item.id.clone()) else {
+            return;
+        };
+        // Marking moves on to the next hunk. The numeric index already does
+        // that when the hunk leaves this group (an unreviewed hunk joining
+        // the Reviewed group): the next hunk slides into its place. Where
+        // the hunk stays — by file, or a moved/renamed/generated group,
+        // whose kind wins over the reviewed state — the index must step
+        // itself, or `v` would toggle the same hunk off again. Unmarking
+        // stays put, to re-read the hunk just reopened.
+        let marking = !self.reviewed.contains(&id);
+        self.toggle(id.clone());
+        if marking
+            && let Some(group) = self.group()
+            && let Some(pos) = group.items.iter().position(|item| item.id == id)
+        {
+            self.current = (pos + 1).min(group.items.len() - 1);
         }
     }
 
@@ -496,25 +568,63 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(command) = crate::keys::command(s, "review", ev) else {
         return false;
     };
-    match command {
-        "review.next-group" => s.review.move_group(1),
-        "review.prev-group" => s.review.move_group(-1),
-        "view.down" => s.review.move_hunk(1),
-        "view.up" => s.review.move_hunk(-1),
-        "review.mark" => s.review.toggle_current(),
+    // A mark or a group change puts the reader on a new hunk: its header
+    // takes the top of the viewport, the place the last one sat. `view.down`
+    // and `view.up` only reveal the neighbouring hunk, scrolling just far
+    // enough to show it.
+    let top = match command {
+        "review.next-group" => {
+            s.review.move_group(1);
+            true
+        }
+        "review.prev-group" => {
+            s.review.move_group(-1);
+            true
+        }
+        "view.down" => {
+            s.review.move_hunk(1);
+            false
+        }
+        "view.up" => {
+            s.review.move_hunk(-1);
+            false
+        }
+        "review.mark" => {
+            s.review.toggle_current();
+            true
+        }
         "review.comment" => {
             tx.focus("review-comment", true);
             return true;
         }
         _ => return false,
-    }
-    scroll_current(s, tx);
+    };
+    scroll_current(s, tx, top);
     true
 }
 
-fn scroll_current(s: &State, tx: &mut Tx) {
+fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
     if let Some(item) = s.review.current_item() {
-        tx.scroll_into_view(format!("hunk-{}", item.index));
+        let key = format!("hunk-{}", item.index);
+        if top {
+            // Put the current card's header at the top of the viewport, at
+            // once: a reveal would be computed against the heights of the
+            // commit that is leaving (the marked hunk still occupying its
+            // card's height), land mid-hunk, and keep following the row as
+            // its neighbours settle. The offset is the settled heights of
+            // the cards above the current one (`Model::top_offset`),
+            // addressed to the viewport so it lands whether or not the
+            // current card is mounted yet — the next hunk is usually
+            // below the window. A card still folding above the target
+            // arrives at the top as its fold lands; the offset itself
+            // never moves again. Where the whole group fits the viewport
+            // the offset clamps to 0 and every card simply shows.
+            if let Some(y) = s.review.top_offset() {
+                tx.scroll_to_instant("review-main", 0.0, y);
+            }
+        } else {
+            tx.scroll_into_view(key);
+        }
     }
 }
 
@@ -616,7 +726,13 @@ fn rail_row(s: &State, i: usize) -> El {
             None => return el().w_full().h(32.0),
         },
     };
-    el().w_full().pb(2.0).child(inner)
+    // No presence fade here either, for the same reason as the cards: the
+    // marked row leaves this list in the commit the next row takes the
+    // selection, and a fading exit would read as the old selection lingering.
+    el().w_full()
+        .pb(2.0)
+        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
+        .child(inner)
 }
 
 /// The tone a kind's card tag is drawn in. A colour choice, so it stays with
@@ -923,7 +1039,8 @@ fn main_pane(s: &State) -> El {
             .child(ui::muted(format!("no changes against {}", m.trunk_name())));
     } else if let Some(group) = m.group() {
         let count = group.items.len();
-        let version = m.version;
+        let version = m.estimates_version;
+        let rows_version = m.rows_version;
         // One virtual row per item of the current group: only the cards near
         // the viewport are built, laid out and shaped, however many hunks the
         // branch carries. The 12 pt gap between cards rides inside each row
@@ -935,7 +1052,7 @@ fn main_pane(s: &State) -> El {
             .virtual_rows::<State>(count, 180.0, card_key, card_row)
             .virtual_row_estimates(card_estimate)
             .virtual_row_estimates_version(version)
-            .virtual_rows_version(version);
+            .virtual_rows_version(rows_version);
         main = main.child(list);
     }
     ui::bar(main.scroll(Default::default()))
@@ -957,36 +1074,32 @@ fn card_row(s: &State, i: usize) -> El {
         return el().w_full();
     };
     let mark = crate::keys::cap(s, "review", "review.mark");
+    // Presence is instant and the row folds on the fold spring. Marking a
+    // hunk regroups it out of this list in the same commit the next card
+    // takes its place: Rune's default exit/enter crossfade would paint both
+    // cards' lines in the one place for a few frames, and its growth-stack
+    // closing pace would hold the leaving row's space, empty, for over a
+    // second. Instant presence leaves no ghost; `fold_glide` shuts the
+    // row's space on the fold spring where a staying row was in view, so
+    // the next card rises into the top as the space closes. A card that
+    // stays in the list (by file, or a kind group) folds by its body's own
+    // height animation, on the same spring, ink clipped inside it.
     el().w_full()
         .pb(12.0)
+        .fold_glide(t::motion::FOLD)
+        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .child(hunk_card(m, item, &mark, &s.host.theme))
 }
 
-/// What row `i` will measure, before it mounts: the card's head plus one
-/// [`t::LINE_H`] per painted line the body shows (none folded away), its
-/// border, and the 12 pt gap in its padding. A mounted card's own
-/// measurement takes over; this only has to be close for the scrollbar and
-/// for jumps to land near the card.
+/// What row `i` will measure, before it mounts ([`Model::card_height`]).
+/// A mounted card's own measurement takes over; this only has to be close
+/// for the scrollbar and for jumps to land near the card.
 fn card_estimate(s: &State, i: usize) -> f32 {
     let m = &s.review;
-    let Some(item) = m.group().and_then(|group| group.items.get(i)) else {
-        return 180.0;
-    };
-    let lines = m
-        .painted_at
-        .get(&item.id)
-        .map(|&(f, h)| m.painted[f].hunks[h].lines.len())
-        .unwrap_or_else(|| item.lines.len());
-    let (head, shown) = if item.kind == Kind::Moved {
-        // `py(10)` over a small button: 44 pt of head, lines only when the
-        // person opened it and it is not reviewed.
-        let expanded = m.shown.contains(&item.id) && !m.reviewed.contains(&item.id);
-        (44.0, expanded.then_some(lines))
-    } else {
-        let folded = m.reviewed.contains(&item.id);
-        (t::CARD_HEAD_H, (!folded).then_some(lines))
-    };
-    head + shown.map_or(0.0, |n| n as f32 * t::LINE_H) + 2.0 + 12.0
+    match m.group().and_then(|group| group.items.get(i)) {
+        Some(item) => m.card_height(item),
+        None => 180.0,
+    }
 }
 
 fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
@@ -1072,7 +1185,7 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Th
                     s.review.shown.insert(id.clone());
                 }
                 // The card's height estimate follows what it now shows.
-                s.review.version = s.review.version.wrapping_add(1);
+                s.review.estimates_version = s.review.estimates_version.wrapping_add(1);
             }),
         )
         .child(reviewed_button(item, reviewed, mark));
