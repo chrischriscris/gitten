@@ -65,6 +65,8 @@ pub struct Model {
     files_error: Option<String>,
     rows: usize,
     focus_pending: bool,
+    /// The detail rail's Files section folded away to its heading.
+    files_collapsed: bool,
 }
 
 impl Default for Model {
@@ -78,6 +80,7 @@ impl Default for Model {
             files_error: None,
             rows: 30,
             focus_pending: true,
+            files_collapsed: false,
         }
     }
 }
@@ -521,6 +524,7 @@ fn detail_rail(s: &State) -> El {
         ],
         58.0,
     );
+    let files_collapsed = s.history.files_collapsed;
     let mut content = col()
         .key("commit-detail-content")
         .w_full()
@@ -528,9 +532,26 @@ fn detail_rail(s: &State) -> El {
         .gap(12.0)
         .child(ui::words(commit.subject.clone(), t::heading(), t::text_strong()).w_full())
         .child(facts)
-        .child(ui::section("Files"));
+        .child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .items_center()
+                .child(
+                    ui::disclosure("history-files-toggle", !files_collapsed)
+                        .focusable(true)
+                        .help(if files_collapsed { "Expand" } else { "Fold" })
+                        .on_press(|s: &mut State, _tx: &mut Tx| {
+                            s.history.files_collapsed = !s.history.files_collapsed;
+                        }),
+                )
+                .child(ui::section("Files")),
+        );
     let loaded = s.history.files_for.as_deref() == Some(sha.as_str());
-    if !loaded {
+    if files_collapsed {
+        // Folded to its heading: loading, error and file rows alike wait
+        // under the chevron.
+    } else if !loaded {
         content = content.child(ui::muted("loading"));
     } else if let Some(error) = &s.history.files_error {
         content = content
@@ -585,6 +606,8 @@ fn detail_rail(s: &State) -> El {
 fn file_row(file: &CommitFile) -> El {
     row()
         .key(format!("commit-file-{}", file.path))
+        .fold_glide(t::motion::FOLD)
+        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .w_full()
         .gap(8.0)
         .py(2.0)

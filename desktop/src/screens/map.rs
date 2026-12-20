@@ -68,6 +68,12 @@ pub struct Model {
     pub space_by: SpaceBy,
     pub selected: Option<String>,
     pub scale: f32,
+    /// The Show filters folded away to their heading.
+    pub show_collapsed: bool,
+    /// The Space by control folded away to its heading.
+    pub space_collapsed: bool,
+    /// The detail rail's Commits folded away to its heading.
+    pub commits_collapsed: bool,
 }
 
 impl Default for Model {
@@ -84,6 +90,9 @@ impl Default for Model {
             space_by: SpaceBy::Order,
             selected: None,
             scale: 1.0,
+            show_collapsed: false,
+            space_collapsed: false,
+            commits_collapsed: false,
         }
     }
 }
@@ -716,8 +725,27 @@ fn filters_rail(s: &State) -> El {
         (kinds, stale)
     });
     let mut list = col().w_full().gap(2.0).px(16.0).py(16.0);
-    list = list.child(el().pb(6.0).child(ui::section("Show")));
-    for filter in Filter::ALL {
+    list = list.child(
+        row()
+            .w_full()
+            .gap(4.0)
+            .pb(6.0)
+            .items_center()
+            .child(
+                ui::disclosure("map-show-toggle", !s.map.show_collapsed)
+                    .focusable(true)
+                    .help(if s.map.show_collapsed {
+                        "Expand"
+                    } else {
+                        "Fold"
+                    })
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        s.map.show_collapsed = !s.map.show_collapsed;
+                    }),
+            )
+            .child(ui::section("Show")),
+    );
+    for filter in Filter::ALL.into_iter().filter(|_| !s.map.show_collapsed) {
         let on = s.map.filter_on(filter);
         let count = match (filter, &counts) {
             (Filter::Stale, Some((_, stale))) => *stale,
@@ -745,6 +773,8 @@ fn filters_rail(s: &State) -> El {
         list = list.child(
             row()
                 .key(filter.key())
+                .fold_glide(t::motion::FOLD)
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                 .w_full()
                 .py(5.0)
                 .gap(9.0)
@@ -769,22 +799,44 @@ fn filters_rail(s: &State) -> El {
     }
 
     list = list.child(
-        col()
+        row()
             .w_full()
+            .gap(4.0)
             .pt(18.0)
             .pb(6.0)
+            .items_center()
+            .child(
+                ui::disclosure("map-space-toggle", !s.map.space_collapsed)
+                    .focusable(true)
+                    .help(if s.map.space_collapsed {
+                        "Expand"
+                    } else {
+                        "Fold"
+                    })
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        s.map.space_collapsed = !s.map.space_collapsed;
+                    }),
+            )
             .child(ui::section("Space by")),
     );
-    let space_index = match s.map.space_by {
-        SpaceBy::Order => 0,
-        SpaceBy::Date => 1,
-    };
-    list = list.child(row().w_full().child(ui::segmented(
-        "map-space",
-        &["Order", "Date"],
-        space_index,
-        pick_space,
-    )));
+    if !s.map.space_collapsed {
+        let space_index = match s.map.space_by {
+            SpaceBy::Order => 0,
+            SpaceBy::Date => 1,
+        };
+        list = list.child(
+            row()
+                .w_full()
+                .fold_glide(t::motion::FOLD)
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
+                .child(ui::segmented(
+                    "map-space",
+                    &["Order", "Date"],
+                    space_index,
+                    pick_space,
+                )),
+        );
+    }
 
     let hint = |left: El, right: El| {
         row()
@@ -1058,6 +1110,8 @@ fn detail_rail(s: &State) -> El {
         commit_list = commit_list.child(
             row()
                 .w_full()
+                .fold_glide(t::motion::FOLD)
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                 .gap(10.0)
                 .py(5.0)
                 .items_center()
@@ -1132,7 +1186,8 @@ fn detail_rail(s: &State) -> El {
     } else {
         ui::dot(dot_color, 10.0)
     };
-    rail.px(16.0)
+    let rail = rail
+        .px(16.0)
         .py(16.0)
         .child(
             row().w_full().gap(8.0).items_center().child(mark).child(
@@ -1143,9 +1198,32 @@ fn detail_rail(s: &State) -> El {
             ),
         )
         .child(el().w_full().pt(10.0).child(facts))
-        .child(el().w_full().pt(18.0).child(ui::section("Commits")))
-        .child(el().w_full().pt(8.0).child(commit_list))
-        .child(el().w_full().pt(18.0).child(actions))
+        .child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .pt(18.0)
+                .items_center()
+                .child(
+                    ui::disclosure("map-commits-toggle", !s.map.commits_collapsed)
+                        .focusable(true)
+                        .help(if s.map.commits_collapsed {
+                            "Expand"
+                        } else {
+                            "Fold"
+                        })
+                        .on_press(|s: &mut State, _tx: &mut Tx| {
+                            s.map.commits_collapsed = !s.map.commits_collapsed;
+                        }),
+                )
+                .child(ui::section("Commits")),
+        );
+    if s.map.commits_collapsed {
+        rail.child(el().w_full().pt(18.0).child(actions))
+    } else {
+        rail.child(el().w_full().pt(8.0).child(commit_list))
+            .child(el().w_full().pt(18.0).child(actions))
+    }
 }
 
 // -------------------------------------------------------------------- tests

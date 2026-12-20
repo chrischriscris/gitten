@@ -182,6 +182,7 @@ pub struct State {
     pub operations: crate::screens::operations::Model,
     pub preview: crate::screens::preview::Model,
     pub settings: crate::screens::settings::Model,
+    pub changes: crate::screens::changes::Model,
     /// One line of feedback: a finished write, a refusal, a question.
     pub notice: Option<String>,
 
@@ -318,6 +319,7 @@ impl State {
             operations: Default::default(),
             preview: Default::default(),
             settings: Default::default(),
+            changes: Default::default(),
             notice: None,
             clipboard: CherryClipboard::new(),
             rebase_base: None,
@@ -580,6 +582,7 @@ impl State {
         self.review = Default::default();
         self.map = Default::default();
         self.operations = Default::default();
+        self.changes = Default::default();
         self.arm = None;
         self.rebase_base = None;
         self.show(Screen::Changes);

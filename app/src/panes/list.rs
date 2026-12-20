@@ -11,10 +11,13 @@
 //! A sectioned pane is the same list with headings: a heading is furniture
 //! (no key, no arm target, never under the cursor), a filter keeps the
 //! heading of every group that still has a match, and the counts a filter
-//! note spells exclude headings. A flat list never marks a row as a heading
-//! and takes the plain indexed match path untouched.
+//! note spells exclude headings. A section a row type marks foldable (its
+//! heading and entries answering one [`Item::fold_id`]) folds away to its
+//! heading for the session; every client of the list then navigates,
+//! filters and anchors over the folded table without knowing a fold exists.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use gitten_core::list::{self, Armed};
 use gitten_core::search::TextIndex;
@@ -29,6 +32,16 @@ pub trait Item<A> {
     /// verb can aim or the cursor can rest. Flat panes never have one.
     fn is_heading(&self) -> bool {
         false
+    }
+
+    /// The stable identity of the foldable section this row heads or
+    /// belongs to: a heading and every entry under it answer the same id,
+    /// so folding the section folds away all but its heading. `None` — the
+    /// default, and every flat pane's answer — means the row can never be
+    /// folded away. The id is a pane-local slug the list only ever compares
+    /// and stores; what the sections *are* is the pane's business.
+    fn fold_id(&self) -> Option<Cow<'_, str>> {
+        None
     }
 
     /// This row's identity, owned so it can outlive the row it came from.
@@ -83,6 +96,11 @@ pub struct List<R, A> {
     /// pane opens anyway and draws as unavailable, and the next successful
     /// refresh replaces it outright.
     available: bool,
+    /// Fold identities whose entries are folded away to their heading, for
+    /// the session of this list: a refresh keeps them, a filter respects
+    /// them, and landing on a folded row (a match jump, a programmatic
+    /// move) opens its section rather than resting somewhere invisible.
+    collapsed: HashSet<String>,
     /// The cursor, the top row and the height. Shared with every client.
     pub view: Viewport,
     /// The target awaiting its second press. One slot — the shared [`Armed`];
@@ -109,6 +127,7 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
             total: 0,
             shown: 0,
             available: true,
+            collapsed: HashSet::new(),
             view,
             armed: Armed::new(),
             dragging: false,
@@ -131,6 +150,7 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
             total: 0,
             shown: 0,
             available: false,
+            collapsed: HashSet::new(),
             view: Viewport::new(),
             armed: Armed::new(),
             dragging: false,
@@ -167,42 +187,170 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
         self.refilter();
     }
 
+    /// Rebuilds the visible table from the rows, the standing filter and
+    /// the folded sections — one walk for flat and sectioned lists alike.
+    /// An entry shows when it matches the filter (every entry does, with
+    /// none standing) and its section is not folded. A heading shows when
+    /// an entry under it shows; a folded section with matches under it
+    /// keeps its heading too, folded away to exactly that heading, so
+    /// there is always a handle left to open it by. With no filter an
+    /// entry-less heading shows as it always has.
     fn refilter(&mut self) {
-        self.visible = match &self.query {
-            None => {
-                self.shown = self.total;
-                list::identity(&self.rows)
-            }
-            Some(q) if !self.headings => {
-                let hits = self.search.indices(q);
-                self.shown = hits.len();
-                hits
-            }
-            Some(q) => {
-                let mut hits = self.search.indices(q).into_iter();
-                let mut next = hits.next();
-                let mut out = Vec::new();
-                let mut pending = None;
-                let mut shown = 0;
-                for (i, row) in self.rows.iter().enumerate() {
-                    if row.is_heading() {
-                        pending = Some(i);
-                        continue;
-                    }
-                    if next == Some(i) {
-                        if let Some(heading) = pending.take() {
-                            out.push(heading);
-                        }
-                        out.push(i);
-                        shown += 1;
-                        next = hits.next();
+        let has_query = self.query.is_some();
+        let mut hits = match &self.query {
+            None => Vec::new(),
+            Some(q) => self.search.indices(q),
+        }
+        .into_iter();
+        let mut next_hit = hits.next();
+        let mut out = Vec::new();
+        let mut shown = 0;
+        let mut pending: Option<usize> = None;
+        let mut pending_folded_match = false;
+        let mut pending_had_entry = false;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.is_heading() {
+                if let Some(heading) = pending.take() {
+                    if pending_folded_match || (!has_query && !pending_had_entry) {
+                        out.push(heading);
                     }
                 }
-                self.shown = shown;
-                out
+                pending = Some(i);
+                pending_folded_match = false;
+                pending_had_entry = false;
+                continue;
             }
-        };
+            pending_had_entry = true;
+            let matches = if has_query {
+                let hit = next_hit == Some(i);
+                if hit {
+                    next_hit = hits.next();
+                }
+                hit
+            } else {
+                true
+            };
+            if !matches {
+                continue;
+            }
+            if self.is_collapsed_row(row) {
+                pending_folded_match = true;
+                continue;
+            }
+            if let Some(heading) = pending.take() {
+                out.push(heading);
+            }
+            out.push(i);
+            shown += 1;
+        }
+        if let Some(heading) = pending.take() {
+            if pending_folded_match || (!has_query && !pending_had_entry) {
+                out.push(heading);
+            }
+        }
+        self.visible = out;
+        self.shown = shown;
         self.view.set_len(self.visible.len());
+    }
+
+    /// Whether `row` sits in a section folded away to its heading.
+    fn is_collapsed_row(&self, row: &R) -> bool {
+        row.fold_id()
+            .is_some_and(|id| self.collapsed.contains::<str>(id.as_ref()))
+    }
+
+    /// Whether the section named `fold_id` is folded away to its heading.
+    pub fn fold_collapsed(&self, fold_id: &str) -> bool {
+        self.collapsed.contains(fold_id)
+    }
+
+    /// Folds the section named `fold_id` away to its heading, or opens it
+    /// again. The cursor stays on its row when the row survives, and walks
+    /// to the next visible entry — or back to the previous one — when its
+    /// own section folds away under it: the cursor is never left resting
+    /// on a row nobody can see. An armed question over a row in the folded
+    /// section dies with the fold.
+    pub fn toggle_fold(&mut self, fold_id: &str) {
+        let anchored = self.row_at(self.view.cursor()).and_then(Item::key);
+        let source = self.visible.get(self.view.cursor()).copied();
+        if !self.collapsed.remove(fold_id) {
+            self.collapsed.insert(fold_id.to_string());
+        }
+        self.refilter();
+        let drop_arm = self.armed.get().is_some_and(|target| {
+            self.rows
+                .iter()
+                .any(|row| row.matches_arm(target) && self.is_collapsed_row(row))
+        });
+        if drop_arm {
+            self.armed.disarm();
+        }
+        self.restore_cursor(anchored, source);
+    }
+
+    /// Opens a folded section, keeping the cursor on its row. A no-op when
+    /// the section is open already.
+    pub fn expand_fold(&mut self, fold_id: &str) {
+        if !self.collapsed.remove(fold_id) {
+            return;
+        }
+        let anchored = self.row_at(self.view.cursor()).and_then(Item::key);
+        let source = self.visible.get(self.view.cursor()).copied();
+        self.refilter();
+        self.restore_cursor(anchored, source);
+    }
+
+    /// Opens `fold_id`'s section if it is folded, refiltering so its rows
+    /// show; true when it was folded. The caller moving the cursor
+    /// (`next_match`, `go_to_key`) places it afterwards, so no cursor
+    /// restore happens here.
+    fn expand_fold_id(&mut self, fold_id: &str) -> bool {
+        if self.collapsed.remove(fold_id) {
+            self.refilter();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Puts the cursor back on the row `key` names in the rebuilt visible
+    /// table — the row the fold kept or took — or, when that row is gone
+    /// from view, on the next entry after `source`, else the previous one,
+    /// else wherever a settle from the top lands.
+    fn restore_cursor(&mut self, key: Option<R::Key>, source: Option<usize>) {
+        if let Some(key) = &key {
+            let pos = self
+                .visible
+                .iter()
+                .position(|&r| self.rows.get(r).is_some_and(|row| row.has_key(key)));
+            if let Some(pos) = pos {
+                self.view.go_to(pos);
+                return;
+            }
+        }
+        if let Some(src) = source {
+            if let Some(pos) = self
+                .visible
+                .iter()
+                .position(|&r| r > src && !self.rows[r].is_heading())
+            {
+                self.view.go_to(pos);
+                return;
+            }
+            if let Some(pos) = self
+                .visible
+                .iter()
+                .rposition(|&r| r < src && !self.rows[r].is_heading())
+            {
+                self.view.go_to(pos);
+                return;
+            }
+        }
+        if !self.visible.is_empty() {
+            self.view.go_to(0);
+            let from = self.view.cursor();
+            self.settle(from);
+        }
     }
 
     /// Whether the list was read at all.
@@ -248,6 +396,19 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
         let anchored = self.row_at(self.view.cursor()).and_then(Item::key);
         self.query = next;
         self.refilter();
+        // The row the keyboard stays on is never folded away: a search
+        // that keeps it in a folded section opens that section.
+        if let Some(key) = &anchored {
+            let fid = self
+                .rows
+                .iter()
+                .find(|row| row.has_key(key))
+                .and_then(|row| row.fold_id())
+                .map(|id| id.into_owned());
+            if let Some(fid) = fid {
+                self.expand_fold_id(&fid);
+            }
+        }
         self.armed.disarm();
         let cursor = anchored
             .and_then(|key| {
@@ -261,33 +422,53 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
         self.settle(from);
     }
 
-    /// The next — or previous — matching row, wrapping over the entries of
-    /// the filtered list (never a heading). With no filter standing it does
-    /// nothing.
+    /// The next — or previous — matching row, wrapping over the matches
+    /// (never a heading). A match in a folded section opens that section
+    /// as the jump lands on it, so a search reaches rows a fold hid.
+    /// With no filter standing it does nothing.
     pub fn next_match(&mut self, by: isize) {
-        if self.query.is_none() || self.visible.is_empty() {
+        let Some(query) = self.query.clone() else {
+            return;
+        };
+        let hits = self.search.indices(&query);
+        if hits.is_empty() {
             return;
         }
-        let at = if self.headings {
-            let mut matches = Vec::new();
-            for (i, &d) in self.visible.iter().enumerate() {
-                if self.rows.get(d).is_some_and(|row| !row.is_heading()) {
-                    matches.push(i);
-                }
-            }
-            if matches.is_empty() {
-                return;
-            }
-            match matches.iter().position(|&i| i == self.view.cursor()) {
-                Some(idx) => matches[list::wrap_index(idx, by, matches.len())],
-                None if by.is_negative() => matches[matches.len() - 1],
-                None => matches[0],
-            }
-        } else {
-            list::wrap_index(self.view.cursor(), by, self.visible.len())
+        let cursor_source = self.visible.get(self.view.cursor()).copied();
+        let idx = match hits.iter().position(|&r| Some(r) == cursor_source) {
+            Some(i) => list::wrap_index(i, by, hits.len()),
+            None if by.is_negative() => hits.len() - 1,
+            None => 0,
+        };
+        let target = hits[idx];
+        let fid = self.rows[target].fold_id().map(|id| id.into_owned());
+        if let Some(fid) = fid {
+            self.expand_fold_id(&fid);
+        }
+        let Some(at) = self.visible.iter().position(|&r| r == target) else {
+            return;
         };
         self.armed.disarm();
         self.view.go_to(at);
+    }
+
+    /// Moves the cursor onto the row carrying `key`, opening its section
+    /// first when the row is folded away — a selection placed on a row is
+    /// never left invisible. False when no row carries the key, or the
+    /// standing filter keeps it out of view even opened.
+    pub fn go_to_key(&mut self, key: &R::Key) -> bool {
+        let Some(source) = self.rows.iter().position(|row| row.has_key(key)) else {
+            return false;
+        };
+        let fid = self.rows[source].fold_id().map(|id| id.into_owned());
+        if let Some(fid) = fid {
+            self.expand_fold_id(&fid);
+        }
+        let Some(at) = self.visible.iter().position(|&r| r == source) else {
+            return false;
+        };
+        self.go_to(at);
+        true
     }
 
     pub fn clear_search(&mut self) {
@@ -308,6 +489,25 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
         self.rows = rows;
         self.reindex();
         self.view.scroll_to(old.top());
+        // The anchored row survives but folded away: opening its section
+        // keeps the keyboard on a row it can see.
+        if let Some(key) = &anchored {
+            let hidden = !self
+                .visible
+                .iter()
+                .any(|&r| self.rows.get(r).is_some_and(|row| row.has_key(key)));
+            if hidden {
+                let fid = self
+                    .rows
+                    .iter()
+                    .find(|row| row.has_key(key))
+                    .and_then(|row| row.fold_id())
+                    .map(|id| id.into_owned());
+                if let Some(fid) = fid {
+                    self.expand_fold_id(&fid);
+                }
+            }
+        }
         let cursor = anchored
             .and_then(|key| {
                 self.visible
@@ -728,5 +928,147 @@ mod tests {
             v.current_row().map(TestItem::key),
             Some(Some("origin/gamma".into()))
         );
+    }
+
+    /// A foldable row: a heading and its entries answering one fold id.
+    enum FoldItem {
+        Heading(&'static str),
+        Entry(&'static str, &'static str),
+    }
+
+    impl Item<String> for FoldItem {
+        type Key = String;
+
+        fn is_heading(&self) -> bool {
+            matches!(self, FoldItem::Heading(_))
+        }
+
+        fn fold_id(&self) -> Option<Cow<'_, str>> {
+            match self {
+                FoldItem::Heading(section) => Some(Cow::Borrowed(section)),
+                FoldItem::Entry(section, _) => Some(Cow::Borrowed(section)),
+            }
+        }
+
+        fn key(&self) -> Option<String> {
+            match self {
+                FoldItem::Heading(_) => None,
+                FoldItem::Entry(_, key) => Some((*key).into()),
+            }
+        }
+
+        fn has_key(&self, key: &String) -> bool {
+            matches!(self, FoldItem::Entry(_, k) if *k == key.as_str())
+        }
+
+        fn search_text(&self) -> Cow<'_, str> {
+            match self {
+                FoldItem::Heading(_) => Cow::Borrowed(""),
+                FoldItem::Entry(_, text) => Cow::Borrowed(text),
+            }
+        }
+
+        fn arm_target(&self, _standing: Option<&String>) -> Option<String> {
+            match self {
+                FoldItem::Heading(_) => None,
+                FoldItem::Entry(_, key) => Some((*key).into()),
+            }
+        }
+
+        fn matches_arm(&self, target: &String) -> bool {
+            matches!(self, FoldItem::Entry(_, key) if *key == target.as_str())
+        }
+    }
+
+    fn foldable() -> List<FoldItem, String> {
+        List::from_rows(vec![
+            FoldItem::Heading("a"),
+            FoldItem::Entry("a", "alpha"),
+            FoldItem::Entry("a", "beta"),
+            FoldItem::Heading("b"),
+            FoldItem::Entry("b", "gamma"),
+        ])
+    }
+
+    fn on_key(v: &List<FoldItem, String>) -> Option<String> {
+        v.current_row().and_then(FoldItem::key)
+    }
+
+    #[test]
+    fn folding_a_section_leaves_its_heading_and_moves_a_cursor_it_held() {
+        let mut v = foldable();
+        v.set_height(6);
+        assert_eq!(on_key(&v).as_deref(), Some("alpha"));
+
+        // Folding the section under the cursor walks it to the next entry.
+        v.toggle_fold("a");
+        assert!(v.fold_collapsed("a"));
+        assert_eq!(v.visible(), &[0, 3, 4], "folded to its heading");
+        assert_eq!(on_key(&v).as_deref(), Some("gamma"));
+        // Navigation skips the folded rows entirely.
+        v.to_top();
+        assert_eq!(on_key(&v).as_deref(), Some("gamma"));
+        v.up();
+        assert_eq!(
+            on_key(&v).as_deref(),
+            Some("gamma"),
+            "no way up into a fold"
+        );
+
+        // Folding the last section walks the cursor back to what shows.
+        v.toggle_fold("b");
+        assert_eq!(v.visible(), &[0, 3]);
+        assert_eq!(v.current_row().map(FoldItem::is_heading), Some(true));
+
+        // Opening again keeps the cursor where it can rest.
+        v.expand_fold("a");
+        assert!(!v.fold_collapsed("a"));
+        assert_eq!(v.visible(), &[0, 1, 2, 3]);
+        assert!(!v.current_row().is_some_and(FoldItem::is_heading));
+    }
+
+    #[test]
+    fn landing_on_a_folded_row_opens_its_section() {
+        let mut v = foldable();
+        v.set_height(6);
+        v.toggle_fold("a");
+        assert_eq!(on_key(&v).as_deref(), Some("gamma"));
+
+        // A programmatic move onto a folded row opens its section.
+        assert!(v.go_to_key(&"beta".to_string()));
+        assert!(!v.fold_collapsed("a"));
+        assert_eq!(on_key(&v).as_deref(), Some("beta"));
+        assert!(!v.go_to_key(&"absent".to_string()));
+        assert_eq!(on_key(&v).as_deref(), Some("beta"));
+
+        // A search jump onto a folded match opens its section too: the
+        // folded match still hides its row but keeps its heading.
+        v.toggle_fold("a");
+        v.apply_query("alph");
+        assert_eq!(v.visible(), &[0], "the folded heading over a hidden match");
+        v.next_match(1);
+        assert!(!v.fold_collapsed("a"));
+        assert_eq!(v.visible(), &[0, 1]);
+        assert_eq!(on_key(&v).as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn folding_disarms_a_question_over_a_folded_row_and_survives_refresh() {
+        let mut v = foldable();
+        v.set_height(6);
+        assert!(!v.confirm_or_arm("alpha".to_string()));
+        v.toggle_fold("a");
+        assert_eq!(v.armed_row(), None, "the armed row folded away");
+
+        v.replace_rows(vec![
+            FoldItem::Heading("a"),
+            FoldItem::Entry("a", "alpha"),
+            FoldItem::Entry("a", "beta"),
+            FoldItem::Heading("b"),
+            FoldItem::Entry("b", "gamma"),
+        ]);
+        assert!(v.fold_collapsed("a"), "a refresh keeps the fold");
+        assert_eq!(v.visible(), &[0, 3, 4]);
+        assert_eq!(on_key(&v).as_deref(), Some("gamma"));
     }
 }

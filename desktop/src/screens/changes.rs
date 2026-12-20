@@ -23,6 +23,15 @@ use crate::ui::{self, Button, Tone};
 /// the virtualised view, not a card.
 const MAX_LINES: usize = 1500;
 
+/// What the Changes screen keeps between frames. The files list and its
+/// section folds are the shared model's (`gitten_app::panes::files`); this
+/// holds only the Stashes block's fold, because that list is the window's
+/// own `Vec` — its fold is the window's too.
+#[derive(Default)]
+pub struct Model {
+    stashes_collapsed: bool,
+}
+
 pub fn strip(s: &State) -> El {
     use crate::screens::preview;
     let mut strip = shell::strip(s, false);
@@ -128,12 +137,49 @@ fn files_rail(s: &State) -> El {
     let mut list = col().w_full().gap(2.0).px(10.0);
     for shown in 0..s.files.visible_len() {
         list = match s.files.row_at(shown) {
-            Some(Entry::Heading { section, count }) => list.child(
-                el().pt(if shown == 0 { 0.0 } else { 16.0 })
-                    .px(8.0)
-                    .pb(6.0)
-                    .child(ui::section_row(section.label(), count.clone())),
-            ),
+            Some(Entry::Heading { section, count }) => {
+                let section = *section;
+                let slug = section.slug();
+                let collapsed = s.files.section_collapsed(section);
+                // Pressing the heading lands on the section's first file,
+                // opening the section when it is folded — the shared model
+                // owns that landing, this row only names the file.
+                let first = s.files.rows().iter().find_map(|row| match row {
+                    Entry::File(f) if f.section == section => Some(f.path.clone()),
+                    _ => None,
+                });
+                let chevron = ui::disclosure(format!("files-{slug}-toggle"), !collapsed)
+                    .focusable(true)
+                    .help(if collapsed { "Expand" } else { "Fold" })
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        s.files.toggle_section(section);
+                        // Folding may have walked the cursor off its file;
+                        // the diff follows the cursor, as a row press does.
+                        s.show_current_file();
+                    });
+                list.child(
+                    row()
+                        .key(format!("files-heading-{slug}"))
+                        .w_full()
+                        .gap(6.0)
+                        .pt(if shown == 0 { 0.0 } else { 16.0 })
+                        .px(2.0)
+                        .pb(6.0)
+                        .items_center()
+                        .focusable(true)
+                        .on_press(move |s: &mut State, _tx: &mut Tx| {
+                            if let Some(path) = &first
+                                && s.files.go_to_file(section, path)
+                            {
+                                s.show_current_file();
+                            }
+                        })
+                        .child(chevron)
+                        .child(ui::section(section.label()))
+                        .child(ui::spring())
+                        .child(ui::words(count.clone(), t::section(), t::label())),
+                )
+            }
             Some(Entry::File(file)) => list.child(file_row(s, shown, file)),
             None => list,
         };
@@ -147,14 +193,29 @@ fn files_rail(s: &State) -> El {
             list.scroll(Default::default()).grow(1.0).min_h(0.0),
         ));
     if !s.stashes.is_empty() {
-        let mut stashes = col()
-            .w_full()
-            .gap(2.0)
-            .pt(16.0)
-            .child(el().px(8.0).pb(6.0).child(ui::section("Stashes")));
-        for stash in s.stashes.iter().take(5) {
+        let stashes_collapsed = s.changes.stashes_collapsed;
+        let mut stashes = col().w_full().gap(2.0).pt(16.0).child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .px(2.0)
+                .pb(6.0)
+                .items_center()
+                .child(
+                    ui::disclosure("files-stashes-toggle", !stashes_collapsed)
+                        .focusable(true)
+                        .help(if stashes_collapsed { "Expand" } else { "Fold" })
+                        .on_press(|s: &mut State, _tx: &mut Tx| {
+                            s.changes.stashes_collapsed = !s.changes.stashes_collapsed;
+                        }),
+                )
+                .child(ui::section("Stashes")),
+        );
+        for stash in s.stashes.iter().take(5).filter(|_| !stashes_collapsed) {
             stashes = stashes.child(
                 row()
+                    .fold_glide(t::motion::FOLD)
+                    .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                     .px(8.0)
                     .py(6.0)
                     .gap(8.0)
@@ -180,14 +241,13 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
         (rune::Color::TRANSPARENT, t::text())
     };
     let mut r = row()
-        .key(format!(
-            "file-{}-{}",
-            section_slug(file.section),
-            file.path_text
-        ))
+        .key(format!("file-{}-{}", file.section.slug(), file.path_text))
         // Matched by path, so staging flies the row from Unstaged to Staged.
         .matched(format!("file:{}", file.path_text))
         .matched_motion(t::motion::MOVE)
+        // Folding the section closes the row's space on the fold spring.
+        .fold_glide(t::motion::FOLD)
+        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .w_full()
         .h(32.0)
         .px(8.0)
@@ -223,14 +283,10 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
     r
 }
 
-/// A section as a key fragment: `file-unstaged-src/main.rs`.
-fn section_slug(section: Section) -> &'static str {
-    match section {
-        Section::Staged => "staged",
-        Section::Unstaged => "unstaged",
-        Section::Untracked => "untracked",
-        Section::Conflicts => "conflicts",
-    }
+/// Whether any file row is showing — the first file row ends the search,
+/// so this never walks past the headings at the top of the rail.
+fn any_file_showing(s: &State) -> bool {
+    (0..s.files.visible_len()).any(|shown| matches!(s.files.row_at(shown), Some(Entry::File(_))))
 }
 
 /// Keys while the files rail has focus: the shared verbs by name.
@@ -278,7 +334,9 @@ fn diff_pane(s: &State) -> El {
     // empty body straight through to its result. `switch_desk` has already
     // cleared the previous desk's diff, so nothing of it is shown here.
     match &s.diff {
-        None if s.files.available() && s.files.visible_len() == 0 => {
+        // Nothing showing, not nothing loaded: a clean tree, or every
+        // section folded away to its heading.
+        None if s.files.available() && !any_file_showing(s) => {
             main = main
                 .items_center()
                 .justify_center()

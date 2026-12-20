@@ -76,6 +76,13 @@ impl Item<(Section, PathBytes)> for Entry {
         }
     }
 
+    fn fold_id(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Entry::Heading { section, .. } => Some(Cow::Borrowed(section.slug())),
+            Entry::File(f) => Some(Cow::Borrowed(f.section.slug())),
+        }
+    }
+
     fn arm_target(&self, _standing: Option<&(Section, PathBytes)>) -> Option<(Section, PathBytes)> {
         match self {
             Entry::File(f) => Some((f.section, f.path.clone())),
@@ -146,15 +153,21 @@ pub enum Section {
 }
 
 impl Section {
-    /// The lowercase spelling the tests outline rows with.
-    #[cfg(test)]
-    pub fn name(self) -> &'static str {
+    /// The section's slug: its fold identity in the shared list, and the
+    /// spelling a client keys a section's rows by.
+    pub fn slug(self) -> &'static str {
         match self {
             Section::Staged => "staged",
             Section::Unstaged => "unstaged",
             Section::Untracked => "untracked",
             Section::Conflicts => "conflicts",
         }
+    }
+
+    /// The lowercase spelling the tests outline rows with.
+    #[cfg(test)]
+    pub fn name(self) -> &'static str {
+        self.slug()
     }
 
     /// The heading drawn over the group, in the caps the design gives it.
@@ -586,6 +599,15 @@ impl Files {
         self.apply_query("");
     }
 
+    /// The next — or previous — matching file, wrapping over the filtered
+    /// files. A match in a folded section opens that section as the jump
+    /// lands on it — the shared list's doing, rebuilt here so the grouped
+    /// projection follows the fold it opened.
+    pub fn next_match(&mut self, by: isize) {
+        self.list.next_match(by);
+        self.rebuild_grouped();
+    }
+
     // -------------------------------------------------------------- refresh
 
     /// Swaps in refreshed rows, keeping the cursor anchored to its file by
@@ -686,6 +708,40 @@ impl Files {
     /// section label — disarms.
     pub fn press(&mut self, shown: usize) {
         self.list.press_shown(shown);
+    }
+
+    // ------------------------------------------------------------ folding
+
+    /// Folds a section away to its heading, or opens it again. The shared
+    /// list holds the fold and every row it hides — navigation, the
+    /// filter, anchoring and the grouped projection all read the folded
+    /// table, so a client draws fewer rows and nothing else changes. A
+    /// fold lasts for this pane's session: a refresh keeps it.
+    pub fn toggle_section(&mut self, section: Section) {
+        self.list.toggle_fold(section.slug());
+        self.rebuild_grouped();
+    }
+
+    /// Opens a folded section. A no-op when it is open already.
+    pub fn expand_section(&mut self, section: Section) {
+        self.list.expand_fold(section.slug());
+        self.rebuild_grouped();
+    }
+
+    /// Whether a section is folded away to its heading.
+    pub fn section_collapsed(&self, section: Section) -> bool {
+        self.list.fold_collapsed(section.slug())
+    }
+
+    /// Moves the cursor onto a file, opening its section first when the
+    /// file sits in a folded one. False when the tree holds no such row,
+    /// or the standing filter keeps it out of view even opened.
+    pub fn go_to_file(&mut self, section: Section, path: &PathBytes) -> bool {
+        let landed = self.list.go_to_key(&(section, path.clone()));
+        if landed {
+            self.rebuild_grouped();
+        }
+        landed
     }
 }
 
@@ -1469,5 +1525,131 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn a_folded_section_hides_its_files_and_navigation_skips_them() {
+        let mut f = files(&sample_status());
+        f.set_height(9);
+        assert!(!f.section_collapsed(Section::Staged));
+
+        // Staged folds to its heading; the cursor it held walks on to the
+        // next file showing, and staged twins stay distinct from it.
+        f.toggle_section(Section::Staged);
+        assert!(f.section_collapsed(Section::Staged));
+        assert_eq!(f.visible_len(), 7);
+        assert!(matches!(
+            f.row_at(0),
+            Some(Entry::Heading {
+                section: Section::Staged,
+                ..
+            })
+        ));
+        let current = f.current_file().expect("a file under the cursor");
+        assert_eq!(
+            (current.section, current.path.as_bytes()),
+            (Section::Unstaged, &b"src/main.rs"[..]),
+            "the cursor crossed to the unstaged twin, not the folded staged one"
+        );
+        f.down();
+        assert_eq!(f.cursor_text(), "? notes.md", "down skips folded rows");
+        f.up();
+        assert_eq!(f.cursor_text(), "M src/main.rs");
+        f.up();
+        assert_eq!(
+            f.cursor_text(),
+            "M src/main.rs",
+            "up cannot climb into the fold either"
+        );
+
+        // Opening the section again restores every row.
+        f.toggle_section(Section::Staged);
+        assert!(!f.section_collapsed(Section::Staged));
+        assert_eq!(f.visible_len(), 9);
+        assert_eq!(f.cursor_section(), Some(Section::Unstaged));
+
+        // A fold outlives a refresh, and the cursor stays anchored.
+        f.toggle_section(Section::Staged);
+        f.replace(prepare(&sample_status(), "", HashMap::new()));
+        assert!(f.section_collapsed(Section::Staged));
+        assert_eq!(f.visible_len(), 7);
+        assert_eq!(f.cursor_section(), Some(Section::Unstaged));
+    }
+
+    #[test]
+    fn folding_the_cursors_section_disarms_it_and_walks_back() {
+        let mut f = files(&sample_status());
+        f.set_height(9);
+        f.to_bottom();
+        let (section, path) = under(&f);
+        assert_eq!(section, Section::Conflicts);
+        assert!(!f.confirm_or_arm_discard(section, &path));
+        f.toggle_section(Section::Conflicts);
+        assert_eq!(f.armed_row(), None, "the armed file folded away");
+        assert_eq!(
+            f.cursor_text(),
+            "? notes.md",
+            "the last section folding walks the cursor back to the previous file"
+        );
+    }
+
+    #[test]
+    fn landing_on_a_file_in_a_folded_section_opens_it() {
+        let mut f = files(&sample_status());
+        f.set_height(9);
+        f.toggle_section(Section::Untracked);
+        assert!(f.section_collapsed(Section::Untracked));
+
+        // A named move onto the folded file opens its section.
+        assert!(f.go_to_file(Section::Untracked, &PathBytes::from("notes.md")));
+        assert!(!f.section_collapsed(Section::Untracked));
+        assert_eq!(f.cursor_text(), "? notes.md");
+        assert!(!f.go_to_file(Section::Untracked, &PathBytes::from("absent.md")));
+        assert_eq!(f.cursor_text(), "? notes.md");
+
+        // A search jump onto a folded match opens its section the same way:
+        // the folded match shows the heading and hides the file until then.
+        f.toggle_section(Section::Untracked);
+        f.apply_query("notes");
+        assert_eq!(
+            f.visible_len(),
+            1,
+            "the untracked heading over its hidden match"
+        );
+        assert!(matches!(
+            f.row_at(0),
+            Some(Entry::Heading {
+                section: Section::Untracked,
+                ..
+            })
+        ));
+        f.next_match(1);
+        assert!(!f.section_collapsed(Section::Untracked));
+        assert_eq!(f.visible_len(), 2);
+        assert_eq!(f.cursor_text(), "? notes.md");
+    }
+
+    #[test]
+    fn the_grouped_projection_follows_a_fold() {
+        let mut model = Files::with_grouped(prepare(&sample_status(), "", HashMap::new()));
+        model.set_height(9);
+        model.toggle_section(Section::Staged);
+        let grouped = model.grouped().expect("requested at construction");
+        let files: Vec<String> = grouped
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                GroupedRow::File { visible } => match model.row_at(*visible) {
+                    Some(Entry::File(f)) => Some(format!("{}:{}", f.section.name(), f.path_text)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(
+            files.iter().all(|f| !f.starts_with("staged:")),
+            "no staged file gathers under a directory while folded: {files:?}"
+        );
+        assert_eq!(files.len(), 3, "the three files still showing are grouped");
     }
 }

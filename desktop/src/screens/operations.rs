@@ -33,6 +33,10 @@ pub struct Model {
     /// Index into the rows the filter and search leave visible.
     selected: usize,
     query: TextEdit,
+    /// The Restore section folded away to its heading.
+    restore_collapsed: bool,
+    /// The Runs section folded away to its heading.
+    runs_collapsed: bool,
 }
 
 impl Default for Model {
@@ -47,6 +51,8 @@ impl Default for Model {
             filter: 0,
             selected: 0,
             query: TextEdit::new(""),
+            restore_collapsed: false,
+            runs_collapsed: false,
         }
     }
 }
@@ -445,19 +451,53 @@ fn detail_rail(s: &State, visible: &[usize]) -> El {
             t::caption(),
             t::muted(),
         ));
-    let restore_group = col()
-        .key("op-restore")
-        .w_full()
-        .gap(8.0)
-        .child(ui::section("Restore"))
-        .child(option);
+    let restore_collapsed = s.operations.restore_collapsed;
+    let runs_collapsed = s.operations.runs_collapsed;
+    let mut restore_group = col().key("op-restore").w_full().gap(8.0).child(
+        row()
+            .w_full()
+            .gap(4.0)
+            .items_center()
+            .child(
+                ui::disclosure("ops-restore-toggle", !restore_collapsed)
+                    .focusable(true)
+                    .help(if restore_collapsed { "Expand" } else { "Fold" })
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        s.operations.restore_collapsed = !s.operations.restore_collapsed;
+                    }),
+            )
+            .child(ui::section("Restore")),
+    );
+    if !restore_collapsed {
+        restore_group = restore_group.child(
+            option
+                .fold_glide(t::motion::FOLD)
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT),
+        );
+    }
     let command = format!("git reset --keep {old}");
-    let runs = col()
-        .key("op-runs")
-        .w_full()
-        .gap(6.0)
-        .child(ui::section("Runs"))
-        .child(ui::command("restore-cmd", &command));
+    let mut runs = col().key("op-runs").w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .gap(4.0)
+            .items_center()
+            .child(
+                ui::disclosure("ops-runs-toggle", !runs_collapsed)
+                    .focusable(true)
+                    .help(if runs_collapsed { "Expand" } else { "Fold" })
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        s.operations.runs_collapsed = !s.operations.runs_collapsed;
+                    }),
+            )
+            .child(ui::section("Runs")),
+    );
+    if !runs_collapsed {
+        runs = runs.child(
+            ui::command("restore-cmd", &command)
+                .fold_glide(t::motion::FOLD)
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT),
+        );
+    }
     let restore = Button::new("restore-entry", "Restore entry")
         .primary()
         .keys("⌘⇧Z")
