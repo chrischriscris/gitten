@@ -34,7 +34,9 @@ pub fn strip(s: &State) -> El {
     if staged > 0 {
         uncommitted.push_str(&format!(" · {} staged", count(staged as usize, "hunk")));
     }
-    strip = strip.child(fact("uncommitted", &uncommitted));
+    if s.files.available() {
+        strip = strip.child(fact("uncommitted", &uncommitted));
+    }
     if s.loading > 0 {
         strip = strip.child(ui::muted("loading"));
     }
@@ -118,7 +120,7 @@ fn files_rail(s: &State) -> El {
             None => list,
         };
     }
-    if s.files.visible_len() == 0 {
+    if s.files.available() && s.files.visible_len() == 0 {
         list = list.child(el().px(8.0).child(ui::muted("clean")));
     }
     let mut rail = ui::rail("files", t::RAIL_LEFT_W, true)
@@ -247,7 +249,7 @@ fn diff_pane(s: &State) -> El {
         .py(16.0)
         .gap(12.0);
     match &s.diff {
-        None if s.files.visible_len() == 0 => {
+        None if s.files.available() && s.files.visible_len() == 0 => {
             main = main
                 .items_center()
                 .justify_center()

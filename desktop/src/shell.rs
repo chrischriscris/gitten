@@ -75,11 +75,7 @@ fn titlebar(s: &State, leading: f32) -> El {
                 tab = tab.child(ui::bubble(changed.to_string(), t::key_text()));
             }
         }
-        tabs = tabs.child(tab.on_press(move |s: &mut State, _tx: &mut Tx| {
-            if s.desks.get(i).is_some_and(|d| d.here) {
-                s.show(Screen::Changes);
-            }
-        }));
+        tabs = tabs.child(tab.on_press(move |s: &mut State, _tx: &mut Tx| s.switch_desk(i)));
     }
     row()
         .key("titlebar")

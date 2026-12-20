@@ -397,6 +397,53 @@ impl State {
         self.desks.iter().find(|d| d.here)
     }
 
+    /// Moves the window onto another desk: its checkout becomes the
+    /// repository every screen reads, and everything shown is read again.
+    /// Opening the handle is cheap and synchronous; the reads are a wave.
+    pub fn switch_desk(&mut self, index: usize) {
+        let Some(desk) = self.desks.get(index).cloned() else {
+            return;
+        };
+        if desk.here {
+            self.show(Screen::Changes);
+            return;
+        }
+        let startup = Startup::new("gitten-desktop", View::Commits).args(vec![
+            "commits".into(),
+            desk.path.display().to_string(),
+            self.limit.clone(),
+        ]);
+        let repo = match startup.configure() {
+            Ok(configured) => configured.repo,
+            Err(_) => None,
+        };
+        let Some(repo) = repo else {
+            self.notice = Some(format!("{} · not readable", desk.name));
+            return;
+        };
+        self.repo = repo;
+        self.repo_path = desk.path.clone();
+        for d in &mut self.desks {
+            d.here = d.path == desk.path;
+        }
+        self.files = files::Files::unavailable();
+        self.diff = None;
+        self.head = None;
+        self.local.clear();
+        self.stashes.clear();
+        self.summary = TextEdit::new("");
+        self.description = TextEdit::new("");
+        self.history = Default::default();
+        self.review = Default::default();
+        self.map = Default::default();
+        self.operations = Default::default();
+        self.arm = None;
+        self.rebase_base = None;
+        self.show(Screen::Changes);
+        let reloads = self.all_reloads();
+        self.reload(reloads);
+    }
+
     pub fn show(&mut self, screen: Screen) {
         self.screen = screen;
         self.popover = None;
