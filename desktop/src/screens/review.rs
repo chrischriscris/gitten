@@ -23,8 +23,8 @@ use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::tree::{self, RowKind, Tree};
 use rune::{
-    Anim, AnimExt, El, GrowthSpec, Key, KeyEvent, TextEdit, Tx, WakeKey, col, el, icon, row,
-    text_input,
+    Anim, AnimExt, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, TextEdit, Tx, WakeKey,
+    col, el, icon, row, text_input,
 };
 
 use crate::diff;
@@ -143,6 +143,12 @@ pub struct Model {
     /// mark, regroup, a moved card opened), so the cards list can skip
     /// re-deriving its height estimates while it stands.
     estimates_version: u64,
+    /// Where each shown card's row starts, prefix-summed from the same
+    /// settled heights the estimates use, cached behind
+    /// `estimates_version` and the selected group: the scroll-follow
+    /// handler reads one top per frame instead of re-deriving every
+    /// card's height to find the one at the viewport's top.
+    row_tops: RefCell<RowTops>,
     /// Bumped only when the selected group's card sequence changes, so
     /// the cards list skips re-deriving its row keys while it stands, and
     /// a mark that leaves the sequence alone (every mark by file) does
@@ -179,6 +185,15 @@ pub struct Model {
     /// still reaches the slide through Rune's own track reduction: the
     /// travel lands at once and its completion lands the card with it.
     reduced_motion: Cell<bool>,
+}
+
+/// Cached card-row tops (see [`Model::row_tops`]): `tops[i]` is where
+/// row `i` starts in the cards content, before the pane's top padding.
+#[derive(Default)]
+struct RowTops {
+    version: u64,
+    selected: Option<GroupKey>,
+    tops: Vec<f32>,
 }
 
 /// One row of the left rail's virtual list: a kind-group header, a
@@ -515,6 +530,53 @@ impl Model {
             (t::CARD_HEAD_H, (!reviewed).then_some(lines))
         };
         head + shown.map_or(0.0, |n| n as f32 * t::LINE_H) + 12.0
+    }
+
+    /// Rebuilds the cached row tops when the heights or the shown group
+    /// moved under them ([`Model::row_tops`]).
+    fn sync_row_tops(&self) {
+        {
+            let cache = self.row_tops.borrow();
+            if cache.version == self.estimates_version && cache.selected == self.selected {
+                return;
+            }
+        }
+        let mut tops = Vec::new();
+        let mut acc = 0.0;
+        if let Some(group) = self.group() {
+            for item in &group.items {
+                tops.push(acc);
+                acc += self.card_height(item);
+            }
+        }
+        let mut cache = self.row_tops.borrow_mut();
+        *cache = RowTops {
+            version: self.estimates_version,
+            selected: self.selected.clone(),
+            tops,
+        };
+    }
+
+    /// The shown group's hunk at a cards-viewport offset: the card under
+    /// a probe one card-head below the viewport's top edge, in content
+    /// points (the pane's top padding rides above row 0). The head's
+    /// worth of threshold hands over early: once only a head-height
+    /// sliver of the top card remains above the fold, the pinned head
+    /// the reader is looking at is the next card's, not the sliver's.
+    /// The probe clamps into the last row, so at the bottom of the scroll
+    /// the current card is still the one at the top — the last card
+    /// becomes current when the top edge reaches it, and stays it, never
+    /// jumping ahead to a card whose head has only just peeked in at the
+    /// bottom while another card's head is pinned at the top.
+    fn in_view_pos(&self, offset_y: f32) -> Option<usize> {
+        self.sync_row_tops();
+        let cache = self.row_tops.borrow();
+        if cache.tops.is_empty() {
+            return None;
+        }
+        let probe = offset_y + t::CARD_HEAD_H - MAIN_PT;
+        let crossed = cache.tops.partition_point(|&top| top <= probe);
+        Some(crossed.saturating_sub(1).min(cache.tops.len() - 1))
     }
 
     /// Regroups by kind or by file, keeping the hunk the person was on.
@@ -1671,6 +1733,67 @@ fn hint_row(label: &str, keys: &[String]) -> El {
 
 // -------------------------------------------------------------- main pane
 
+/// The cards viewport scrolled: the current hunk follows, so `v`, `c`,
+/// the Reviewed button and the rails all name the card at the top of
+/// the pane the reader is looking at.
+///
+/// Only a hand scroll moves the selection — wheel and trackpad input
+/// (`Direct`) and its coasting (`Momentum`). A `Programmatic` move is a
+/// placement the keyboard asked for (`scroll_current`'s top placements
+/// and reveals, the mark slide's landing in `finalize_leaving`): it
+/// glides to the selection those keys already set, and following it
+/// mid-glide would flip the selection to whatever card the glide is
+/// passing through. The landing agrees for a top placement, and for a
+/// reveal the keyboard's hunk stays current even though it lands at
+/// the viewport's edge — the next hand scroll takes over from there.
+/// `None` (first layout, a resize) and `EdgeReturn` (rubber-band
+/// settling back into range) likewise leave the selection alone.
+///
+/// While a marked card's leaving snapshot is mounted the rows are
+/// shifted by one and the scroll itself is held by the slide, so
+/// following is ignored outright; the landing placement that removes
+/// the snapshot is programmatic and settles the selection itself.
+///
+/// Commits only when the in-view card actually changes: a frame the
+/// probe stays inside the current card changes nothing the view reads
+/// and says so with `live_only`, so a scroll runs no view commits but
+/// at the boundaries it crosses. Following never scrolls this pane —
+/// it only re-points the selection (and, in the rail, reveals the
+/// selected row if it has scrolled out of view there).
+fn cards_scrolled(s: &mut State, pos: ScrollPos, tx: &mut Tx) {
+    if !matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
+        tx.live_only();
+        return;
+    }
+    let m = &mut s.review;
+    if m.leaving_here().is_some() {
+        tx.live_only();
+        return;
+    }
+    let Some(candidate) = m.in_view_pos(pos.offset[1]) else {
+        tx.live_only();
+        return;
+    };
+    if candidate == m.current {
+        tx.live_only();
+        return;
+    }
+    m.current = candidate;
+    // The hunk the reader landed on shows in the rail, folded or not,
+    // as it does for a pressed row (`select_item` opens its group the
+    // same way; in File view `expand` opens the file's folders).
+    if let Some(key) = m.selected.clone() {
+        m.expand(&key);
+    }
+    let Some(item) = m.current_item() else {
+        return;
+    };
+    // Reveal, not place: `scroll_into_view` moves the rail viewport
+    // only as far as putting the row on screen takes, and not at all
+    // while it is already showing.
+    tx.scroll_into_view(format!("hunk-row-{}", item.index));
+}
+
 fn main_pane(s: &State) -> El {
     let m = &s.review;
     let mut main = col()
@@ -1710,7 +1833,10 @@ fn main_pane(s: &State) -> El {
             .virtual_rows_version(rows_version);
         main = main.child(list);
     }
-    ui::bar(main.scroll(Default::default()))
+    ui::bar(
+        main.scroll(Default::default())
+            .on_scroll_offset_state(cards_scrolled),
+    )
 }
 
 /// Row `i` of the cards column is the current group's `i`-th hunk, keyed as
@@ -2038,6 +2164,23 @@ fn right_rail(s: &State) -> El {
             .child(ui::spring())
             .child(ui::words("follows scroll", t::small(), t::muted())),
     );
+    // The hunk the summary would be about: the current one, which the
+    // scroll now keeps in step with the card at the pane's top.
+    if let Some(item) = m.current_item() {
+        let place = if item.line_start > 0 {
+            format!("{}:{}", item.path, item.line_start)
+        } else {
+            item.path.clone()
+        };
+        rail = rail.child(
+            el().key("review-inview-hunk").w_full().pt(10.0).child(
+                ui::words(place.clone(), t::mono_small(), t::text_soft())
+                    .min_w(0.0)
+                    .truncate()
+                    .help(place),
+            ),
+        );
+    }
     rail = rail.child(
         el().w_full()
             .pt(10.0)
@@ -2167,4 +2310,77 @@ fn option_card(chosen: Target, target: Target, title: &str, subtitle: &str) -> E
         .child(ui::ui(title))
         .child(ui::spring())
         .child(ui::words(subtitle, t::caption(), t::muted()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(index: usize, lines: usize) -> HunkItem {
+        HunkItem {
+            index,
+            id: HunkId {
+                path: format!("f{index}.rs"),
+                header: format!("@@ {index}"),
+            },
+            kind: Kind::Unreviewed,
+            path: format!("f{index}.rs"),
+            header: String::new(),
+            lines: (0..lines)
+                .map(|_| gitten_core::DiffLine {
+                    kind: gitten_core::LineKind::Context,
+                    old_no: None,
+                    new_no: None,
+                    text: "".into(),
+                    moved: false,
+                })
+                .collect(),
+            line_start: 0,
+            line_end: 0,
+            added: 0,
+            removed: 0,
+            detail: None,
+        }
+    }
+
+    fn model(items: Vec<HunkItem>) -> Model {
+        let mut m = Model::default();
+        let key = GroupKey::Kind(Kind::Unreviewed);
+        m.groups = vec![Group {
+            key: key.clone(),
+            items,
+        }];
+        m.selected = Some(key);
+        m
+    }
+
+    #[test]
+    fn in_view_hands_over_when_only_a_headful_remains() {
+        // No painted lines, so each card measures its head plus the
+        // 12 pt gap: 52 pt a row, tops at 0, 52, 104 in prefix points.
+        // The probe sits a head (40) below the offset, less the pane's
+        // 16 pt top padding, so it crosses into row 1 at offset 28 —
+        // exactly when row 0 has a headful left above the fold.
+        let m = model(vec![item(0, 0), item(1, 0), item(2, 0)]);
+        assert_eq!(m.in_view_pos(0.0), Some(0));
+        assert_eq!(m.in_view_pos(27.0), Some(0));
+        assert_eq!(m.in_view_pos(28.0), Some(1));
+        assert_eq!(m.in_view_pos(80.0), Some(2));
+    }
+
+    #[test]
+    fn in_view_stays_inside_a_tall_card_and_clamps_at_the_bottom() {
+        // A 10-line card measures 40 + 10*22 + 12 = 272 pt.
+        let m = model(vec![item(0, 10), item(1, 0)]);
+        assert_eq!(m.in_view_pos(0.0), Some(0));
+        assert_eq!(m.in_view_pos(247.0), Some(0));
+        assert_eq!(m.in_view_pos(248.0), Some(1));
+        assert_eq!(m.in_view_pos(999_999.0), Some(1));
+        assert_eq!(m.in_view_pos(-50.0), Some(0));
+    }
+
+    #[test]
+    fn in_view_is_none_without_a_group() {
+        assert_eq!(Model::default().in_view_pos(0.0), None);
+    }
 }
