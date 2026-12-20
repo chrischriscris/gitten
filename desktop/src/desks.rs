@@ -10,6 +10,9 @@ use crate::ui::{self, Tone};
 
 /// The window's global command keys, by shared command name.
 pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.screen == crate::state::Screen::Map && ev.is_command('f') {
+        return crate::screens::map::search_key(s, ev, tx);
+    }
     if ev.mods.shift && ev.is_command('p') {
         use crate::screens::preview;
         preview::start(s, preview::Kind::Push);

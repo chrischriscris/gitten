@@ -810,3 +810,4 @@ pub fn md_indent(f: gitten_core::markdown::Furniture) -> f32 {
 pub fn md_cell(size: f32) -> f32 {
     size * 0.62
 }
+pub const MAP_COLUMNS: [f32; 6] = [24., 0., 128., 84., 76., 138.];

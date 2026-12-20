@@ -9,8 +9,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::acquire::branch_map;
 use gitten_core::branchmap::{BranchView, Filter, Kind, LocalSnap, MapData, default_selection};
+use gitten_core::branchmap::{Group, ListRow, Sort, matches};
 use rune::tok::TextStyle;
 use rune::{Color, El, LineCap, Path, ScrollPos, Shape, Tx, canvas, col, el, row};
+use rune::{GrowthSpec, Key, KeyEvent, TextEdit, text_input};
 
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -43,7 +45,7 @@ fn filter_color(filter: Filter) -> Color {
         Filter::Mine => t::accent(),
         Filter::Agent => t::ai(),
         Filter::Teammate => t::teammate(),
-        Filter::OriginOnly | Filter::Stale => t::neutral(),
+        Filter::Merged | Filter::OriginOnly | Filter::Stale => t::neutral(),
     }
 }
 
@@ -58,6 +60,20 @@ pub enum SpaceBy {
 /// What this screen keeps between frames. Its loads and selection live
 /// here, not in `State`.
 pub struct Model {
+    opening: Option<String>,
+    now: i64,
+    search: TextEdit,
+    query: String,
+    list: bool,
+    group: Group,
+    sort: Sort,
+    reverse: bool,
+    closed: std::collections::HashSet<String>,
+    rows: Vec<ListRow>,
+    version: u64,
+    counts: [usize; 6],
+    show_merged: bool,
+    reveal: bool,
     rx: Option<Receiver<MapData>>,
     requested: bool,
     data: Option<MapData>,
@@ -82,6 +98,20 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Model {
+            opening: None,
+            now: 0,
+            search: TextEdit::new(""),
+            query: String::new(),
+            list: false,
+            group: Group::Ticket,
+            sort: Sort::Name,
+            reverse: false,
+            closed: Default::default(),
+            rows: vec![],
+            version: 0,
+            counts: [0; 6],
+            show_merged: false,
+            reveal: false,
             requested: false,
             rx: None,
             data: None,
@@ -107,7 +137,7 @@ impl Default for Model {
 
 #[derive(PartialEq)]
 struct SceneKey {
-    filters: [bool; 5],
+    filters: [bool; 6],
     spacing: SpaceBy,
     scale: f32,
     selected: Option<String>,
@@ -130,6 +160,7 @@ impl Model {
             self.show_teammate,
             self.show_origin,
             self.show_stale,
+            self.show_merged,
         ];
         let mut cache = self.scene.borrow_mut();
         if !cache.as_ref().is_some_and(|(k, _)| {
@@ -158,6 +189,7 @@ impl Model {
             Filter::Agent => self.show_agent,
             Filter::Teammate => self.show_teammate,
             Filter::OriginOnly => self.show_origin,
+            Filter::Merged => self.show_merged,
             Filter::Stale => self.show_stale,
         }
     }
@@ -168,15 +200,53 @@ impl Model {
             Filter::Agent => &mut self.show_agent,
             Filter::Teammate => &mut self.show_teammate,
             Filter::OriginOnly => &mut self.show_origin,
+            Filter::Merged => &mut self.show_merged,
             Filter::Stale => &mut self.show_stale,
         };
         *slot = !*slot;
     }
 
     fn branch_visible(&self, b: &BranchView) -> bool {
-        self.filter_on(b.class())
+        self.filter_on(b.class()) && matches(&b.name, &b.last_author, &self.query)
     }
 
+    fn rebuild(&mut self) {
+        self.version += 1;
+        self.scene.take();
+        self.query = self.search.text.trim().to_lowercase();
+        self.counts = [0; 6];
+        if let Some(data) = &self.data {
+            for b in &data.branches {
+                if matches(&b.name, &b.last_author, &self.query) {
+                    self.counts[b.class().index()] += 1;
+                }
+            }
+            self.rows = data.rows(
+                |b| self.branch_visible(b),
+                self.group,
+                self.sort,
+                self.reverse,
+                &self.closed,
+            );
+        }
+    }
+    fn first_match(&mut self) {
+        if let Some(data) = &self.data {
+            let first = if self.list {
+                self.rows.iter().find_map(|r| {
+                    if let ListRow::Branch(i) = r {
+                        Some(&data.branches[*i])
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                data.branches.iter().find(|b| self.branch_visible(b))
+            };
+            self.selected = first.map(|b| b.name.clone());
+            self.reveal = true;
+        }
+    }
     fn ensure_selection(&mut self) {
         let Some(data) = &self.data else {
             self.selected = None;
@@ -192,7 +262,10 @@ impl Model {
                 }
             }
         }
-        let selected = default_selection(data, |b| self.branch_visible(b));
+        let selected = default_selection(data, |b| self.branch_visible(b)).filter(|name| {
+            data.branch(name)
+                .is_none_or(|(_, b)| self.branch_visible(b))
+        });
         self.selected = selected;
     }
 
@@ -204,12 +277,43 @@ impl Model {
     fn fit(&mut self) {
         if let Some(data) = &self.data {
             self.scale = fit_scale(data, self);
+            self.reveal = true;
         }
     }
 }
 
 /// Folds in this screen's background answers; true while one is pending.
-pub fn poll(s: &mut State) -> bool {
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.screen == Screen::Map && std::mem::take(&mut s.map.reveal) {
+        let m = &s.map;
+        if let Some(data) = &m.data {
+            if m.list {
+                let index = m
+                    .rows
+                    .iter()
+                    .position(|r| match r {
+                        ListRow::Branch(i) => Some(&data.branches[*i].name) == m.selected.as_ref(),
+                        _ => false,
+                    })
+                    .unwrap_or(0);
+                tx.scroll_to_instant("map-list", 0., (index as f32 * 32. - 160.).max(0.));
+            } else {
+                let scene = m.scene(data);
+                if let Some(p) = scene
+                    .pills
+                    .iter()
+                    .find(|p| Some(&p.name) == m.selected.as_ref())
+                    .or(scene.pills.first())
+                {
+                    tx.scroll_to_instant(
+                        "map-viewport",
+                        (p.x - m.view.size[0] * 0.45).max(0.),
+                        (p.y - m.view.size[1] * 0.5).max(0.),
+                    );
+                }
+            }
+        }
+    }
     let mut changed = false;
     if let Some(rx) = s.map.rx.take() {
         match rx.try_recv() {
@@ -219,9 +323,20 @@ pub fn poll(s: &mut State) -> bool {
                 s.map.data = Some(data);
                 changed = true;
                 let model = &mut s.map;
-                model.ensure_selection();
+                model.rebuild();
                 if first {
-                    model.fit();
+                    let head = match &s.head {
+                        Some(gitten_core::refs::HeadState::Branch { name, .. }) => {
+                            Some(name.to_string_lossy())
+                        }
+                        _ => None,
+                    };
+                    let data = model.data.as_ref().unwrap();
+                    model.opening =
+                        data.opening_branch(head.as_deref(), |b| model.branch_visible(b));
+                    model.selected = model.opening.clone();
+                    model.ensure_selection();
+                    model.reveal = true;
                 }
             }
             Err(TryRecvError::Empty) => {
@@ -246,7 +361,9 @@ pub fn poll(s: &mut State) -> bool {
             .collect();
         let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
         let now = gitten_app::clock::now();
-        let rx = s.spawn_read(move |repo| branch_map(repo, locals, &trunk, now));
+        s.map.now = now;
+        let bases = s.host.review_bases.clone();
+        let rx = s.spawn_read(move |repo| branch_map(repo, locals, &trunk, now, &bases));
         s.map.rx = Some(rx);
         s.map.requested = true;
         changed = true;
@@ -282,6 +399,7 @@ struct BranchDraw {
 }
 
 struct PillDraw {
+    label: String,
     name: String,
     x: f32,
     y: f32,
@@ -306,7 +424,7 @@ struct Scene {
 }
 
 fn est_pill_width(pill: &PillDraw) -> f32 {
-    let mut w = 16.0 + pill.name.chars().count() as f32 * 6.8;
+    let mut w = 16.0 + pill.label.chars().count() as f32 * 6.8;
     if let Some(remote) = &pill.equals_upstream {
         w += 6.0 + (4 + remote.chars().count()) as f32 * 5.4;
     }
@@ -471,6 +589,13 @@ fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
     }
 
     let trunk_y = CANVAS_H / 2.0;
+    // Keep the opening branch beside trunk even when its fork is far back.
+    if let Some(pos) = visible
+        .iter()
+        .position(|&i| Some(&data.branches[i].name) == model.opening.as_ref())
+    {
+        visible[..=pos].rotate_right(1);
+    }
     let mut lane_y: HashMap<usize, f32> = HashMap::new();
     for (pos, &idx) in visible.iter().enumerate() {
         let step = (pos / 2 + 1) as f32;
@@ -576,6 +701,7 @@ fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
     let mut pills = Vec::new();
     if !data.trunk.commits.is_empty() {
         let mut pill = PillDraw {
+            label: data.trunk.name.clone(),
             name: data.trunk.name.clone(),
             x: 0.0,
             y: trunk_y + 16.0 * scale,
@@ -595,6 +721,7 @@ fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
     for draw in &branches {
         let branch = &data.branches[draw.index];
         let mut pill = PillDraw {
+            label: branch.label.clone(),
             name: branch.name.clone(),
             x: draw.head_x,
             y: draw.y + 16.0 * scale,
@@ -816,27 +943,41 @@ fn outline_ring(shape: Shape, cx: f32, cy: f32, r: f32, width: f32, color: Color
 pub fn body(s: &State) -> El {
     row()
         .key("map")
+        .on_key(search_key)
         .w_full()
         .h_full()
         .child(filters_rail(s))
-        .child(canvas_pane(s))
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .h_full()
+                .child(toolbar(s))
+                .child(if s.map.list { table(s) } else { canvas_pane(s) }),
+        )
         .child(detail_rail(s))
 }
 
 fn filters_rail(s: &State) -> El {
-    let counts = s.map.data.as_ref().map(|data| {
-        let mut kinds = [0usize; 4];
-        let mut stale = 0usize;
-        for b in &data.branches {
-            if b.stale {
-                stale += 1;
-            } else {
-                kinds[b.kind.index()] += 1;
-            }
-        }
-        (kinds, stale)
-    });
-    let mut list = col().w_full().gap(2.0).px(16.0).py(16.0);
+    let field = text_input(&s.map.search, t::ui())
+        .key("map-search")
+        .on_edit(|s: &mut State| &mut s.map.search)
+        .on_input_key(search_key)
+        .on_input_change(|s: &mut State, _: &mut Tx| {
+            s.map.rebuild();
+            s.map.first_match();
+        })
+        .single_line()
+        .placeholder("Search branches  ⌘F", t::muted())
+        .color(t::text())
+        .w_full()
+        .min_w(0.);
+    let mut list = col()
+        .w_full()
+        .gap(2.)
+        .px(16.)
+        .py(16.)
+        .child(ui::map_field(field));
     list = list.child(
         row()
             .w_full()
@@ -859,12 +1000,7 @@ fn filters_rail(s: &State) -> El {
     );
     for filter in Filter::ALL.into_iter().filter(|_| !s.map.show_collapsed) {
         let on = s.map.filter_on(filter);
-        let count = match (filter, &counts) {
-            (Filter::Stale, Some((_, stale))) => *stale,
-            (Filter::Stale, None) => 0,
-            (f, Some((kinds, _))) => kinds[f.index()],
-            (_, None) => 0,
-        };
+        let count = s.map.counts[filter.index()];
         let dot = if filter == Filter::Stale {
             ui::ring(t::neutral(), 8.0)
         } else {
@@ -896,6 +1032,8 @@ fn filters_rail(s: &State) -> El {
                 .focusable(true)
                 .on_press(move |s: &mut State, _tx: &mut Tx| {
                     s.map.toggle(filter);
+                    s.map.rebuild();
+                    s.map.reveal = true;
                     s.map.ensure_selection();
                 })
                 .child(check)
@@ -910,6 +1048,9 @@ fn filters_rail(s: &State) -> El {
         );
     }
 
+    if s.map.list {
+        return ui::rail("map-left", RAIL_LEFT_W, true).child(list);
+    }
     list = list.child(
         row()
             .w_full()
@@ -996,9 +1137,9 @@ fn pick_space(s: &mut State, i: usize) {
 fn canvas_pane(s: &State) -> El {
     let outer = el()
         .key("map-canvas")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
+        .grow(1.)
+        .min_h(0.)
+        .w_full()
         .fill(t::bg());
     let Some(data) = &s.map.data else {
         return outer
@@ -1081,6 +1222,7 @@ fn pill_el(target: El, pill: &PillDraw) -> El {
         t::caption()
     };
     let mut r = target
+        .help(pill.name.clone())
         .px(8.0)
         .gap(6.0)
         .items_center()
@@ -1089,7 +1231,7 @@ fn pill_el(target: El, pill: &PillDraw) -> El {
         .border(1.0, border)
         .hover_fill(t::on())
         .child(ui::words(
-            pill.name.clone(),
+            pill.label.clone(),
             name_style,
             if pill.trunk {
                 t::text_strong()
@@ -1315,9 +1457,9 @@ fn detail_rail(s: &State) -> El {
         .child(
             row().w_full().gap(8.0).items_center().child(mark).child(
                 ui::words(name, mono_strong, t::text_strong())
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
+                    .wrap()
+                    .grow(1.)
+                    .min_w(0.),
             ),
         )
         .child(el().w_full().pt(10.0).child(facts))
@@ -1511,5 +1653,175 @@ mod tests {
         // c leaves from a's head commit, the commit it forks from.
         assert!((c.fork.0 - a.head_x).abs() < 0.001);
         assert!((c.fork.1 - a.y).abs() < 0.001);
+    }
+}
+
+pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('f') {
+        tx.focus("map-search", true);
+        return true;
+    }
+    if ev.key == Key::Escape && !s.map.search.text.is_empty() {
+        s.map.search = TextEdit::new("");
+        s.map.rebuild();
+        s.map.ensure_selection();
+        s.map.reveal = true;
+        return true;
+    }
+    if ev.key == Key::Enter && tx.text_focused() {
+        s.map.first_match();
+        return true;
+    }
+    false
+}
+fn toolbar(s: &State) -> El {
+    let mut bar = row()
+        .w_full()
+        .px(12.)
+        .py(6.)
+        .gap(12.)
+        .items_center()
+        .child(ui::segmented(
+            "map-view",
+            &["Map", "List"],
+            s.map.list as usize,
+            |s, i| {
+                s.map.list = i == 1;
+                s.map.reveal = true;
+            },
+        ));
+    if s.map.list {
+        bar = bar.child(ui::muted("Group")).child(ui::segmented(
+            "map-group",
+            &["None", "Ticket", "Author"],
+            s.map.group as usize,
+            |s, i| {
+                s.map.group = [Group::None, Group::Ticket, Group::Author][i];
+                s.map.closed.clear();
+                s.map.rebuild();
+            },
+        ))
+    }
+    bar
+}
+fn cell(e: El, i: usize) -> El {
+    if i == 1 {
+        e.grow(1.).min_w(0.)
+    } else {
+        e.w(t::MAP_COLUMNS[i])
+    }
+}
+fn table(s: &State) -> El {
+    let mut header = ui::map_row(false);
+    for (i, (sort, title)) in [
+        (Sort::Kind, "●"),
+        (Sort::Name, "Branch"),
+        (Sort::Author, "Author"),
+        (Sort::Age, "Age"),
+        (Sort::Ahead, "↑ / ↓"),
+        (Sort::Stack, "Stacked on"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let arrow = if s.map.sort != sort {
+            ""
+        } else if s.map.reverse {
+            " ↓"
+        } else {
+            " ↑"
+        };
+        header = header.child(cell(
+            row()
+                .key(format!("map-sort-{sort:?}"))
+                .h_full()
+                .items_center()
+                .hover_fill(t::row_on())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.map.reverse = s.map.sort == sort && !s.map.reverse;
+                    s.map.sort = sort;
+                    s.map.rebuild();
+                    tx.scroll_to_instant("map-list", 0., 0.);
+                })
+                .child(ui::muted(format!("{title}{arrow}"))),
+            i,
+        ));
+    }
+    col().w_full().grow(1.).min_h(0.).child(header).child(
+        col()
+            .key("map-list")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(Default::default())
+            .child(
+                col()
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows::<State>(
+                        s.map.rows.len(),
+                        32.,
+                        |s, i| match &s.map.rows[i] {
+                            ListRow::Header(k, _) => format!("group-{k}").into(),
+                            ListRow::Branch(j) => {
+                                format!("branch-{}", s.map.data.as_ref().unwrap().branches[*j].name)
+                                    .into()
+                            }
+                        },
+                        list_row,
+                    )
+                    .virtual_rows_version(s.map.version),
+            ),
+    )
+}
+fn list_row(s: &State, i: usize) -> El {
+    let m = &s.map;
+    match &m.rows[i] {
+        ListRow::Header(k, n) => {
+            let key = k.clone();
+            let folded = m.closed.contains(k);
+            ui::map_row(false)
+                .key(format!("group-{k}"))
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    if !s.map.closed.remove(&key) {
+                        s.map.closed.insert(key.clone());
+                    }
+                    s.map.rebuild();
+                })
+                .child(ui::section(&format!(
+                    "{}  {k}   {n}",
+                    if folded { "▸" } else { "▾" }
+                )))
+        }
+        ListRow::Branch(j) => {
+            let b = &m.data.as_ref().unwrap().branches[*j];
+            let name = b.name.clone();
+            let mut r = ui::map_row(m.selected.as_ref() == Some(&name))
+                .key(format!("branch-{name}"))
+                .on_press(move |s: &mut State, _: &mut Tx| s.map.selected = Some(name.clone()))
+                .child(cell(row().child(ui::dot(kind_color(&b.kind), 8.)), 0));
+            for (i, value) in [
+                b.name.clone(),
+                b.last_author.clone(),
+                gitten_core::time::ago(b.last_timestamp, m.now),
+                format!("↑{} ↓{}", b.ahead, b.behind),
+                b.stacked_on.clone().unwrap_or_default(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                r = r.child(cell(
+                    ui::words(
+                        value.clone(),
+                        t::ui(),
+                        if i == 0 { t::text() } else { t::text_soft() },
+                    )
+                    .truncate()
+                    .help_when_truncated(value),
+                    i + 1,
+                ));
+            }
+            r
+        }
     }
 }

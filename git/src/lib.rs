@@ -580,6 +580,11 @@ pub trait Repo: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Full local and tracking ref names whose tips are reachable from base.
+    fn merged_refs(&self, _base: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// The branches as the remotes hold them, as of the last fetch. See
     /// [`gitten_core::refs`].
     fn remote_branches(&self) -> Result<Vec<RemoteBranch>> {
@@ -2580,6 +2585,23 @@ impl Repo for Binary {
         Ok(pick.map(|(_, branch)| lossy(branch)))
     }
 
+    fn merged_refs(&self, base: &str) -> Result<Vec<String>> {
+        let bytes = run(
+            &self.root,
+            &[
+                "for-each-ref",
+                "--merged",
+                base,
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        Ok(String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(String::from)
+            .collect())
+    }
     fn remote_branches(&self) -> Result<Vec<RemoteBranch>> {
         // The other half of the same ref listing — see
         // [`Binary::ref_tables`] for the process and what shares it. Same

@@ -129,15 +129,17 @@ pub enum Filter {
     Teammate,
     OriginOnly,
     Stale,
+    Merged,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 5] = [
+    pub const ALL: [Filter; 6] = [
         Filter::Mine,
         Filter::Agent,
         Filter::Teammate,
         Filter::OriginOnly,
         Filter::Stale,
+        Filter::Merged,
     ];
 
     /// Position in the filter rail; the first four also index the kind counts.
@@ -147,6 +149,7 @@ impl Filter {
             Filter::Agent => 1,
             Filter::Teammate => 2,
             Filter::OriginOnly => 3,
+            Filter::Merged => 5,
             Filter::Stale => 4,
         }
     }
@@ -157,6 +160,7 @@ impl Filter {
             Filter::Agent => "filter-agent",
             Filter::Teammate => "filter-teammate",
             Filter::OriginOnly => "filter-origin",
+            Filter::Merged => "filter-merged",
             Filter::Stale => "filter-stale",
         }
     }
@@ -167,6 +171,7 @@ impl Filter {
             Filter::Agent => "Agents'",
             Filter::Teammate => "Teammates'",
             Filter::OriginOnly => "Only on origin",
+            Filter::Merged => "Merged",
             Filter::Stale => "Stale, 30+ days",
         }
     }
@@ -208,6 +213,9 @@ pub struct Trunk {
 /// One branch on the map.
 #[derive(Clone, Debug)]
 pub struct BranchView {
+    pub merged: bool,
+    pub label: String,
+    pub ticket: String,
     pub name: String,
     pub kind: Kind,
     pub stale: bool,
@@ -233,7 +241,9 @@ impl BranchView {
     /// One class per branch: stale overrides the rest, the way the count rows
     /// add up to the whole map.
     pub fn class(&self) -> Filter {
-        if self.stale {
+        if self.merged {
+            Filter::Merged
+        } else if self.stale {
             Filter::Stale
         } else {
             self.kind.filter()
@@ -324,6 +334,9 @@ pub fn assemble_map(
             let stale = age_secs > STALE_AFTER_DAYS * DAY_SECS;
             let ahead = r.commits.len() as u32;
             BranchView {
+                merged: false,
+                label: short_label(&r.name, false),
+                ticket: ticket(&r.name).into(),
                 name: r.name,
                 kind: r.kind,
                 stale,
@@ -531,6 +544,48 @@ mod tests {
     }
 
     #[test]
+    fn table_groups_sorts_and_collapses() {
+        let data = assemble_map(
+            "main",
+            vec![],
+            None,
+            vec![
+                raw(
+                    "HD-1",
+                    Kind::Mine,
+                    vec![cv("a", None, 1, "me", "a")],
+                    None,
+                    0,
+                ),
+                raw(
+                    "HD-2",
+                    Kind::Mine,
+                    vec![cv("b", None, 2, "you", "b")],
+                    None,
+                    0,
+                ),
+            ],
+            3,
+        );
+        let a = data.branch("HD-1").unwrap().0;
+        let b = data.branch("HD-2").unwrap().0;
+        let rows = |g, r, c: &HashSet<String>| data.rows(|_| true, g, Sort::Age, r, c);
+        use ListRow::*;
+        assert_eq!(
+            rows(Group::Ticket, false, &HashSet::new()),
+            [Header("HD".into(), 2), Branch(b), Branch(a)]
+        );
+        assert_eq!(
+            rows(Group::None, true, &HashSet::new()),
+            [Branch(a), Branch(b)]
+        );
+        assert_eq!(
+            rows(Group::Author, false, &HashSet::from(["me".into()])),
+            [Header("me".into(), 1), Header("you".into(), 1), Branch(b)]
+        );
+    }
+
+    #[test]
     fn default_selection_follows_visibility_and_falls_back_to_trunk() {
         let now = 1_000_000_000;
         let day = 86_400;
@@ -597,4 +652,134 @@ mod tests {
         let empty = MapData::default();
         assert_eq!(default_selection(&empty, |_| true), None);
     }
+}
+
+pub fn short_label(name: &str, collision: bool) -> String {
+    let n = if collision {
+        name
+    } else {
+        name.strip_prefix("origin/").unwrap_or(name)
+    };
+    if n.chars().count() > 40 {
+        n.chars().take(39).chain(['…']).collect()
+    } else {
+        n.into()
+    }
+}
+pub fn ticket(name: &str) -> &str {
+    let n = name.strip_prefix("origin/").unwrap_or(name);
+    let Some((p, _)) = n.split_once('-') else {
+        return "other";
+    };
+    let tail = p.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    if tail.len() < p.len() && tail.bytes().all(|c| c.is_ascii_digit()) {
+        p
+    } else {
+        "other"
+    }
+}
+pub fn matches(name: &str, author: &str, lower_query: &str) -> bool {
+    lower_query.is_empty()
+        || name.to_lowercase().contains(lower_query)
+        || author.to_lowercase().contains(lower_query)
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Sort {
+    Kind,
+    #[default]
+    Name,
+    Author,
+    Age,
+    Ahead,
+    Stack,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Group {
+    None,
+    #[default]
+    Ticket,
+    Author,
+}
+#[derive(Debug, PartialEq)]
+pub enum ListRow {
+    Header(String, usize),
+    Branch(usize),
+}
+impl MapData {
+    pub fn opening_branch(
+        &self,
+        head: Option<&str>,
+        visible: impl Fn(&BranchView) -> bool,
+    ) -> Option<String> {
+        self.branches
+            .iter()
+            .filter(|b| {
+                visible(b) && (matches!(b.kind, Kind::Mine) || Some(b.name.as_str()) == head)
+            })
+            .max_by_key(|b| (Some(b.name.as_str()) == head, b.last_timestamp))
+            .map(|b| b.name.clone())
+    }
+
+    pub fn rows(
+        &self,
+        visible: impl Fn(&BranchView) -> bool,
+        group: Group,
+        sort: Sort,
+        reverse: bool,
+        closed: &HashSet<String>,
+    ) -> Vec<ListRow> {
+        let mut groups = std::collections::BTreeMap::<&str, Vec<usize>>::new();
+        for (i, b) in self.branches.iter().enumerate().filter(|(_, b)| visible(b)) {
+            groups
+                .entry(match group {
+                    Group::None => "",
+                    Group::Ticket => &b.ticket,
+                    Group::Author => &b.last_author,
+                })
+                .or_default()
+                .push(i);
+        }
+        let mut rows = Vec::new();
+        for (key, mut ids) in groups {
+            if group != Group::None {
+                rows.push(ListRow::Header(key.into(), ids.len()));
+                if closed.contains(key) {
+                    continue;
+                }
+            }
+            ids.sort_unstable_by(|&i, &j| {
+                let (a, b) = (&self.branches[i], &self.branches[j]);
+                let order = match sort {
+                    Sort::Kind => a.kind.index().cmp(&b.kind.index()),
+                    Sort::Name => a.name.cmp(&b.name),
+                    Sort::Author => a.last_author.cmp(&b.last_author),
+                    Sort::Age => b.last_timestamp.cmp(&a.last_timestamp),
+                    Sort::Ahead => (a.ahead, a.behind).cmp(&(b.ahead, b.behind)),
+                    Sort::Stack => a.stacked_on.cmp(&b.stacked_on),
+                }
+                .then(a.name.cmp(&b.name));
+                if reverse {
+                    order.reverse()
+                } else {
+                    order
+                }
+            });
+            rows.extend(ids.into_iter().map(ListRow::Branch));
+        }
+        rows
+    }
+}
+#[test]
+fn search_labels_and_tickets() {
+    assert!(matches("origin/HD-12", "Ada", "hd-1"));
+    assert!(matches("x", "Éva", "év"));
+    assert!(!matches("x", "Ada", "bob"));
+    assert_eq!(ticket("origin/HMCP2-740"), "HMCP2");
+    assert_eq!(ticket("A3B-1"), "other");
+    assert_eq!(short_label("origin/x", false), "x");
+    assert_eq!(short_label("origin/x", true), "origin/x");
+    assert_eq!(
+        short_label(&"é".repeat(41), false),
+        format!("{}…", "é".repeat(39))
+    );
 }

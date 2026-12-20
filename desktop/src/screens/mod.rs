@@ -21,7 +21,7 @@ pub mod settings;
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let a = history::poll(s);
     let b = review::poll(s, tx);
-    let c = map::poll(s);
+    let c = map::poll(s, tx);
     let d = operations::poll(s);
     let e = preview::poll(s);
     let f = settings::poll(s);

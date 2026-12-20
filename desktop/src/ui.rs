@@ -785,3 +785,26 @@ pub fn document_switch(
     )
     .shrink_by(0.)
 }
+
+pub fn map_field(field: El) -> El {
+    row()
+        .w_full()
+        .h(32.)
+        .px(8.)
+        .mb(12.)
+        .items_center()
+        .fill(t::control())
+        .radius(t::RADIUS_ROW)
+        .border(1., t::line_control())
+        .child(field)
+}
+pub fn map_row(selected: bool) -> El {
+    let r = row()
+        .h(32.)
+        .w_full()
+        .px(12.)
+        .gap(8.)
+        .items_center()
+        .hover_fill(t::row_on());
+    if selected { r.fill(t::on()) } else { r }
+}

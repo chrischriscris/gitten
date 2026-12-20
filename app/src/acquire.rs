@@ -640,7 +640,13 @@ const MAX_BRANCH_COMMITS: usize = 30;
 ///
 /// Share one history walk across all tips, including hidden tips needed
 /// for stacking. Older Git and other backends use at most eight workers.
-pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now: i64) -> MapData {
+pub fn branch_map(
+    repo: &dyn Repo,
+    locals: Vec<LocalSnap>,
+    trunk_name: &str,
+    now: i64,
+    bases: &[String],
+) -> MapData {
     let names: HashSet<&str> = locals.iter().map(|l| l.name.as_str()).collect();
 
     let trunk_raw = repo.log_at(trunk_name.as_bytes(), 40).unwrap_or_default();
@@ -669,6 +675,7 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
             l.commit.clone(),
         ));
     }
+    let mut tracking = HashMap::new();
     if let Ok(remotes) = repo.remote_branches() {
         for r in remotes {
             let remote = r.remote.to_string_lossy().into_owned();
@@ -676,9 +683,14 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
             if branch == "HEAD" {
                 continue;
             }
-            // A remote copy of a local branch is the same branch, not a second
-            // line on the map.
-            if names.contains(branch.as_str()) {
+            // Prefer origin over the first tracking ref, even for duplicate tips.
+            if remote == "origin" || !tracking.contains_key(&branch) {
+                tracking.insert(branch.clone(), format!("refs/remotes/{remote}/{branch}"));
+            }
+            if locals
+                .iter()
+                .any(|l| l.name == branch && l.commit == r.commit)
+            {
                 continue;
             }
             let display = format!("{remote}/{branch}");
@@ -692,6 +704,42 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
         }
     }
 
+    let mut merged = HashSet::new();
+    for base in std::iter::once(format!("refs/heads/{trunk_name}"))
+        .chain(bases.iter().filter_map(|b| {
+            if let Some(remote) = tracking.get(b) {
+                Some(remote.clone())
+            } else if names.contains(b.as_str()) {
+                Some(format!("refs/heads/{b}"))
+            } else {
+                None
+            }
+        }))
+        .collect::<HashSet<_>>()
+    {
+        for r in repo.merged_refs(&base).unwrap_or_default() {
+            // The local spelling of a tracking base is also a base.
+            let same_base = r
+                .strip_prefix("refs/heads/")
+                .and_then(|name| tracking.get(name))
+                == Some(&base);
+            if r != base && !same_base {
+                merged.insert(r);
+            }
+        }
+    }
+    // A long-lived branch is what others merge into, never merged itself:
+    // local staging sits inside origin/develop and would vanish under the
+    // filter, taking the user's own checkout with it.
+    let long_lived = |display: &str| {
+        let name = display.split_once('/').map_or(display, |(_, n)| n);
+        name == trunk_name || bases.iter().any(|b| b == name || b == display)
+    };
+    let merged: HashSet<_> = jobs
+        .iter()
+        .filter(|j| merged.contains(&j.1) && !long_lived(&j.0))
+        .map(|j| j.0.clone())
+        .collect();
     let raw = if let Ok(history) = repo.branch_history(trunk_name) {
         let index = gitten_core::branchmap::History::new(&history.commits);
         jobs.into_iter()
@@ -735,7 +783,19 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
         })
     };
 
-    assemble_map(trunk_name, trunk_commits, trunk_upstream, raw, now)
+    let mut map = assemble_map(trunk_name, trunk_commits, trunk_upstream, raw, now);
+    for b in &mut map.branches {
+        b.merged = merged.contains(&b.name);
+        if let Some((remote, n)) = b.name.split_once('/') {
+            if remote == "origin" && names.contains(n) {
+                b.label = gitten_core::branchmap::short_label(&b.name, true);
+            }
+            if !names.contains(b.name.as_str()) {
+                b.ticket = gitten_core::branchmap::ticket(n).into();
+            }
+        }
+    }
+    map
 }
 
 fn read_branch(
@@ -967,7 +1027,8 @@ mod tests {
             commit: name.into(),
             upstream: None,
         });
-        let map = branch_map(&Fake::default(), locals.into(), "main", 0);
+        let map = branch_map(&Fake::default(), locals.into(), "main", 0, &[]);
+        assert!(map.branch("merge").unwrap().1.merged);
         assert_eq!(map.branches.len(), 2);
         let (_, branch) = map.branch("merge").unwrap();
         assert_eq!(branch.behind, 42);
@@ -984,6 +1045,9 @@ mod tests {
     }
 
     impl Repo for Fake {
+        fn merged_refs(&self, _: &str) -> gitten_git::Result<Vec<String>> {
+            Ok(vec!["refs/heads/merge".into()])
+        }
         fn branch_history(&self, _: &str) -> gitten_git::Result<gitten_git::BranchHistory> {
             let commits = [
                 ("merge", "left right"),
