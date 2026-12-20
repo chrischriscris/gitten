@@ -503,6 +503,11 @@ impl Keymap {
         // side for the same file, the only file-side key left free here.
         bind("files", "enter", "files.open-diff");
         bind("files", "tab", "files.toggle-side");
+        // ✦ on the draft rail asks for a message; ctrl-g is its keyboard
+        // half. A chord and not a letter because the draft's fields hold
+        // the keyboard while they are being typed in — a letter here
+        // would be text first and a command never.
+        bind("files", "ctrl-g", "files.generate-commit-message");
 
         // The merging view's region answers, on lazygit's merging keys:
         // space takes whichever half the keyboard is on, o/t/b take a side
@@ -585,6 +590,10 @@ impl Keymap {
         bind("review", "k", "review.prev-group");
         bind("review", "v", "review.mark");
         bind("review", "c", "review.comment");
+        // ✦ Notes in the In view rail, on the free `n`: the group keys
+        // above keep their letters, and `n` in this mode names no other
+        // verb (the standing search's `n` lives in its own mode).
+        bind("review", "n", "review.notes");
 
         // The worktrees panel's verbs, on lazygit's keys: n checks a
         // starting point out into a new checkout (two prompts — from,
@@ -1968,6 +1977,12 @@ impl Commands {
             ),
             ("files.commit", "commit the staged changes", Some("commit"), true),
             (
+                "files.generate-commit-message",
+                "generate a commit message from the staged changes",
+                Some("✦ message"),
+                false,
+            ),
+            (
                 "files.amend",
                 "rewrite HEAD to hold the staged changes under a new message",
                 Some("amend"),
@@ -2302,6 +2317,12 @@ impl Commands {
                 "review.comment",
                 "write a comment on the hunk",
                 Some("comment"),
+                false,
+            ),
+            (
+                "review.notes",
+                "generate AI notes on this branch",
+                Some("✦ notes"),
                 false,
             ),
             (

@@ -7,11 +7,14 @@
 //! key stable and readable (`file-unstaged-src/main.rs`) so a headless
 //! script can press it.
 
+use std::sync::mpsc::{Receiver, TryRecvError};
+
 use gitten_app::act;
 use gitten_app::panes::files::{Entry, Section};
+use gitten_core::commitmsg::Message;
 use gitten_core::refs;
 use gitten_core::theme::Theme;
-use rune::{El, Key, KeyEvent, Tx, col, el, row, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
 
 use crate::diff;
 use crate::shell;
@@ -34,6 +37,20 @@ pub struct Model {
     pub(crate) algorithm_menu: bool,
     pub(crate) last_wrap: Option<&'static str>,
     pub(crate) width: f32,
+    /// The ✦ generation in flight, if any: its answer lands in [`poll`].
+    commit_rx: Option<Receiver<Result<Message, String>>>,
+    /// The draft's title and body as they stood when generation started.
+    /// The answer fills the fields only while they still hold exactly
+    /// this — text typed during the wait is the reader's, and an answer
+    /// that arrives over changed text becomes a proposal to accept
+    /// instead of an overwrite.
+    commit_snapshot: (String, String),
+    /// Why the last generation failed, drawn in the draft rail until it
+    /// is dismissed or retried.
+    commit_error: Option<String>,
+    /// A generated message that arrived over text typed meanwhile,
+    /// waiting for the reader to use or dismiss it.
+    commit_proposal: Option<Message>,
 }
 
 pub fn strip(s: &State) -> El {
@@ -112,6 +129,10 @@ pub fn body(s: &State) -> El {
     row()
         .key("changes")
         .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if crate::keys::command(s, "files", ev) == Some("files.generate-commit-message") {
+                start_generate(s);
+                return true;
+            }
             if diff::key(s, ev) {
                 return true;
             }
@@ -324,8 +345,13 @@ fn files_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         Some("view.up") => "view.up",
         Some("files.stage") => "files.stage",
         Some("files.stage-all") => "files.stage-all",
+        Some("files.generate-commit-message") => "files.generate-commit-message",
         _ => return false,
     };
+    if command == "files.generate-commit-message" {
+        start_generate(s);
+        return true;
+    }
     match command {
         "view.down" => s.files.down(),
         "view.up" => s.files.up(),
@@ -467,7 +493,11 @@ fn draft_rail(s: &State) -> El {
         .w_full()
         .color(t::text_strong())
         .no_focus_ring()
-        .on_input_key(|_s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+        .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            if crate::keys::command(s, "files", ev) == Some("files.generate-commit-message") {
+                start_generate(s);
+                return true;
+            }
             if ev.key == Key::Enter && !ev.mods.cmd {
                 tx.focus("draft-body", true);
                 return true;
@@ -482,8 +512,48 @@ fn draft_rail(s: &State) -> El {
         .w_full()
         .h(96.0)
         .color(t::text_soft())
-        .no_focus_ring();
-    let draft = col()
+        .no_focus_ring()
+        .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+            if crate::keys::command(s, "files", ev) == Some("files.generate-commit-message") {
+                start_generate(s);
+                return true;
+            }
+            false
+        });
+    // ✦ beside the title: the mouse's door to the same command the
+    // keymap names. Dimmed with its reason stated when there is nothing
+    // for it to read, no command configured, or a generation already in
+    // flight — a control that cannot act says so rather than waiting
+    // silently for a click.
+    let busy = s.changes.commit_rx.is_some();
+    let gen_why = if busy {
+        Some("Generating…")
+    } else if s.host.commit_generate.is_empty() {
+        Some("No commit command in gitten.toml")
+    } else if staged == 0 {
+        Some("Nothing staged")
+    } else {
+        None
+    };
+    let cap = crate::keys::cap(s, "files", "files.generate-commit-message");
+    let mut gen_btn = Button::new("draft-generate", if busy { "✦ …" } else { "✦" })
+        .small()
+        .ai();
+    if !cap.is_empty() {
+        gen_btn = gen_btn.keys(cap);
+    }
+    if let Some(why) = gen_why {
+        gen_btn = gen_btn.unavailable(why);
+    }
+    let gen_btn = gen_btn.build();
+    let gen_btn = if gen_why.is_none() {
+        gen_btn
+            .on_press(|s: &mut State, _tx: &mut Tx| start_generate(s))
+            .help("Generate a commit message from the staged changes")
+    } else {
+        gen_btn
+    };
+    let mut draft = col()
         .key("draft-1")
         .mx(12.0)
         .px(12.0)
@@ -497,13 +567,87 @@ fn draft_rail(s: &State) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(ui::words("1", t::mono(), t::accent_text()))
-                .child(title.grow(1.0)),
+                .child(title.grow(1.0).min_w(0.0))
+                .child(gen_btn),
         )
         .child(body)
-        .child(row().gap(4.0).pl(18.0).child(ui::chip(
-            format!("{} staged", ui::count(staged, "hunk")),
-            false,
-        )));
+        .child(
+            row()
+                .gap(4.0)
+                .pl(18.0)
+                .items_center()
+                .child(ui::chip(
+                    format!("{} staged", ui::count(staged, "hunk")),
+                    false,
+                ))
+                .children(busy.then(|| ui::words("✦ generating", t::caption(), t::ai()).ml(6.0))),
+        );
+    if let Some(proposal) = &s.changes.commit_proposal {
+        draft = draft
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(ui::words("✦ suggested", t::caption(), t::ai()).shrink_by(0.0))
+                    .child(
+                        ui::words(proposal.title.clone(), t::ui(), t::text_soft())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate()
+                            .help(proposal.title.clone()),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        Button::new("draft-generate-use", "Use")
+                            .small()
+                            .ai()
+                            .build()
+                            .on_press(|s: &mut State, _tx: &mut Tx| {
+                                if let Some(message) = s.changes.commit_proposal.take() {
+                                    s.summary = TextEdit::new(message.title);
+                                    s.description = TextEdit::new(message.body);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("draft-generate-dismiss", "Dismiss")
+                            .small()
+                            .build()
+                            .on_press(|s: &mut State, _tx: &mut Tx| {
+                                s.changes.commit_proposal = None;
+                            }),
+                    ),
+            );
+    }
+    if let Some(error) = &s.changes.commit_error {
+        draft = draft
+            .child(
+                ui::words(error.clone(), t::caption(), t::bad())
+                    .w_full()
+                    .wrap_anywhere(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        Button::new("draft-generate-retry", "Retry")
+                            .small()
+                            .build()
+                            .on_press(|s: &mut State, _tx: &mut Tx| start_generate(s)),
+                    )
+                    .child(
+                        Button::new("draft-generate-error-dismiss", "Dismiss")
+                            .small()
+                            .build()
+                            .on_press(|s: &mut State, _tx: &mut Tx| {
+                                s.changes.commit_error = None;
+                            }),
+                    ),
+            );
+    }
     let ready = !s.summary.text.trim().is_empty() && staged > 0;
     let commit = Button::new("commit", "Commit").keys("⌘↵");
     let commit = if ready { commit.primary() } else { commit };
@@ -548,6 +692,82 @@ fn draft_rail(s: &State) -> El {
                     .on_press(|s: &mut State, _tx: &mut Tx| commit_draft(s)),
             ),
         )
+}
+
+/// Asks the configured command for a message for the staged side: the
+/// staged diff and the repository's recent subjects go to it on stdin
+/// from a worker thread, and the answer lands in [`poll`]. The draft as
+/// it stands is snapshotted first — see `commit_snapshot` — so the
+/// answer can tell typing done before the ask (which pressing ✦ already
+/// agreed to replace) apart from typing done while it was in flight
+/// (which it must not).
+fn start_generate(s: &mut State) {
+    if s.changes.commit_rx.is_some() {
+        return;
+    }
+    if s.host.commit_generate.is_empty() {
+        s.changes.commit_error =
+            Some("No commit command — [commit] generate in gitten.toml".into());
+        return;
+    }
+    if s.files.staged_hunks() == 0 {
+        s.changes.commit_error = Some("Nothing staged".into());
+        return;
+    }
+    s.changes.commit_error = None;
+    s.changes.commit_proposal = None;
+    s.changes.commit_snapshot = (s.summary.text.clone(), s.description.text.clone());
+    let argv = s.host.commit_generate.clone();
+    let root = s.repo_path.clone();
+    let host = s.host.clone();
+    let overrides = s.changes.overrides.clone();
+    s.changes.commit_rx = Some(s.spawn_read(move |repo| {
+        let pairs = repo.pairs_staged(None)?;
+        let files = gitten_git::diff_pairs(&pairs, &host.differ, &overrides);
+        let recent: Vec<String> = repo
+            .log(12)
+            .map(|commits| commits.iter().map(|c| c.subject.clone()).collect())
+            .unwrap_or_default();
+        gitten_app::commitmsg::generate(
+            &root,
+            &argv,
+            &gitten_core::commitmsg::prompt(&files, &recent),
+        )
+    }));
+}
+
+/// Folds in a finished generation. True while one is in flight.
+pub fn poll(s: &mut State) -> bool {
+    let answer = match &s.changes.commit_rx {
+        Some(rx) => match rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("Commit command stopped".into())),
+        },
+        None => None,
+    };
+    let Some(answer) = answer else {
+        return s.changes.commit_rx.is_some();
+    };
+    s.changes.commit_rx = None;
+    match answer {
+        Ok(message) => {
+            let current = (s.summary.text.clone(), s.description.text.clone());
+            if current == s.changes.commit_snapshot {
+                s.summary = TextEdit::new(message.title);
+                s.description = TextEdit::new(message.body);
+            } else {
+                // Typed over meanwhile: the answer waits as a proposal
+                // beside the draft rather than replacing the typing.
+                s.changes.commit_proposal = Some(message);
+            }
+        }
+        Err(error) => {
+            s.changes.commit_error = Some(error.clone());
+            s.notice = Some(format!("✦ {error}"));
+        }
+    }
+    true
 }
 
 /// The draft's title and body as one message, through the shared verb.

@@ -805,6 +805,79 @@ The first block naming a file gets all its hunks. Unlisted files follow in
 keyed by the diff. Remove the matching answer to rerun a different command
 on the same diff.
 
+### AI notes in Review
+
+The guide above only groups hunks. The notes command goes further: it
+leaves short notes anchored to a file and a new-side line range in the
+branch diff, each with a kind — `clarify` (needs the author's answer),
+`explain` (context the diff does not carry), `decision` (a choice was
+made here) or `finding` (a possible bug). In the window they draw inline
+in the hunk card at the anchored lines, styled by kind, fold away with
+the hunk when it is marked reviewed, and are listed with a count by kind
+in the right rail's “In view” block. Each note dismisses on its own ×.
+
+```toml
+[review]
+notes = ["claude", "-p", "--model", "sonnet"]
+```
+
+An empty list disables notes. The command reads one prompt on stdin —
+the diff with new-side line numbers — and prints one block per note:
+
+```text
+## finding src/auth.rs:41-44
+The token is checked before the expiry is, so an expired token still
+reaches the handler.
+```
+
+Answers are cached under `<git-dir>/gitten/notes/`, keyed by the same
+diff fingerprint as Topics; the rail's Regenerate asks again instead of
+reading the cache. A block that does not parse — an unknown kind, an
+anchor with no line, no body — is dropped and the rest kept, and an
+answer that parses to nothing is not cached, because malformed prose is
+not a verdict that the diff has nothing to say.
+
+Notes have their **own command** rather than sharing Topics', and the
+split is deliberate. The two prompts ask different questions in
+different formats, they are triggered differently (choosing Topic asks
+for a guide; the ✦ Notes button asks for notes), and their caches live
+and die apart — a regenerated guide must not invalidate notes, nor the
+reverse. Separate keys also let a reader pin a cheap or fast command to
+one job and a thorough one to the other without either knowing about the
+other. What they share is the runner: both go through the one
+spawn/timeout/error path in `gitten-app`, and both prompts are pure
+functions in `core` (`topics`, `notes`).
+
+### AI commit messages on Changes
+
+The draft rail's ✦ asks a command for a message for the staged side:
+
+```toml
+[commit]
+generate = ["claude", "-p", "--model", "sonnet"]
+```
+
+An empty list disables it, and the button then draws dimmed with that
+reason stated. The prompt carries the staged diff and the repository's
+recent subjects as style examples, and its default follows this
+repository's own style — a lowercase `area: sentence` subject. The
+command answers:
+
+```text
+title: review: group hunks by topic
+body: Readers had to scan one pile; the topic view groups it by intent.
+```
+
+The title fills the draft's title field and the body its body field —
+unless text was typed while the command ran, in which case the answer
+waits beside the draft as a suggestion to Use or Dismiss, because a
+generated message never overwrites typing it did not see. A failure is
+shown in the draft rail with a Retry, never swallowed. There is no
+cache: the index moves under the reader's hands, and a cached answer
+would describe a staging that no longer exists. The keyboard door is
+`files.generate-commit-message` (`ctrl-g` in the files mode, chosen
+because the draft fields hold the keyboard while being typed in).
+
 ## What a new seam owes
 
 If you are adding one, match what the existing four do:

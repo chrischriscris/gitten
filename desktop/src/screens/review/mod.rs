@@ -6,6 +6,7 @@
 //! keyed by patch-id so it survives a rebase, and the AI summary and claims
 //! slot into the `In view` block.
 
+use gitten_core::notes::{self as ai_notes, Note, NoteKind};
 use gitten_core::topics::{self, Topic};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -34,6 +35,8 @@ use crate::shell;
 use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button, Tone};
+
+mod notes_ui;
 
 /// The left rail's width on this screen.
 const LEFT_W: f32 = 286.0;
@@ -135,6 +138,17 @@ pub struct Model {
     topics_at: Option<u64>,
     topic_rx: Option<Receiver<(u64, Result<Vec<Topic>, String>)>>,
     topic_error: Option<String>,
+    /// The ✦ notes for `fingerprint`'s diff, and the generation in
+    /// flight for them. Asked for by the In view rail's button (or the
+    /// `review.notes` key), cached beside the topics by diff.
+    notes: Vec<Note>,
+    notes_at: Option<u64>,
+    notes_rx: Option<Receiver<(u64, Result<Vec<Note>, String>)>>,
+    notes_error: Option<String>,
+    /// Notes the reader dismissed, by identity. Session state like the
+    /// reviewed set: a fresh diff starts un-dismissed, and a regenerate
+    /// clears the set with the answer it replaces.
+    notes_dismissed: HashSet<String>,
     commits: usize,
     commit_diffs: Vec<CommitDiff>,
     commit_rx: Option<Receiver<CommitBatch>>,
@@ -306,6 +320,13 @@ impl Model {
         self.append_paint(&loaded.files, &loaded.prepared, None, host);
         if self.fingerprint != loaded.fingerprint {
             self.topic_error = None;
+            // A new diff's notes are not yet asked for, and the old
+            // diff's notes anchored to lines that may mean something
+            // else here — they go with the old fingerprint.
+            self.notes_error = None;
+            self.notes.clear();
+            self.notes_at = None;
+            self.notes_dismissed.clear();
         }
         self.fingerprint = loaded.fingerprint;
         self.files = Arc::new(loaded.files);
@@ -553,6 +574,55 @@ impl Model {
         self.group()?.items.get(self.current)
     }
 
+    /// A note's identity for the dismissed set: where it anchors, what
+    /// kind it is and what it says. The same note regenerated for the
+    /// same diff dismisses again; a reworded one is a new note.
+    fn note_key(note: &Note) -> String {
+        format!(
+            "{}:{}-{}:{:?}:{}",
+            note.path, note.start, note.end, note.kind, note.body
+        )
+    }
+
+    /// The notes still showing on `item`, by their index in `notes` —
+    /// the index is the inline row's key, stable while the answer stands.
+    fn visible_notes<'a>(&'a self, item: &HunkItem) -> Vec<(usize, &'a Note)> {
+        self.notes
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| {
+                !self.notes_dismissed.contains(&Self::note_key(note))
+                    && ai_notes::on_hunk(note, &item.path, item.line_start, item.line_end)
+            })
+            .collect()
+    }
+
+    /// Every note not dismissed, whatever hunk it anchors to.
+    fn visible_note_count(&self) -> usize {
+        self.notes
+            .iter()
+            .filter(|note| !self.notes_dismissed.contains(&Self::note_key(note)))
+            .count()
+    }
+
+    /// Roughly what `item`'s notes add to its card, for the height
+    /// estimate a card is measured by before it mounts: a head row and
+    /// a body line or two per note, which is what `note_row` draws.
+    fn notes_height(&self, item: &HunkItem) -> f32 {
+        self.visible_notes(item)
+            .iter()
+            .map(|(_, note)| 44.0 + (note.body.chars().count() / 52) as f32 * 17.0)
+            .sum()
+    }
+
+    /// Dismisses one note and re-measures the cards it stood on.
+    fn dismiss_note(&mut self, key: String) {
+        if self.notes_dismissed.insert(key) {
+            self.estimates_version = self.estimates_version.wrapping_add(1);
+            self.rows_version = self.rows_version.wrapping_add(1);
+        }
+    }
+
     /// The settled head, cached visual rows and trailing gap. The same
     /// painted rows supply both the virtual estimate and mounted layout.
     fn card_height(&self, item: &HunkItem) -> f32 {
@@ -576,7 +646,14 @@ impl Model {
         } else {
             (t::CARD_HEAD_H, (!reviewed).then_some(lines))
         };
-        head + shown.unwrap_or_default() + 12.0
+        // Notes ride inside the body the lines fold with, so they add
+        // their height only while the body is showing.
+        let notes = if shown.is_some() {
+            self.notes_height(item)
+        } else {
+            0.0
+        };
+        head + shown.unwrap_or_default() + notes + 12.0
     }
 
     /// Rebuilds the cached row tops when the heights or the shown group
@@ -853,6 +930,34 @@ fn start_topics(s: &mut State) {
     }));
 }
 
+/// Asks the configured notes command for this diff's notes, on a worker
+/// thread like the topics. `force` is Regenerate: it bypasses the cache
+/// the plain ask reads, because asking again to be handed the cached
+/// answer is not regenerating.
+fn start_notes(s: &mut State, force: bool) {
+    let m = &s.review;
+    if m.notes_rx.is_some() || !m.loaded || s.host.notes.is_empty() {
+        return;
+    }
+    let files = m.files.clone();
+    let fingerprint = m.fingerprint;
+    let argv = s.host.notes.clone();
+    let root = s.repo_path.clone();
+    s.review.notes_error = None;
+    s.review.notes_rx = Some(s.spawn_read(move |_| {
+        (
+            fingerprint,
+            gitten_app::notes::for_repo(
+                &root,
+                &argv,
+                &ai_notes::prompt(&files),
+                fingerprint,
+                force,
+            ),
+        )
+    }));
+}
+
 /// Folds in this screen's background answers; true only when visible state
 /// changed. A read still in flight needs no polling: its waker wakes the loop
 /// when the answer lands.
@@ -923,6 +1028,33 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     }
                 }
                 Err(e) if id == m.fingerprint => m.topic_error = Some(e),
+                Err(_) => {}
+            }
+            changed = true;
+        }
+    }
+    if let Some(rx) = &s.review.notes_rx {
+        let result = match rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some((s.review.fingerprint, Err("Notes command stopped".into())))
+            }
+        };
+        if let Some((id, answer)) = result {
+            let m = &mut s.review;
+            m.notes_rx = None;
+            match answer {
+                Ok(notes) => {
+                    m.notes = notes;
+                    m.notes_at = Some(id);
+                    m.notes_dismissed.clear();
+                    // The cards grew (or shrank) by their notes, so the
+                    // height estimates and row keys are owed a rebuild.
+                    m.estimates_version = m.estimates_version.wrapping_add(1);
+                    m.rows_version = m.rows_version.wrapping_add(1);
+                }
+                Err(e) if id == m.fingerprint => m.notes_error = Some(e),
                 Err(_) => {}
             }
             changed = true;
@@ -1291,6 +1423,10 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         "review.comment" => {
             tx.focus("review-comment", true);
+            return true;
+        }
+        "review.notes" => {
+            start_notes(s, false);
             return true;
         }
         _ => return false,
@@ -2109,6 +2245,7 @@ fn hints(s: &State) -> El {
         ))
         .child(hint_row("Mark hunk reviewed", &[cap("review.mark")]))
         .child(hint_row("Comment", &[cap("review.comment")]))
+        .child(hint_row("AI notes", &[cap("review.notes")]))
 }
 
 fn hint_row(label: &str, keys: &[String]) -> El {
@@ -2425,7 +2562,7 @@ fn hunk_card(
             .key(format!("hunk-{}-body", item.index))
             .w_full()
             .animated_height_auto(!reviewed, t::motion::FOLD)
-            .children(painted_lines(m, item, theme)),
+            .children(painted_lines(m, item, theme, inert)),
     )
 }
 
@@ -2500,20 +2637,57 @@ fn moved_card(
             .key(format!("hunk-{}-body", item.index))
             .w_full()
             .animated_height_auto(expanded, t::motion::FOLD)
-            .children(painted_lines(m, item, theme)),
+            .children(painted_lines(m, item, theme, inert)),
     )
 }
 
-/// A hunk's rows, coloured: the painted lines of the hunk `item` names.
-fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme) -> Vec<El> {
+/// The line number a painted row names, for anchoring notes between
+/// rows: a split row names two, and either side's number places the
+/// note after the pair.
+fn row_number(row: &diff::Row) -> Option<u32> {
+    match row {
+        diff::Row::Unified(line) => line.number(),
+        diff::Row::Split(left, right) => left
+            .as_ref()
+            .and_then(|l| l.number())
+            .or_else(|| right.as_ref().and_then(|l| l.number())),
+    }
+}
+
+/// A hunk's rows, coloured, with its notes interleaved at their anchors:
+/// a note follows the last row of the range it names, so a range note
+/// lands under the lines it is about, and a note naming lines the card
+/// does not show (a deletion's old numbers, a wrapped row's number)
+/// lands at the card's end rather than vanishing.
+fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bool) -> Vec<El> {
     let Some(&(f, h)) = m.painted_at.get(&item.id) else {
         return Vec::new();
     };
-    m.painted[f].hunks[h]
-        .lines()
-        .iter()
-        .map(|line| diff::line(line, theme, false))
-        .collect()
+    let rows = m.painted[f].hunks[h].lines();
+    let notes = m.visible_notes(item);
+    let mut out = Vec::with_capacity(rows.len() + notes.len());
+    let mut inserted = vec![false; notes.len()];
+    let mut last_no: Option<u32> = None;
+    for row in rows {
+        if let Some(no) = row_number(row) {
+            last_no = Some(no);
+        }
+        out.push(diff::line(row, theme, false));
+        if let Some(no) = last_no {
+            for (k, (gi, note)) in notes.iter().enumerate() {
+                if !inserted[k] && note.end <= no {
+                    inserted[k] = true;
+                    out.push(notes_ui::note_row(*gi, note, inert));
+                }
+            }
+        }
+    }
+    for (k, (gi, note)) in notes.iter().enumerate() {
+        if !inserted[k] {
+            out.push(notes_ui::note_row(*gi, note, inert));
+        }
+    }
+    out
 }
 
 fn reviewed_button(item: &HunkItem, reviewed: bool, mark: &str, inert: bool) -> El {
@@ -2588,11 +2762,7 @@ fn right_rail(s: &State) -> El {
             ),
         );
     }
-    rail = rail.child(
-        el().w_full()
-            .pt(10.0)
-            .child(ui::words("no summary", t::ui(), t::muted())),
-    );
+    rail = rail.child(notes_ui::inview_block(s));
     rail = rail.child(
         row()
             .w_full()

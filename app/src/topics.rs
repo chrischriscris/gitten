@@ -12,6 +12,20 @@ use std::{
 type Answer = Result<Vec<Topic>, String>;
 const TIMEOUT: Duration = Duration::from_secs(180);
 
+/// The repository's git dir, for a cache beside the worktree — the dir
+/// `<git-dir>/gitten/topics/` and `<git-dir>/gitten/notes/` both live in.
+pub fn gitdir(root: &Path) -> Option<std::path::PathBuf> {
+    gitten_git::watch_targets(root).map(|t| t.gitdir)
+}
+
+/// The working tree to run a configured command in: the checkout's own
+/// worktree, or `root` where git answers nothing (a bare repository).
+pub fn worktree(root: &Path) -> std::path::PathBuf {
+    gitten_git::watch_targets(root)
+        .and_then(|t| t.worktree)
+        .unwrap_or_else(|| root.to_path_buf())
+}
+
 pub fn for_repo(root: &Path, argv: &[String], prompt: &str, fingerprint: u64) -> Answer {
     let targets = gitten_git::watch_targets(root);
     let cache = targets.as_ref().map(|t| t.gitdir.join("gitten/topics"));
@@ -58,8 +72,7 @@ fn run(
     cwd: &Path,
     timeout: Duration,
 ) -> Answer {
-    let (program, args) = argv
-        .split_first()
+    argv.split_first()
         .ok_or("No topics command in gitten.toml")?;
     let cache = cache_dir.map(|dir| dir.join(format!("topics-{fingerprint:016x}.txt")));
     if let Some(answer) = cache
@@ -69,6 +82,30 @@ fn run(
     {
         return Ok(answer);
     }
+    let raw = spawn_text(argv, prompt, cwd, timeout, "Topics command")?;
+    let topics = parse(&raw)?;
+    if let (Some(dir), Some(path)) = (cache_dir, cache) {
+        let _ = fs::create_dir_all(dir);
+        let _ = fs::write(path, raw);
+    }
+    Ok(topics)
+}
+
+/// Runs `argv` with `prompt` on its stdin and returns its stdout as text —
+/// the one door every configured AI command goes through (the reading
+/// guide here, the review notes and the commit message beside it), so a
+/// timeout, a hang and a failure sentence are spelled once. `label` names
+/// the command in its timeout ("Topics command timed out"); a non-zero
+/// exit answers `status · last stderr line`, trimmed, which is the part
+/// of a failure a person can act on.
+pub fn spawn_text(
+    argv: &[String],
+    prompt: &str,
+    cwd: &Path,
+    timeout: Duration,
+    label: &str,
+) -> Result<String, String> {
+    let (program, args) = argv.split_first().ok_or("No command configured")?;
     let mut child = Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -96,13 +133,13 @@ fn run(
                 return Err(other
                     .err()
                     .map(|e| e.to_string())
-                    .unwrap_or_else(|| "Topics command timed out".into()));
+                    .unwrap_or_else(|| format!("{label} timed out")));
             }
         }
     };
     let receive = |pipe: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
         pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| "Topics command timed out")?
+            .map_err(|_| format!("{label} timed out"))?
             .map_err(|e| e.to_string())
     };
     if !status.success() {
@@ -123,12 +160,13 @@ fn run(
         });
     }
     let raw = receive(stdout)?;
-    let topics = parse(&String::from_utf8_lossy(&raw))?;
-    if let (Some(dir), Some(path)) = (cache_dir, cache) {
-        let _ = fs::create_dir_all(dir);
-        let _ = fs::write(path, raw);
-    }
-    Ok(topics)
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Where a cached answer lives: `dir`'s `prefix-{fingerprint:016x}.txt`.
+/// One spelling for the topics cache and the notes cache beside it.
+pub fn cache_file(dir: &Path, prefix: &str, fingerprint: u64) -> std::path::PathBuf {
+    dir.join(format!("{prefix}-{fingerprint:016x}.txt"))
 }
 
 #[cfg(test)]

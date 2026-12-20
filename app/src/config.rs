@@ -233,7 +233,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     if let Some(review) = doc.get("review") {
         if let Some(table) = review.as_table() {
             for (key, value) in table {
-                if key != "topics" && key != "bases" {
+                if key != "topics" && key != "bases" && key != "notes" {
                     warn.push(format!("config: unknown review.{key}"));
                     continue;
                 }
@@ -243,12 +243,33 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
                         .collect::<Option<Vec<_>>>()
                 }) {
                     Some(args) if key == "bases" => host.review_bases = args,
+                    Some(args) if key == "notes" => host.notes = args,
                     Some(args) => host.topics = args,
                     None => warn.push(format!("config: review.{key} expects an array of strings")),
                 }
             }
         } else {
             warn.push("config: [review] is not a table".into())
+        }
+    }
+    if let Some(commit) = doc.get("commit") {
+        if let Some(table) = commit.as_table() {
+            for (key, value) in table {
+                if key != "generate" {
+                    warn.push(format!("config: unknown commit.{key}"));
+                    continue;
+                }
+                match value.as_array().and_then(|args| {
+                    args.iter()
+                        .map(|v| v.as_str().map(String::from))
+                        .collect::<Option<Vec<_>>>()
+                }) {
+                    Some(args) => host.commit_generate = args,
+                    None => warn.push("config: commit.generate expects an array of strings".into()),
+                }
+            }
+        } else {
+            warn.push("config: [commit] is not a table".into())
         }
     }
     if let Some(view) = doc.get("view") {
@@ -263,7 +284,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     for key in doc.keys() {
         if !matches!(
             key.as_str(),
-            "font" | "theme" | "review" | "diff" | "view" | "mouse" | "keys"
+            "font" | "theme" | "review" | "commit" | "diff" | "view" | "mouse" | "keys"
         ) {
             warn.push(format!("config: unknown section [{key}]"));
         }
@@ -799,9 +820,33 @@ pub fn dump(host: &Host) -> String {
     ));
     out.push_str("# Command reading the branch diff on stdin. Set to [] to disable Topic.\n");
     out.push_str(&format!(
-        "topics = {}\n\n",
+        "topics = {}\n",
         toml::Value::Array(
             host.topics
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect()
+        )
+    ));
+    out.push_str("# Command leaving anchored notes on the branch diff, on the same terms.\n");
+    out.push_str("# Set to [] to disable notes.\n");
+    out.push_str(&format!(
+        "notes = {}\n\n",
+        toml::Value::Array(
+            host.notes
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect()
+        )
+    ));
+    out.push_str("[commit]\n# Command writing a commit message for the staged diff on stdin.\n");
+    out.push_str("# Set to [] to disable ✦ on the draft rail.\n");
+    out.push_str(&format!(
+        "generate = {}\n\n",
+        toml::Value::Array(
+            host.commit_generate
                 .iter()
                 .cloned()
                 .map(toml::Value::String)

@@ -115,6 +115,18 @@ pub struct Host {
     pub chrome_family: String,
     /// Reading guide command and its arguments. Empty disables Topic.
     pub topics: Vec<String>,
+    /// AI review notes command (`[review] notes`), on the same
+    /// stdin/stdout terms as `topics` but its own prompt and answer. Its
+    /// own knob rather than `topics`' second job: the two answers are
+    /// asked at different moments, cached apart, and a reader who wants a
+    /// cheap model for the guide and a thorough one for the notes — or a
+    /// script for one and a model for the other — sets each where it
+    /// belongs. Empty disables notes.
+    pub notes: Vec<String>,
+    /// Commit-message command (`[commit] generate`): the staged diff goes
+    /// to it on stdin and a title and body come back. Empty disables
+    /// generation on Changes.
+    pub commit_generate: Vec<String>,
     /// Additional long-lived branches to consider for Review.
     pub review_bases: Vec<String>,
 }
@@ -145,6 +157,12 @@ impl Host {
             font: Font::default(),
             review_bases: ["staging", "develop", "dev"].map(String::from).to_vec(),
             topics: ["claude", "-p", "--model", "sonnet"]
+                .map(String::from)
+                .into(),
+            notes: ["claude", "-p", "--model", "sonnet"]
+                .map(String::from)
+                .into(),
+            commit_generate: ["claude", "-p", "--model", "sonnet"]
                 .map(String::from)
                 .into(),
             chrome_family: String::from("SF Pro Text"),

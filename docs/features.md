@@ -199,6 +199,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `files.focus` | `global: 2` |  | — | [main.rs](../tui/src/main.rs) | — | focus the working-tree pane |
 | `files.stage` | `files: space` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | stage or unstage the selected file |
 | `files.commit` | `files: c` | yes | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | commit the staged changes |
+| `files.generate-commit-message` | `files: ctrl-g` |  | [screens/changes.rs](../desktop/src/screens/changes.rs) | — | — | generate a commit message from the staged changes |
 | `files.amend` | `files: A` | yes | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | rewrite HEAD to hold the staged changes under a new message |
 | `files.discard` | `files: D` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | discard the selected file's changes, asked twice |
 | `files.stage-all` | `files: a` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | stage everything unstaged, or unstage everything staged |
@@ -328,10 +329,11 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `review.next-group` | `review: j` |  | [screens/review.rs](../desktop/src/screens/review.rs) | — | — | the first hunk of the next group |
-| `review.prev-group` | `review: k` |  | [screens/review.rs](../desktop/src/screens/review.rs) | — | — | the first hunk of the previous group |
-| `review.mark` | `review: v` |  | [screens/review.rs](../desktop/src/screens/review.rs) | — | — | mark the hunk reviewed, or not |
-| `review.comment` | `review: c` |  | [screens/review.rs](../desktop/src/screens/review.rs) | — | — | write a comment on the hunk |
+| `review.next-group` | `review: j` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | the first hunk of the next group |
+| `review.prev-group` | `review: k` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | the first hunk of the previous group |
+| `review.mark` | `review: v` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | mark the hunk reviewed, or not |
+| `review.comment` | `review: c` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | write a comment on the hunk |
+| `review.notes` | `review: n` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | generate AI notes on this branch |
 
 ## history
 

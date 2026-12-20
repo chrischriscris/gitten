@@ -30,6 +30,22 @@ path/to/other.rs
 Diff:
 ",
     );
+    let budget = 60_000usize.saturating_sub(out.len());
+    out.push_str(&render(files, budget, false));
+    out
+}
+
+/// The diff as prompt text under a byte `budget`: every file's one-line
+/// summary first (so a path is never crowded out by an early hunk), then
+/// hunk headers and changed lines until the budget runs out. Generated
+/// files contribute their summary only.
+///
+/// `numbered` prefixes each line with its new-side number (`+12 text`,
+/// `-11 text`, ` 10 text`) and keeps context lines, which is what a prompt
+/// that has to anchor its answer to lines needs; the reading guide above
+/// is the unnumbered, changed-lines-only form. One renderer both ways,
+/// because two budget loops are two places for a path to vanish.
+pub(crate) fn render(files: &[FileDiff], budget: usize, numbered: bool) -> String {
     // Reserve space for every path even if the first hunk fills the budget.
     let summaries: Vec<_> = files
         .iter()
@@ -45,8 +61,8 @@ Diff:
             format!("\n{} +{adds} -{dels}\n", file.path)
         })
         .collect();
-    let mut left =
-        60_000usize.saturating_sub(out.len() + summaries.iter().map(String::len).sum::<usize>());
+    let mut out = String::new();
+    let mut left = budget.saturating_sub(summaries.iter().map(String::len).sum::<usize>());
     for (file, summary) in files.iter().zip(summaries) {
         out.push_str(&summary);
         if left == 0 || is_generated_path(&file.path) {
@@ -67,6 +83,22 @@ Diff:
                 break;
             }
             for line in &h.lines {
+                if numbered {
+                    let sign = match line.kind {
+                        LineKind::Added => "+",
+                        LineKind::Removed => "-",
+                        LineKind::Context => " ",
+                    };
+                    let no = line.new_no.or(line.old_no);
+                    let prefix = match no {
+                        Some(no) => format!("{sign}{no} "),
+                        None => format!("{sign}? "),
+                    };
+                    if !append(&prefix, &line.text) {
+                        break 'file;
+                    }
+                    continue;
+                }
                 let sign = match line.kind {
                     LineKind::Added => "+",
                     LineKind::Removed => "-",
