@@ -17,7 +17,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-CRATES=(app cli core git tui web)
+CRATES=(app cli core git tui web desktop)
 FAILED=0
 
 # fail <rule> <what to do instead> <hits...>

@@ -1,5 +1,5 @@
 # Everything that can be checked without opening a window — the CI half of
-# ./check.sh. Four jobs:
+# ./check.sh. Five jobs:
 #
 #   test       — the correctness section of check.sh verbatim. Every one of
 #                these crates is headless by design: core has no dependencies
@@ -16,6 +16,11 @@
 #                own history — the differs-vs-git section of check.sh, gated
 #                the same way the rest of it is. Needs the full clone `test`
 #                deliberately avoids.
+#   desktop    — the window's own workspace (desktop/ has its own
+#                [workspace], so the jobs above never compiled it): format,
+#                clippy in both feature sets, and its unit tests, on Linux.
+#                The shipping set is --no-default-features (no `tooling`);
+#                the default set is the dev window shot.sh photographs.
 #   audit      — RUSTSEC advisories against the locked tree. Advisory, not a
 #                gate; see the job below for why.
 #
@@ -88,6 +93,38 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         # Online for the same reason the test job is: see there.
+
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      # Rune dlopens these at runtime (no link-time -dev headers), so a plain
+      # check needs none of them; they are here for the tests, the same
+      # reason Rune's own Linux CI installs them. See crates/rune/README.md
+      # in the Rune checkout, "Linux system packages".
+      - name: Install the window's runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 \
+            libfontconfig1 libvulkan1 mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
+          key: desktop
+      # Clippy type-checks the crate, so no separate cargo check is needed;
+      # both feature sets, because the dev build (tooling: --snap/--tree/…)
+      # and the shipping build (--no-default-features) compile different
+      # cfg paths through the same main.
+      - run: cargo fmt --check
+        working-directory: desktop
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: desktop
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+        working-directory: desktop
+      - run: cargo test --locked -q
+        working-directory: desktop
 
   # RUSTSEC advisories against the locked tree. Advisory, not a gate: a blocking
   # job would turn main red for an advisory in a transitive dependency nobody
