@@ -183,6 +183,28 @@ hits=${hits%$'\n'}
   "Point the sentence at the file that holds it now, or reword it; a path in backticks or a link must be real (docs/README.md, \"Write what is\")." \
   "$hits"
 
+# Two-argument run/dispatch calls reach app verbs. The three-argument
+# desks::dispatch has its own window-local table.
+hits=$(perl -0777 -ne '
+  if ($ARGV eq "app/src/dispatch.rs") {
+    my ($table) = /const VERBS:.*?= &\[(.*?)\n\];/s;
+    $verbs{$_} = 1 for $table =~ /name:\s*"([^"]+)"/g;
+    next;
+  }
+  if ($ARGV eq "desktop/src/desks.rs") {
+    my ($dispatch) = /pub fn dispatch\b(.*?)^}/ms;
+    my %local = map { $_ => 1 } $dispatch =~ /"([^"]+)"\s*=>/g;
+    while (/\bdispatch\s*\(\s*[^,()]+,\s*"([^"]+)"\s*,\s*tx\b/g) {
+      print "$ARGV: $1\n" unless $local{$1};
+    }
+  }
+  while (/\b(?:run|dispatch)\s*\(\s*[^,()]+,\s*"([^"]+)"\s*,?\s*\)/g) {
+    print "$ARGV: $1\n" unless $verbs{$1};
+  }
+' app/src/dispatch.rs $(find desktop/src -name '*.rs'))
+[ -n "$hits" ] && fail "desktop dispatches an unknown verb" \
+  "Use a name registered in app/src/dispatch.rs." "$hits"
+
 if [ "$FAILED" -eq 0 ]; then
   printf '\033[2mlint: clean\033[0m\n'
 fi

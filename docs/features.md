@@ -344,8 +344,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `repo.push` | `global: P` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | send the current branch to its remote, setting the upstream if needed |
-| `repo.pull` | `global: p` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | fast-forward the current branch onto its upstream |
+| `repo.push` | `global: P` | yes | [screens/preview.rs](../desktop/src/screens/preview.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | send the current branch to its remote, setting the upstream if needed |
+| `repo.pull` | `global: p` | yes | [screens/preview.rs](../desktop/src/screens/preview.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | fast-forward the current branch onto its upstream |
 | `repo.fetch` | `global: f` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | update the remote-tracking branches |
 | `repo.refresh` | `global: R` |  | — | [main.rs](../tui/src/main.rs) | — | re-run every pane's reads from the repository |
 

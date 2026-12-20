@@ -64,6 +64,7 @@ pub struct Model {
     focus_button: [bool; 2],
     push: Cache<PushLoaded>,
     pull: Cache<PullLoaded>,
+    running: Option<Kind>,
     last_pending: usize,
 }
 
@@ -76,6 +77,7 @@ impl Default for Model {
             focus_button: [false; 2],
             push: Cache::default(),
             pull: Cache::default(),
+            running: None,
             last_pending: 0,
         }
     }
@@ -178,6 +180,9 @@ pub fn poll(s: &mut State) -> bool {
             m.push = Cache::default();
             m.pull = Cache::default();
             changed = true;
+        }
+        if pending == 0 && s.loading == 0 {
+            m.running = None;
         }
         m.last_pending = pending;
         if m.push.key != key && (m.push.rx.is_some() || m.push.data.is_some()) {
@@ -403,7 +408,46 @@ fn commits_list(commits: &[Commit], total: Option<u32>) -> El {
 /// Tall enough for about a dozen rows; past that the list scrolls.
 const COMMITS_MAX_H: f32 = 280.0;
 
-fn lower(facts: El, command: El) -> El {
+/// All sync controls share one guard, including the platform shortcut.
+pub fn start(s: &mut State, kind: Kind) {
+    if s.preview.running.is_some() {
+        return;
+    }
+    let before = s.pending_jobs;
+    match kind {
+        Kind::Pull => super::changes::run(s, "repo.pull"),
+        Kind::Push => super::changes::run(s, "repo.push"),
+    }
+    if s.pending_jobs > before {
+        s.preview.running = Some(kind);
+        // A local remote can finish before the next poll.
+        s.preview.last_pending = s.pending_jobs;
+    }
+}
+
+fn action(s: &State, kind: Kind, reason: Option<&str>) -> El {
+    let (key, label) = match kind {
+        Kind::Pull => ("pull-action", "Pull"),
+        Kind::Push => ("push-action", "Push"),
+    };
+    // The label stays the verb, so the button always says what it does; why
+    // it cannot is the hover text, beside the fact row that already says so.
+    let (label, reason) = match s.preview.running {
+        Some(Kind::Pull) => ("Pulling…", Some("pull running")),
+        Some(Kind::Push) => ("Pushing…", Some("push running")),
+        None => (label, reason),
+    };
+    if let Some(why) = reason {
+        ui::Button::new(key, label).primary().unavailable(why).build()
+    } else {
+        ui::Button::new(key, label)
+            .primary()
+            .build()
+            .on_press(move |s: &mut State, _: &mut Tx| start(s, kind))
+    }
+}
+
+fn lower(facts: El, action: El, command: El) -> El {
     col()
         .w_full()
         .border_sides([1.0, 0.0, 0.0, 0.0], t::line_float())
@@ -411,6 +455,7 @@ fn lower(facts: El, command: El) -> El {
         .mt(12.0)
         .gap(10.0)
         .child(facts)
+        .child(action)
         .child(command)
 }
 
@@ -441,6 +486,7 @@ fn push_preview(s: &State) -> El {
             };
             return root
                 .child(title_row("Nowhere to push", None))
+                .child(action(s, Kind::Push, Some("no remote")).mt(12.0))
                 .child(ui::words(why, t::small(), t::warn()).mt(10.0));
         }
     };
@@ -448,6 +494,7 @@ fn push_preview(s: &State) -> El {
     if plan.kind == PushKind::Nothing {
         return root
             .child(title_row("Nothing to push", None))
+            .child(action(s, Kind::Push, Some("nothing to push")).mt(12.0))
             .child(ui::command("push-cmd", &command_text).mt(12.0));
     }
     let title = match (plan.kind, plan.ahead) {
@@ -498,6 +545,17 @@ fn push_preview(s: &State) -> El {
     }
     root.child(lower(
         ui::facts(&rows, 110.0),
+        action(
+            s,
+            Kind::Push,
+            match plan.kind {
+                PushKind::Diverged => Some("diverged"),
+                PushKind::Unknown => Some("upstream gone"),
+                PushKind::Nothing => Some("nothing to push"),
+                _ if head.is_none() => Some("detached HEAD"),
+                PushKind::FastForward | PushKind::New | PushKind::Elsewhere => None,
+            },
+        ),
         ui::command("push-cmd", &command_text),
     ))
 }
@@ -508,10 +566,15 @@ fn pull_preview(s: &State) -> El {
     let plan = sync::pull_plan(upstream);
     let command_text = plan.command();
     match plan.kind {
-        PullKind::NoUpstream => return root.child(title_row("Nothing to pull", None)),
+        PullKind::NoUpstream => {
+            return root
+                .child(title_row("Nothing to pull", None))
+                .child(action(s, Kind::Pull, Some("no upstream")).mt(12.0));
+        }
         PullKind::Nothing => {
             return root
                 .child(title_row("Nothing to pull", None))
+                .child(action(s, Kind::Pull, Some("nothing to pull")).mt(12.0))
                 .child(ui::command("pull-cmd", &command_text).mt(12.0));
         }
         PullKind::FastForward | PullKind::Diverged | PullKind::Unknown => {}
@@ -545,6 +608,7 @@ fn pull_preview(s: &State) -> El {
         Some(Ok(p)) => Some(&p.touched),
         _ => None,
     };
+    let mut blocker = None;
     let uncommitted_el = match touched {
         Some(Ok(paths)) => {
             let uncommitted = s.files.rows().iter().filter_map(|row| match row {
@@ -553,11 +617,9 @@ fn pull_preview(s: &State) -> El {
             });
             let blocked = sync::blocked(paths, uncommitted);
             if blocked > 0 {
-                ui::words(
-                    format!("{} would block", ui::count(blocked, "file")),
-                    t::ui(),
-                    t::warn(),
-                )
+                let why = format!("{} would block", ui::count(blocked, "file"));
+                blocker = Some(why.clone());
+                ui::words(why, t::ui(), t::warn())
             } else {
                 success("kept", None)
             }
@@ -581,6 +643,18 @@ fn pull_preview(s: &State) -> El {
     ];
     root.child(lower(
         ui::facts(&rows, 110.0),
+        action(
+            s,
+            Kind::Pull,
+            match plan.kind {
+                PullKind::Diverged => Some("diverged"),
+                PullKind::Unknown => Some("upstream gone"),
+                PullKind::FastForward if loaded.is_none() => Some("loading"),
+                PullKind::FastForward if !matches!(touched, Some(Ok(_))) => Some("not checked"),
+                PullKind::FastForward => blocker.as_deref(),
+                PullKind::Nothing | PullKind::NoUpstream => Some("nothing to pull"),
+            },
+        ),
         ui::command("pull-cmd", &command_text),
     ))
 }

@@ -10,6 +10,11 @@ use crate::ui::{self, Tone};
 
 /// The window's global command keys, by shared command name.
 pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.shift && ev.is_command('p') {
+        use crate::screens::preview;
+        preview::start(s, preview::Kind::Push);
+        return true;
+    }
     if ev.is_command('t') {
         return dispatch(s, "desks.picker", tx);
     }

@@ -86,7 +86,7 @@ pub fn strip(s: &State) -> El {
             .detail(refs::behind_text(behind))
             .halo(preview::is_open(s, preview::Kind::Pull))
             .build()
-            .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.pull")),
+            .on_press(|s: &mut State, _tx: &mut Tx| preview::start(s, preview::Kind::Pull)),
         preview::Kind::Pull,
     );
     let push = preview::wire(
@@ -95,7 +95,7 @@ pub fn strip(s: &State) -> El {
             .keys("⇧⌘P")
             .halo(preview::is_open(s, preview::Kind::Push))
             .build()
-            .on_press(|s: &mut State, _tx: &mut Tx| run(s, "sync.push")),
+            .on_press(|s: &mut State, _tx: &mut Tx| preview::start(s, preview::Kind::Push)),
         preview::Kind::Push,
     );
     strip
@@ -137,7 +137,7 @@ fn arrows(ahead: Option<u32>, behind: Option<u32>) -> String {
 }
 
 /// Runs a shared verb by name, exactly as a key would.
-fn run(s: &mut State, command: &str) {
+pub(super) fn run(s: &mut State, command: &str) {
     if gitten_app::dispatch::dispatch(s, command) == gitten_app::dispatch::Dispatched::NotMine {
         s.notice = Some(format!("{command} is not available here"));
     }
