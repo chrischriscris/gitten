@@ -6,6 +6,8 @@
 //! keyed by patch-id so it survives a rebase, and the AI summary and claims
 //! slot into the `In view` block.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -18,7 +20,7 @@ use gitten_core::refs::HeadState;
 use gitten_core::review::{self, By, Group, GroupKey, HunkId, HunkItem, Kind};
 use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text_input};
+use rune::{El, GrowthSpec, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text_input};
 
 use crate::diff;
 use crate::shell;
@@ -95,6 +97,32 @@ pub struct Model {
     /// where each hunk sits in them.
     painted: Vec<diff::File>,
     painted_at: HashMap<HunkId, (usize, usize)>,
+    /// Bumped whenever the grouping changes (load, mark, regroup), so the
+    /// virtual lists can skip re-deriving their row keys and height
+    /// estimates while it stands.
+    version: u64,
+    /// The left rail flattened into one indexable sequence for its virtual
+    /// list, rebuilt only when the groups or the selection change.
+    rail: RefCell<RailCache>,
+}
+
+/// One row of the left rail's virtual list: a group header, a hunk under the
+/// selected group, or one of the detail lines a Renamed/Generated group
+/// carries. Indices point into [`Model::groups`].
+enum RailRow {
+    Group(usize),
+    Hunk(usize, usize),
+    Detail { key: String, text: String },
+}
+
+/// The flattened rail and what it was flattened from: the groups version and
+/// the selected group, since only those change the sequence.
+#[derive(Default)]
+struct RailCache {
+    version: u64,
+    for_version: u64,
+    selected: Option<GroupKey>,
+    rows: Vec<RailRow>,
 }
 
 impl Model {
@@ -122,6 +150,7 @@ impl Model {
     }
 
     fn rebuild(&mut self) {
+        self.version = self.version.wrapping_add(1);
         let groups = review::classify(&self.files, &self.reviewed);
         self.groups = match self.by {
             By::Kind => groups,
@@ -147,6 +176,62 @@ impl Model {
                 self.current = 0;
             }
         }
+    }
+
+    /// Refreshes the flattened rail when the groups or the selection moved:
+    /// the hunk rows exist only under the selected group, and the detail
+    /// lines follow their group either way.
+    fn sync_rail(&self) {
+        let mut cache = self.rail.borrow_mut();
+        if cache.for_version == self.version && cache.selected == self.selected {
+            return;
+        }
+        cache.version = cache.version.wrapping_add(1);
+        cache.for_version = self.version;
+        cache.selected = self.selected.clone();
+        let mut rows = Vec::new();
+        for (gi, group) in self.groups.iter().enumerate() {
+            rows.push(RailRow::Group(gi));
+            if self.selected.as_ref() == Some(&group.key) {
+                for ii in 0..group.items.len() {
+                    rows.push(RailRow::Hunk(gi, ii));
+                }
+            }
+            let slug = slug_of(&group.key);
+            match group.kind() {
+                Some(Kind::Renamed) => {
+                    let mut seen: Vec<&str> = Vec::new();
+                    for item in &group.items {
+                        if let Some(detail) = item.detail.as_deref()
+                            && review::is_one_identifier(detail)
+                            && !seen.contains(&detail)
+                        {
+                            seen.push(detail);
+                            rows.push(RailRow::Detail {
+                                key: format!("detail-{slug}-{}", seen.len() - 1),
+                                text: detail.to_string(),
+                            });
+                        }
+                    }
+                }
+                Some(Kind::Generated) => {
+                    let mut seen: Vec<&str> = Vec::new();
+                    for item in &group.items {
+                        if !seen.contains(&item.path.as_str()) {
+                            seen.push(&item.path);
+                        }
+                    }
+                    if !seen.is_empty() {
+                        rows.push(RailRow::Detail {
+                            key: format!("detail-{slug}-0"),
+                            text: seen.join(" · "),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        cache.rows = rows;
     }
 
     fn trunk_name(&self) -> &str {
@@ -280,7 +365,9 @@ impl Model {
     }
 }
 
-/// Folds in this screen's background answers; true while one is pending.
+/// Folds in this screen's background answers; true only when visible state
+/// changed. A read still in flight needs no polling: its waker wakes the loop
+/// when the answer lands.
 pub fn poll(s: &mut State) -> bool {
     let mut changed = false;
     let answer = match &s.review.rx {
@@ -311,7 +398,7 @@ pub fn poll(s: &mut State) -> bool {
             changed = true;
         }
     }
-    changed || s.review.rx.is_some()
+    changed
 }
 
 fn head_commit(s: &State) -> Option<String> {
@@ -431,53 +518,105 @@ fn scroll_current(s: &State, tx: &mut Tx) {
     }
 }
 
+/// A group's slug inside its row key: the kind's name, or its file path.
+fn slug_of(key: &GroupKey) -> String {
+    match key {
+        GroupKey::Kind(kind) => kind.slug().to_string(),
+        GroupKey::File(path) => format!("file-{path}"),
+    }
+}
+
 // -------------------------------------------------------------- left rail
 
 fn left_rail(s: &State) -> El {
     let m = &s.review;
-    let mut list = col().w_full().gap(2.0);
-    for group in &m.groups {
-        let selected = m.selected.as_ref() == Some(&group.key);
-        list = list.child(group_row(group, selected, &m.reviewed));
-        if selected {
-            for (pos, item) in group.items.iter().enumerate() {
-                let current = pos == m.current;
-                list = list.child(hunk_row(group.key.clone(), item, current));
-            }
-        }
-        match group.kind() {
-            Some(Kind::Renamed) => {
-                let mut seen: Vec<&str> = Vec::new();
-                for item in &group.items {
-                    if let Some(detail) = item.detail.as_deref()
-                        && review::is_one_identifier(detail)
-                        && !seen.contains(&detail)
-                    {
-                        seen.push(detail);
-                        list = list.child(detail_line(detail.to_string()));
-                    }
-                }
-            }
-            Some(Kind::Generated) => {
-                let mut seen: Vec<&str> = Vec::new();
-                for item in &group.items {
-                    if !seen.contains(&item.path.as_str()) {
-                        seen.push(&item.path);
-                    }
-                }
-                if !seen.is_empty() {
-                    list = list.child(detail_line(seen.join(" · ")));
-                }
-            }
-            _ => {}
-        }
-    }
+    m.sync_rail();
+    let (count, version) = {
+        let cache = m.rail.borrow();
+        (cache.rows.len(), cache.version)
+    };
+    let list = col()
+        .key("review-group-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows::<State>(count, 32.0, rail_key, rail_row)
+        .virtual_row_estimates(rail_estimate)
+        .virtual_row_estimates_version(version)
+        .virtual_rows_version(version);
+    let viewport = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(Default::default())
+        .child(list);
     ui::rail("review-groups", LEFT_W, true)
         .px(10.0)
         .py(12.0)
         .child(kind_switcher(m.by))
-        .child(list.scroll(Default::default()).grow(1.0).min_h(0.0))
+        .child(viewport)
         .child(hints(s))
+}
+
+/// The rail row `i`'s key, read from the flattened cache.
+fn rail_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
+    let m = &s.review;
+    let cache = m.rail.borrow();
+    match cache.rows.get(i) {
+        Some(RailRow::Group(gi)) => match m.groups.get(*gi) {
+            Some(group) => format!("group-{}", slug_of(&group.key)).into(),
+            None => Cow::Borrowed("group-?"),
+        },
+        Some(RailRow::Hunk(gi, ii)) => match m.groups.get(*gi).and_then(|g| g.items.get(*ii)) {
+            Some(item) => format!("hunk-row-{}", item.index).into(),
+            None => Cow::Borrowed("hunk-row-?"),
+        },
+        Some(RailRow::Detail { key, .. }) => key.clone().into(),
+        None => Cow::Borrowed("row-?"),
+    }
+}
+
+/// Roughly what each rail row measures, bottom padding included, so the
+/// scrollbar and jumps are close before a row has been mounted. A mounted
+/// row's own measurement takes over from there.
+fn rail_estimate(s: &State, i: usize) -> f32 {
+    let cache = s.review.rail.borrow();
+    match cache.rows.get(i) {
+        Some(RailRow::Group(_)) => 34.0,
+        Some(RailRow::Hunk(..)) => 33.0,
+        Some(RailRow::Detail { .. }) => 23.0,
+        None => 32.0,
+    }
+}
+
+/// Builds rail row `i` from the flattened cache; the 2 pt gap the plain
+/// column used to space rows with rides inside the row.
+fn rail_row(s: &State, i: usize) -> El {
+    let m = &s.review;
+    let entry = {
+        let cache = m.rail.borrow();
+        match cache.rows.get(i) {
+            Some(RailRow::Group(gi)) => Some((*gi, None)),
+            Some(RailRow::Hunk(gi, ii)) => Some((*gi, Some(*ii))),
+            Some(RailRow::Detail { text, .. }) => {
+                return el().w_full().pb(2.0).child(detail_line(text.clone()));
+            }
+            None => None,
+        }
+    };
+    let Some((gi, ii)) = entry else {
+        return el().w_full().h(32.0);
+    };
+    let Some(group) = m.groups.get(gi) else {
+        return el().w_full().h(32.0);
+    };
+    let inner = match ii {
+        None => group_row(group, m.selected.as_ref() == Some(&group.key), &m.reviewed),
+        Some(pos) => match group.items.get(pos) {
+            Some(item) => hunk_row(group.key.clone(), item, pos == m.current),
+            None => return el().w_full().h(32.0),
+        },
+    };
+    el().w_full().pb(2.0).child(inner)
 }
 
 /// The tone a kind's card tag is drawn in. A colour choice, so it stays with
@@ -767,15 +906,13 @@ fn hint_row(label: &str, keys: &[String]) -> El {
 
 fn main_pane(s: &State) -> El {
     let m = &s.review;
-    let mark = crate::keys::cap(s, "review", "review.mark");
     let mut main = col()
         .key("review-main")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
         .px(20.0)
-        .py(16.0)
-        .gap(12.0);
+        .py(16.0);
     if !m.loaded {
         main = main
             .items_center()
@@ -787,11 +924,71 @@ fn main_pane(s: &State) -> El {
             .justify_center()
             .child(ui::muted(format!("no changes against {}", m.trunk_name())));
     } else if let Some(group) = m.group() {
-        for item in &group.items {
-            main = main.child(hunk_card(m, item, &mark, &s.host.theme));
-        }
+        let count = group.items.len();
+        let version = m.version;
+        // One virtual row per item of the current group: only the cards near
+        // the viewport are built, laid out and shaped, however many hunks the
+        // branch carries. The 12 pt gap between cards rides inside each row
+        // as bottom padding, since virtual rows stack without one.
+        let list = col()
+            .key("review-cards")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows::<State>(count, 180.0, card_key, card_row)
+            .virtual_row_estimates(card_estimate)
+            .virtual_row_estimates_version(version)
+            .virtual_rows_version(version);
+        main = main.child(list);
     }
     main.scroll(Default::default())
+}
+
+/// Row `i` of the cards column is the current group's `i`-th hunk, keyed as
+/// `scroll_current` already addressed it.
+fn card_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
+    match s.review.group().and_then(|group| group.items.get(i)) {
+        Some(item) => format!("hunk-{}", item.index).into(),
+        None => Cow::Borrowed("hunk-?"),
+    }
+}
+
+/// Row `i`: that hunk's card, with the gap to the next card in its padding.
+fn card_row(s: &State, i: usize) -> El {
+    let m = &s.review;
+    let Some(item) = m.group().and_then(|group| group.items.get(i)) else {
+        return el().w_full();
+    };
+    let mark = crate::keys::cap(s, "review", "review.mark");
+    el().w_full()
+        .pb(12.0)
+        .child(hunk_card(m, item, &mark, &s.host.theme))
+}
+
+/// What row `i` will measure, before it mounts: the card's head plus one
+/// [`t::LINE_H`] per painted line the body shows (none folded away), its
+/// border, and the 12 pt gap in its padding. A mounted card's own
+/// measurement takes over; this only has to be close for the scrollbar and
+/// for jumps to land near the card.
+fn card_estimate(s: &State, i: usize) -> f32 {
+    let m = &s.review;
+    let Some(item) = m.group().and_then(|group| group.items.get(i)) else {
+        return 180.0;
+    };
+    let lines = m
+        .painted_at
+        .get(&item.id)
+        .map(|&(f, h)| m.painted[f].hunks[h].lines.len())
+        .unwrap_or_else(|| item.lines.len());
+    let (head, shown) = if item.kind == Kind::Moved {
+        // `py(10)` over a small button: 44 pt of head, lines only when the
+        // person opened it and it is not reviewed.
+        let expanded = m.shown.contains(&item.id) && !m.reviewed.contains(&item.id);
+        (44.0, expanded.then_some(lines))
+    } else {
+        let folded = m.reviewed.contains(&item.id);
+        (t::CARD_HEAD_H, (!folded).then_some(lines))
+    };
+    head + shown.map_or(0.0, |n| n as f32 * t::LINE_H) + 2.0 + 12.0
 }
 
 fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
@@ -853,6 +1050,8 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Th
                 if !s.review.shown.remove(&id) {
                     s.review.shown.insert(id.clone());
                 }
+                // The card's height estimate follows what it now shows.
+                s.review.version = s.review.version.wrapping_add(1);
             }),
         )
         .child(reviewed_button(item, reviewed, mark));
