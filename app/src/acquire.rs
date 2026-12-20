@@ -638,11 +638,8 @@ const MAX_BRANCH_COMMITS: usize = 30;
 /// one pure result: ahead and behind counts, fork points, stacking, staleness,
 /// age and ownership.
 ///
-/// The trunk log and each branch's read are independent, so the branches run
-/// together in one `thread::scope` — the screen's first read is one
-/// process-time deep rather than one per branch. `ahead_behind` gives the exact
-/// counts however far back a branch forked; the trunk window's position is the
-/// fallback for a backend that cannot count.
+/// Share one history walk across all tips, including hidden tips needed
+/// for stacking. Older Git and other backends use at most eight workers.
 pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now: i64) -> MapData {
     let names: HashSet<&str> = locals.iter().map(|l| l.name.as_str()).collect();
 
@@ -659,7 +656,7 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
         .map(|(i, c)| (c.sha.clone(), i as u32))
         .collect();
     let trunk_shas: HashSet<&str> = trunk_commits.iter().map(|c| c.sha.as_str()).collect();
-    let mut jobs: Vec<(String, String, Kind)> = Vec::new();
+    let mut jobs: Vec<(String, String, Kind, String)> = Vec::new();
     for l in locals.iter().filter(|l| l.name != trunk_name) {
         // A tip already on the visible trunk has no commits of its own to draw.
         if trunk_shas.contains(l.commit.as_str()) {
@@ -669,6 +666,7 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
             l.name.clone(),
             format!("refs/heads/{}", l.name),
             kind_for(&l.name, true, None),
+            l.commit.clone(),
         ));
     }
     if let Ok(remotes) = repo.remote_branches() {
@@ -685,21 +683,57 @@ pub fn branch_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: &str, now
             }
             let display = format!("{remote}/{branch}");
             let refname = format!("refs/remotes/{remote}/{branch}");
-            jobs.push((display, refname, kind_for(&branch, false, Some(&remote))));
+            jobs.push((
+                display,
+                refname,
+                kind_for(&branch, false, Some(&remote)),
+                r.commit,
+            ));
         }
     }
 
-    let raw: Vec<RawBranch> = std::thread::scope(|scope| {
-        let trunk = trunk_name;
-        let positions = &trunk_pos;
-        let handles: Vec<_> = jobs
-            .into_iter()
-            .map(|(name, refname, kind)| {
-                scope.spawn(move || read_branch(repo, trunk, positions, name, refname, kind))
+    let raw = if let Ok(history) = repo.branch_history(trunk_name) {
+        let index = gitten_core::branchmap::History::new(&history.commits);
+        jobs.into_iter()
+            .filter_map(|(name, _, kind, tip)| {
+                let log = index.branch(&tip, MAX_BRANCH_COMMITS);
+                let fork = log.last()?.parents.first().cloned();
+                Some(RawBranch {
+                    name,
+                    kind,
+                    fork,
+                    behind: history.behind.get(&tip).copied().unwrap_or_default(),
+                    commits: log.into_iter().map(CommitView::from).collect(),
+                })
             })
-            .collect();
-        handles.into_iter().filter_map(joined).collect()
-    });
+            .collect()
+    } else {
+        std::thread::scope(|scope| {
+            let positions = &trunk_pos;
+            let chunk = jobs.len().div_ceil(8).max(1);
+            let handles: Vec<_> = jobs
+                .chunks(chunk)
+                .map(|batch| {
+                    scope.spawn(move || {
+                        batch
+                            .iter()
+                            .filter_map(|(name, reference, kind, _)| {
+                                read_branch(
+                                    repo,
+                                    trunk_name,
+                                    positions,
+                                    name.clone(),
+                                    reference.clone(),
+                                    kind.clone(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles.into_iter().flat_map(joined).collect()
+        })
+    };
 
     assemble_map(trunk_name, trunk_commits, trunk_upstream, raw, now)
 }
@@ -926,7 +960,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn map_shares_history_without_mixing_lanes() {
+        let locals = ["merge", "other", "merged"].map(|name| LocalSnap {
+            name: name.into(),
+            commit: name.into(),
+            upstream: None,
+        });
+        let map = branch_map(&Fake::default(), locals.into(), "main", 0);
+        assert_eq!(map.branches.len(), 2);
+        let (_, branch) = map.branch("merge").unwrap();
+        assert_eq!(branch.behind, 42);
+        assert_eq!(branch.fork.as_deref(), Some("base"));
+        assert_eq!(
+            branch
+                .commits
+                .iter()
+                .map(|c| c.sha.as_str())
+                .collect::<Vec<_>>(),
+            ["merge", "left", "right", "shared"]
+        );
+        assert_eq!(map.branch("other").unwrap().1.commits.len(), 1);
+    }
+
     impl Repo for Fake {
+        fn branch_history(&self, _: &str) -> gitten_git::Result<gitten_git::BranchHistory> {
+            let commits = [
+                ("merge", "left right"),
+                ("left", "shared"),
+                ("other", "base"),
+                ("right", "shared"),
+                ("shared", "base"),
+            ]
+            .map(|(sha, parents)| Commit {
+                parents: parents.split_whitespace().map(String::from).collect(),
+                ..commit(sha)
+            });
+            Ok(gitten_git::BranchHistory {
+                commits: commits.into(),
+                behind: HashMap::from([("merge".into(), 42)]),
+            })
+        }
+
         fn log(&self, limit: usize) -> gitten_git::Result<Vec<Commit>> {
             // Honours the limit, so a caller's argument is observable.
             Ok((0..limit.min(2))

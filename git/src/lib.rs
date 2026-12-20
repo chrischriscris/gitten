@@ -408,6 +408,12 @@ fn parse_branch_activity(raw: &[u8]) -> Vec<BranchActivity> {
     out
 }
 
+/// Union of branch histories outside trunk, with behind counts by tip OID.
+pub struct BranchHistory {
+    pub commits: Vec<Commit>,
+    pub behind: std::collections::HashMap<String, u32>,
+}
+
 /// One repository, as everything behind a client sees it.
 ///
 /// Reads only, for now — writes become verbs on this same trait when they
@@ -522,6 +528,11 @@ pub trait Repo: Send + Sync {
     /// sentence from [`gitten_core::blob::Side::Absent`] and has to stay one.
     fn blob_pair(&self, _source: &DiffSource, _path: &[u8], _cap: u64) -> Result<BlobPair> {
         Err(unserved("a blob"))
+    }
+
+    /// Bulk map read. Backends without this capability use bounded individual reads.
+    fn branch_history(&self, _trunk: &str) -> Result<BranchHistory> {
+        Err(unserved("branch histories"))
     }
 
     /// Commit history from a ref other than HEAD, newest first — a branch
@@ -2188,6 +2199,48 @@ impl Repo for Binary {
         }
         blobs.finish()?;
         Ok(out)
+    }
+
+    fn branch_history(&self, trunk: &str) -> Result<BranchHistory> {
+        // Git before 2.41 rejects this atom. Probe by doing the actual read.
+        let format = format!("--format=%(objectname) %(ahead-behind:{trunk})");
+        let refs = run_bytes(
+            &self.root,
+            &[
+                b"for-each-ref",
+                format.as_bytes(),
+                b"refs/heads",
+                b"refs/remotes",
+            ],
+        )?;
+        let mut behind = std::collections::HashMap::new();
+        for line in String::from_utf8_lossy(&refs).lines() {
+            let mut fields = line.split_whitespace();
+            if let (Some(oid), Some(count)) =
+                (fields.next(), fields.nth(1).and_then(|n| n.parse().ok()))
+            {
+                behind.insert(oid.to_owned(), count);
+            }
+        }
+        let exclude = format!("^{trunk}");
+        let format = format!("--format={LOG_FORMAT}");
+        let bytes = run_bytes(
+            &self.root,
+            &[
+                b"log",
+                b"--topo-order",
+                format.as_bytes(),
+                b"--branches",
+                b"--remotes",
+                b"--end-of-options",
+                exclude.as_bytes(),
+                b"--",
+            ],
+        )?;
+        Ok(BranchHistory {
+            commits: parse_log(&String::from_utf8_lossy(&bytes)),
+            behind,
+        })
     }
 
     fn log_at(&self, revspec: &[u8], limit: usize) -> Result<Vec<Commit>> {

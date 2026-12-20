@@ -13,6 +13,46 @@ use std::collections::HashSet;
 
 use crate::Commit;
 
+/// Index a shared topological log once. Following only reachable parents keeps
+/// neighbouring lanes separate, even when two tips share a merge ancestor.
+pub struct History<'a> {
+    commits: &'a [Commit],
+    positions: std::collections::HashMap<&'a str, usize>,
+}
+
+impl<'a> History<'a> {
+    pub fn new(commits: &'a [Commit]) -> Self {
+        Self {
+            commits,
+            positions: commits
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c.sha.as_str(), i))
+                .collect(),
+        }
+    }
+
+    pub fn branch(&self, tip: &str, limit: usize) -> Vec<&'a Commit> {
+        let mut pending = std::collections::BTreeSet::new();
+        pending.extend(self.positions.get(tip).copied());
+        let mut log = Vec::new();
+        while log.len() < limit {
+            let Some(i) = pending.pop_first() else { break };
+            let commit = &self.commits[i];
+            log.push(commit);
+            // Parents always follow children, so a shared parent is still
+            // pending when the last child adds it.
+            pending.extend(
+                commit
+                    .parents
+                    .iter()
+                    .filter_map(|p| self.positions.get(p.as_str()).copied()),
+            );
+        }
+        log
+    }
+}
+
 /// Prefixes that mark a branch as an agent's work.
 ///
 /// Data rather than a condition inside [`kind_for`] and again inside a client:

@@ -272,6 +272,7 @@ struct BranchDraw {
     kind: Kind,
     stale: bool,
     fork: (f32, f32),
+    path: Vec<[f32; 2]>,
     start_x: f32,
     y: f32,
     head_x: f32,
@@ -332,6 +333,20 @@ fn layout(data: &MapData, model: &Model) -> Scene {
     let dx = (width - (x1 - x0)) / 2.0 - x0;
     let dy = (height - (y1 - y0)) / 2.0 - y0;
     translate(&mut scene, dx, dy);
+    // Let Rune flatten each cubic once, after Fit has settled.
+    let scale = model.scale;
+    for branch in &mut scene.branches {
+        let (fx, fy) = branch.fork;
+        let path = Path::new()
+            .move_to([fx, fy])
+            .cubic_to(
+                [fx + FORK_OUT * scale, fy],
+                [fx + FORK_OUT * scale, branch.y],
+                [fx + FORK_END * scale, branch.y],
+            )
+            .line_to([branch.head_x, branch.y]);
+        branch.path = path.subpaths.into_iter().next().unwrap().points;
+    }
     scene.width = width;
     scene.height = height;
     scene
@@ -650,6 +665,7 @@ fn place_branch(
         kind: branch.kind.clone(),
         stale: branch.stale,
         fork,
+        path: Vec::new(),
         start_x,
         y,
         head_x,
@@ -663,6 +679,8 @@ fn place_branch(
 fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
     let [x, y] = view.origin;
     let [w, h] = view.size;
+    let detail = scale >= 0.5;
+    let left = x - BAND;
     let top = y - BAND;
     let bottom = y + h + BAND * 2.;
     let right = x + w + BAND * 2.;
@@ -672,7 +690,7 @@ fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
     // Preserve the grid phase as the visible band moves.
     let first = |v: f32| 11. + (v.max(0.) / GRID_GAP).floor() * GRID_GAP;
     let mut gy = first(top);
-    while gy < scene.height.min(bottom) {
+    while detail && gy < scene.height.min(bottom) {
         let mut gx = first(x - BAND);
         while gx < scene.width.min(right) {
             shape = shape.rect([gx - 0.75, gy - 0.75, 1.5, 1.5], t::line());
@@ -683,6 +701,8 @@ fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
 
     if let Some(trunk) = &scene.trunk
         && (top..=bottom).contains(&trunk.y)
+        && trunk.head_x >= left
+        && trunk.start_x <= right
     {
         shape = shape.line(
             [trunk.start_x, trunk.y],
@@ -691,22 +711,24 @@ fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
             LineCap::Round,
             t::label(),
         );
-        for (i, x) in trunk.commits_x.iter().enumerate() {
-            if i == 0 {
-                continue;
+        if detail {
+            for (i, x) in trunk.commits_x.iter().enumerate() {
+                if i == 0 || !(left..=right).contains(x) {
+                    continue;
+                }
+                shape = ring(shape, *x, trunk.y, 5.0 * scale, 2.5 * scale, t::label());
             }
-            shape = ring(shape, *x, trunk.y, 5.0 * scale, 2.5 * scale, t::label());
-        }
-        shape = circle(shape, trunk.head_x, trunk.y, 7.0 * scale, t::text());
-        if trunk.selected {
-            shape = outline_ring(
-                shape,
-                trunk.head_x,
-                trunk.y,
-                11.0 * scale,
-                1.5 * scale,
-                t::text(),
-            );
+            shape = circle(shape, trunk.head_x, trunk.y, 7.0 * scale, t::text());
+            if trunk.selected {
+                shape = outline_ring(
+                    shape,
+                    trunk.head_x,
+                    trunk.y,
+                    11.0 * scale,
+                    1.5 * scale,
+                    t::text(),
+                );
+            }
         }
         let _ = &trunk.name;
     }
@@ -715,7 +737,11 @@ fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
         // A cubic stays inside its control bounds. Keep forks crossing
         // the viewport even when neither endpoint is visible.
         let fy = branch.fork.1;
-        if fy.max(branch.y) < top || fy.min(branch.y) > bottom {
+        if branch.head_x < left
+            || branch.fork.0 > right
+            || fy.max(branch.y) < top
+            || fy.min(branch.y) > bottom
+        {
             continue;
         }
         let color = if branch.stale {
@@ -723,21 +749,34 @@ fn scene_shape(scene: &Scene, scale: f32, view: View) -> Shape {
         } else {
             kind_color(&branch.kind)
         };
-        let (fx, fy) = branch.fork;
-        let path = Path::new()
-            .move_to([fx, fy])
-            .cubic_to(
-                [fx + FORK_OUT * scale, fy],
-                [fx + FORK_OUT * scale, branch.y],
-                [fx + FORK_END * scale, branch.y],
-            )
-            .line_to([branch.head_x, branch.y]);
-        shape = shape.stroke_path(&path, 2.5 * scale, LineCap::Round, color);
-        if !(top..=bottom).contains(&branch.y) {
+        // Both axes are monotone. Include the segment straddling each
+        // edge so clipping never introduces a visible cap.
+        let points = &branch.path;
+        let (lo, hi, sign) = if fy <= branch.y {
+            (top, bottom, 1.)
+        } else {
+            (-bottom, -top, -1.)
+        };
+        let first = points
+            .partition_point(|p| p[0] < left || sign * p[1] < lo)
+            .saturating_sub(1);
+        let end =
+            (points.partition_point(|p| p[0] <= right && sign * p[1] <= hi) + 1).min(points.len());
+        if end <= first + 1 {
+            continue;
+        }
+        shape = shape.stroke_with(
+            points[first..end].to_vec(),
+            false,
+            2.5 * scale,
+            LineCap::Round,
+            color,
+        );
+        if !detail || !(top..=bottom).contains(&branch.y) {
             continue;
         }
         for (i, x) in branch.commits_x.iter().enumerate() {
-            if i == 0 {
+            if i == 0 || !(left..=right).contains(x) {
                 continue;
             }
             shape = ring(shape, *x, branch.y, 5.0 * scale, 2.5 * scale, color);
@@ -975,8 +1014,25 @@ fn canvas_pane(s: &State) -> El {
         .key("map-content")
         .size(width, height)
         .child(canvas(shape).absolute(0.0, 0.0).size(width, height));
+    let view = s.map.view;
+    let rows = view.origin[1] - BAND - 22.0..=view.origin[1] + view.size[1] + 2.0 * BAND;
     for pill in &scene.pills {
-        content = content.child(pill_el(pill));
+        // Keep the same focus targets and tab order even off screen. Only
+        // materialise text and decoration near the viewport.
+        let name = pill.name.clone();
+        let target = row()
+            .key(format!("branch-{}", pill.name))
+            .absolute(pill.x, pill.y)
+            .h(22.0)
+            .focusable(true)
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.map.selected = Some(name.clone());
+            });
+        content = content.child(if rows.contains(&pill.y) {
+            pill_el(target, pill)
+        } else {
+            target.w(est_pill_width(pill)).label(pill.name.clone())
+        });
     }
     // One clip on both axes. `clip_x().clip_y()` is not that: the second
     // replaces the first and inherits its horizontal bounds from the window,
@@ -1002,7 +1058,7 @@ fn canvas_pane(s: &State) -> El {
         .child(zoom_controls(s))
 }
 
-fn pill_el(pill: &PillDraw) -> El {
+fn pill_el(target: El, pill: &PillDraw) -> El {
     let stale = pill.days.is_some();
     let border = if stale {
         t::neutral()
@@ -1024,10 +1080,7 @@ fn pill_el(pill: &PillDraw) -> El {
     } else {
         t::caption()
     };
-    let mut r = row()
-        .key(format!("branch-{}", pill.name))
-        .absolute(pill.x, pill.y)
-        .h(22.0)
+    let mut r = target
         .px(8.0)
         .gap(6.0)
         .items_center()
@@ -1035,7 +1088,6 @@ fn pill_el(pill: &PillDraw) -> El {
         .fill(t::control())
         .border(1.0, border)
         .hover_fill(t::on())
-        .focusable(true)
         .child(ui::words(
             pill.name.clone(),
             name_style,
@@ -1069,17 +1121,6 @@ fn pill_el(pill: &PillDraw) -> El {
     }
     if pill.selected {
         r = r.outline(3.0, 0.0, outline);
-    }
-    if !pill.trunk {
-        let name = pill.name.clone();
-        r = r.on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.map.selected = Some(name.clone());
-        });
-    } else {
-        let name = pill.name.clone();
-        r = r.on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.map.selected = Some(name.clone());
-        });
     }
     r
 }
