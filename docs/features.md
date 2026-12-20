@@ -98,7 +98,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `document.flip` | `diff: m` |  | — | — | — | the rendered document, for a markdown file |
+| `document.flip` | `diff: m` |  | [screens/changes.rs](../desktop/src/screens/changes.rs) | — | — | the rendered document, for a markdown file |
 
 ## patch
 
