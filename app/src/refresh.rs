@@ -728,6 +728,7 @@ mod tests {
                 commit: "e".repeat(40),
                 selector: "HEAD@{0}".into(),
                 message: "commit: x".into(),
+                time: None,
             }],
             ..Fake::new()
         };

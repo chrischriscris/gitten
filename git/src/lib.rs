@@ -2500,7 +2500,14 @@ impl Repo for Binary {
         let n = limit.to_string();
         let raw = match run(
             &self.root,
-            &["reflog", "show", "-n", &n, "--format=%h%x00%gd%x00%gs"],
+            &[
+                "reflog",
+                "show",
+                "-n",
+                &n,
+                "--date=unix",
+                "--format=%h%x00%gd%x00%gs",
+            ],
         ) {
             Ok(raw) => raw,
             // An unborn branch has no reflog — every fresh repository — and
@@ -5120,7 +5127,13 @@ fn parse_tags(raw: &[u8]) -> Vec<Tag> {
     out
 }
 
-/// `git reflog show --format=%h%x00%gd%x00%gs`, newest first.
+/// `git reflog show --date=unix --format=%h%x00%gd%x00%gs`, newest first.
+///
+/// Under `--date=unix` the selector carries the entry's own date
+/// (`HEAD@{1797736776}`), not its ordinal. The ordinal is what the recovery
+/// verbs address, and it is the entry's position: `reflog show` lists
+/// `@{0}, @{1}, …` in order with no gaps. So one read gives both, and no
+/// second read can be paired with a reflog that moved in between.
 ///
 /// Lines frame records because a reflog subject is single-line by
 /// construction — git folds newlines away when it writes an entry — and NULs
@@ -5142,11 +5155,35 @@ fn parse_reflog(raw: &[u8]) -> Vec<ReflogEntry> {
         };
         out.push(ReflogEntry {
             commit: lossy(commit),
-            selector: String::from_utf8_lossy(selector).into_owned(),
+            selector: ordinal_selector(selector, out.len()),
             message: String::from_utf8_lossy(message).into_owned(),
+            time: reflog_time(selector),
         });
     }
     out
+}
+
+/// `HEAD@{1797736776}` as `HEAD@{3}` for the entry at position 3.
+fn ordinal_selector(dated: &[u8], index: usize) -> String {
+    let name = match dated.windows(2).position(|w| w == b"@{") {
+        Some(at) => &dated[..at],
+        None => dated,
+    };
+    format!("{}@{{{index}}}", String::from_utf8_lossy(name))
+}
+
+/// The unix timestamp git prints in `%gd` under `--date=unix`, e.g.
+/// `HEAD@{1797736776}`. A git too old to honour `--date` here prints the
+/// ordinal instead (`HEAD@{0}`); read as a date that would be 1970, so only
+/// plausible unix seconds count.
+fn reflog_time(selector: &[u8]) -> Option<i64> {
+    let start = selector.windows(2).position(|w| w == b"@{")? + 2;
+    let end = selector[start..].iter().position(|b| *b == b'}')? + start;
+    let secs: i64 = std::str::from_utf8(&selector[start..end])
+        .ok()?
+        .parse()
+        .ok()?;
+    (secs >= 1_000_000_000).then_some(secs)
 }
 
 // ------------------------------------------------------------------- internals
@@ -8826,6 +8863,55 @@ mod tests {
 
         assert_eq!(g.reflog(2).unwrap().len(), 2, "the limit bounds the answer");
         assert_eq!(g.reflog(0).unwrap(), vec![], "zero asks for none");
+    }
+
+    #[test]
+    fn reflog_entries_carry_the_reflog_date_not_the_commit_date() {
+        let r = Scratch::new("ref-reflog-time");
+        r.write("f0.txt", b"0\n");
+        r.git(&["add", "-A"]);
+        // A commit dated in 2001: the reset below points HEAD at it now, so
+        // the reset entry's reflog date is today while the commit's `%ct` is
+        // that old stamp. Reading `%ct` would report 2001 either way.
+        let out = r
+            .cmd(&["commit".into(), "-qm".into(), "old".into()])
+            .env("GIT_COMMITTER_DATE", "1000000000 +0000")
+            .env("GIT_AUTHOR_DATE", "1000000000 +0000")
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        r.write("f1.txt", b"1\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "new"]);
+        r.git(&["reset", "--hard", "HEAD~1"]);
+
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let g = r.open();
+        let all = g.reflog(5).unwrap();
+        let reset = &all[0];
+        assert!(reset.message.starts_with("reset:"), "{}", reset.message);
+        assert_eq!(reset.commit, g.log(1).unwrap()[0].sha[..reset.commit.len()]);
+        let when = reset.time.expect("the reflog entry carries its date");
+        let after = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(
+            when >= before && when <= after,
+            "the reset was recorded now ({before}..={after}), got {when}"
+        );
+        assert_ne!(when, 1_000_000_000, "the commit's old date was used");
+        assert!(
+            all.iter().all(|entry| entry.time.is_some()),
+            "every entry got its own date: {all:?}"
+        );
     }
 
     #[test]

@@ -18749,11 +18749,13 @@ diff --git a/tracked.txt b/tracked.txt
                 commit: "bbb222".into(),
                 selector: "HEAD@{0}".into(),
                 message: "commit: third".into(),
+                time: None,
             },
             ReflogEntry {
                 commit: "aaa111".into(),
                 selector: "HEAD@{1}".into(),
                 message: "checkout: moving from main to feature".into(),
+                time: None,
             },
         ];
         let mut app = commits_app(&handle);

@@ -87,12 +87,20 @@ pub fn fact(name: &str, value: &str) -> El {
         .child(ui(value.to_string()))
 }
 
-/// `1 file`, `4 files`, `82,000 commits`.
+/// `1 file`, `4 files`, `82,000 commits`, `200 entries`.
 pub fn count(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
-        n => format!("{} {noun}s", thousands(n)),
+    if n == 1 {
+        return format!("1 {noun}");
     }
+    // A consonant then `y` takes `ies` (entry, copy); a vowel then `y` (day,
+    // key) and everything else take `s`. The nouns here are ours, so that
+    // is all English this needs.
+    let bytes = noun.as_bytes();
+    let plural = match bytes {
+        [.., c, b'y'] if !b"aeiou".contains(c) => format!("{}ies", &noun[..noun.len() - 1]),
+        _ => format!("{noun}s"),
+    };
+    format!("{} {plural}", thousands(n))
 }
 
 /// `82000` as `82,000`.

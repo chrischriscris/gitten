@@ -83,6 +83,7 @@ impl List<Row, (String, String)> {
             commit: r.commit.clone(),
             selector: r.selector.clone(),
             message: r.message.clone(),
+            time: None,
         })
     }
 
@@ -118,6 +119,7 @@ fn flatten(entries: Vec<ReflogEntry>) -> Vec<Row> {
                  commit,
                  selector,
                  message,
+                 ..
              }| Row {
                 commit,
                 selector,
@@ -136,6 +138,7 @@ mod tests {
             commit: commit.into(),
             selector: selector.into(),
             message: message.into(),
+            time: None,
         }
     }
 

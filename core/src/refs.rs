@@ -447,6 +447,9 @@ pub struct ReflogEntry {
     pub selector: String,
     /// What moved HEAD — `commit: …`, `checkout: …`, `rebase …`.
     pub message: String,
+    /// When the move was recorded, in unix seconds — the reflog entry's own
+    /// date, not the date of the commit it points at.
+    pub time: Option<i64>,
 }
 
 // ------------------------------------------------------------------ undo/redo
@@ -557,6 +560,7 @@ mod tests {
             commit: commit.into(),
             selector: selector.into(),
             message: message.into(),
+            time: None,
         }
     }
 

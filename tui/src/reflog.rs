@@ -322,6 +322,7 @@ mod tests {
             commit: commit.into(),
             selector: selector.into(),
             message: message.into(),
+            time: None,
         }
     }
 

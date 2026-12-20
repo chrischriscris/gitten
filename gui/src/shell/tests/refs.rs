@@ -37,6 +37,7 @@ fn reflog(commit: &str, selector: &str, message: &str) -> gitten_core::refs::Ref
         commit: commit.into(),
         selector: selector.into(),
         message: message.into(),
+        time: None,
     }
 }
 
