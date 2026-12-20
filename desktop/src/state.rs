@@ -1,0 +1,500 @@
+//! Everything the window knows: the repository, the shared pane models, which
+//! screen is up, and the loads and writes in flight.
+//!
+//! Reads never run on the UI thread after launch: [`State::reload`] hands a
+//! set of [`Reload`]s to a worker thread, and [`poll`] folds the answers in
+//! as they land. Writes go through the shared job queue (`app::jobs`), and
+//! every finished write asks for the reloads that could have gone stale.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use gitten_app::Startup;
+use gitten_app::act::SelectedCommit;
+use gitten_app::cli::{Source, View};
+use gitten_app::jobs::{Event as JobEvent, Runner, Submitter};
+use gitten_app::panes::{branches, commits::Commits, files};
+use gitten_app::refresh::{self, Reload, Reloaded};
+use gitten_core::FileDiff;
+use gitten_core::clipboard::CherryClipboard;
+use gitten_core::differ::Overrides;
+use gitten_core::host::Host;
+use gitten_core::refs::{Branch, HeadState, Stash};
+use gitten_core::source::DiffSource;
+use gitten_core::worktrees::Worktree;
+use gitten_git::Handle;
+use rune::{TextEdit, Tx, Waker};
+
+/// The screens of the design. Changes, Review and History are views of the
+/// current desk (the segmented control in the strip); Map and Operations
+/// span every desk (the icon buttons in the title bar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Changes,
+    Review,
+    History,
+    Map,
+    Operations,
+}
+
+impl Screen {
+    /// Parses `--screen NAME`.
+    pub fn parse(name: &str) -> Option<Screen> {
+        Some(match name {
+            "changes" => Screen::Changes,
+            "review" => Screen::Review,
+            "history" => Screen::History,
+            "map" => Screen::Map,
+            "operations" | "ops" => Screen::Operations,
+            _ => return None,
+        })
+    }
+
+    /// The three per-desk views, in the strip's order.
+    pub const VIEWS: [Screen; 3] = [Screen::Changes, Screen::Review, Screen::History];
+
+    pub fn view_index(self) -> Option<usize> {
+        Self::VIEWS.iter().position(|v| *v == self)
+    }
+}
+
+/// Whose a desk is, which sets its dot's colour and its screens' tint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeskKind {
+    /// The default branch: grey.
+    Trunk,
+    /// Yours: the accent.
+    Mine,
+    /// An agent's worktree (a branch under `agent/`): the AI hue.
+    Agent,
+}
+
+/// One tab in the title bar: a checkout of this repository.
+#[derive(Clone, Debug)]
+pub struct Desk {
+    /// The branch it holds, or the short sha when detached.
+    pub name: String,
+    /// Where its working tree is.
+    pub path: PathBuf,
+    pub kind: DeskKind,
+    /// This window's own checkout.
+    pub here: bool,
+}
+
+/// A popover hanging from the strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popover {
+    Push,
+    Sync,
+}
+
+/// The diff the main pane of Changes shows: the selected file's side.
+pub struct ShownDiff {
+    /// What it is a diff of, for staleness: a reload for another file that
+    /// lands late is dropped.
+    pub source: DiffSource,
+    pub label: String,
+    pub files: Vec<FileDiff>,
+}
+
+/// A worker's answer, tagged with the wave it belongs to.
+type Landed = (u64, Reload, Result<Reloaded, String>);
+
+pub struct State {
+    pub repo: Handle,
+    pub repo_path: PathBuf,
+    pub host: Host,
+    /// The commit limit for History.
+    pub limit: String,
+
+    pub screen: Screen,
+    pub desks: Vec<Desk>,
+
+    pub files: files::Files,
+    pub branches: branches::Branches,
+    pub commits: Commits,
+    pub head: Option<HeadState>,
+    /// Local branches, with their upstreams' ahead/behind counts.
+    pub local: Vec<Branch>,
+    pub stashes: Vec<Stash>,
+    pub diff: Option<ShownDiff>,
+
+    /// The draft commit's title and body.
+    pub summary: TextEdit,
+    pub description: TextEdit,
+
+    pub popover: Option<Popover>,
+
+    /// Each screen's own state, owned by its module: a screen adds what it
+    /// needs to its `Model`, never a field here.
+    pub history: crate::screens::history::Model,
+    pub review: crate::screens::review::Model,
+    pub map: crate::screens::map::Model,
+    pub operations: crate::screens::operations::Model,
+    /// One line of feedback: a finished write, a refusal, a question.
+    pub notice: Option<String>,
+
+    pub clipboard: CherryClipboard,
+    pub rebase_base: Option<SelectedCommit>,
+    pub arm: Option<(String, Vec<u8>)>,
+
+    pub runner: Runner,
+    pub submitter: Submitter,
+    pub pending_jobs: usize,
+    pub pending_commit: bool,
+
+    /// The newest wave asked for, and per kind of read the wave its answer
+    /// must come from: a files answer from before the last files request is
+    /// stale, whatever else was asked for since.
+    wave: u64,
+    latest: std::collections::HashMap<&'static str, u64>,
+    pub loading: usize,
+    landed_tx: Sender<Landed>,
+    landed_rx: Receiver<Landed>,
+    waker: Option<Waker>,
+}
+
+/// What the command line asked for.
+pub struct Args {
+    pub repo: PathBuf,
+    pub screen: Screen,
+    pub limit: String,
+}
+
+impl Args {
+    /// `gitten-desktop [--repo PATH] [--screen NAME] [--limit N]`. Every
+    /// other flag is Rune's (`--snap`, `--scene`, `--script`…) and is left
+    /// for it to read.
+    pub fn parse() -> Result<Args, String> {
+        let mut args = Args {
+            repo: PathBuf::from("."),
+            screen: Screen::Changes,
+            limit: "5000".into(),
+        };
+        let argv: Vec<String> = std::env::args().skip(1).collect();
+        let mut i = 0;
+        while i < argv.len() {
+            let value = |i: usize| {
+                argv.get(i + 1)
+                    .cloned()
+                    .ok_or(format!("{} needs a value", argv[i]))
+            };
+            match argv[i].as_str() {
+                "--repo" => {
+                    args.repo = PathBuf::from(value(i)?);
+                    i += 1;
+                }
+                "--screen" => {
+                    let name = value(i)?;
+                    args.screen =
+                        Screen::parse(&name).ok_or(format!("no screen named {name:?}"))?;
+                    i += 1;
+                }
+                "--limit" => {
+                    args.limit = value(i)?;
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        Ok(args)
+    }
+}
+
+impl State {
+    /// Opens the repository and reads everything the first frame draws. The
+    /// one synchronous read: after this, every load goes through
+    /// [`State::reload`].
+    pub fn open(args: Args) -> Result<State, String> {
+        let startup = Startup::new("gitten-desktop", View::Commits).args(vec![
+            "commits".into(),
+            args.repo.display().to_string(),
+            args.limit.clone(),
+        ]);
+        let configured = startup
+            .configure()
+            .map_err(|_| "cannot read the configuration".to_string())?;
+        let host = configured.host;
+        let repo = configured.repo.ok_or("not a git repository")?;
+        let runner = Runner::new();
+        let submitter = runner.submitter();
+        let (landed_tx, landed_rx) = channel();
+        let mut state = State {
+            repo,
+            repo_path: args.repo,
+            host,
+            limit: args.limit,
+            screen: args.screen,
+            desks: Vec::new(),
+            files: files::Files::unavailable(),
+            branches: branches::Branches::from_rows(Vec::new()),
+            commits: Commits::new(Vec::new()),
+            head: None,
+            local: Vec::new(),
+            stashes: Vec::new(),
+            diff: None,
+            summary: TextEdit::new(""),
+            description: TextEdit::new(""),
+            popover: None,
+            history: Default::default(),
+            review: Default::default(),
+            map: Default::default(),
+            operations: Default::default(),
+            notice: None,
+            clipboard: CherryClipboard::new(),
+            rebase_base: None,
+            arm: None,
+            runner,
+            submitter,
+            pending_jobs: 0,
+            pending_commit: false,
+            wave: 0,
+            latest: Default::default(),
+            loading: 0,
+            landed_tx,
+            landed_rx,
+            waker: None,
+        };
+        for reload in state.all_reloads() {
+            let answer = refresh::load(&reload, &*state.repo, &state.host, &Overrides::default());
+            state.land(reload, answer);
+        }
+        state.show_current_file();
+        Ok(state)
+    }
+
+    /// Every read the window holds, as one wave.
+    pub fn all_reloads(&self) -> Vec<Reload> {
+        vec![
+            Reload::Files { hunk_counts: true },
+            Reload::Branches,
+            Reload::Stashes,
+            Reload::Worktrees {
+                root: self.repo_path.clone(),
+            },
+            Reload::Commits {
+                source: Source::Repo {
+                    path: self.repo_path.clone(),
+                    arg: self.limit.clone(),
+                },
+                log_of: None,
+            },
+        ]
+    }
+
+    /// Starts a wave: `reloads` run on a worker thread, and their answers
+    /// land through [`poll`]. A newer wave makes every older answer stale.
+    pub fn reload(&mut self, reloads: Vec<Reload>) {
+        self.wave += 1;
+        let wave = self.wave;
+        for reload in &reloads {
+            self.latest.insert(slot(reload), wave);
+        }
+        self.loading += reloads.len();
+        let repo = self.repo.clone();
+        let host = self.host.clone();
+        let tx = self.landed_tx.clone();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            for reload in reloads {
+                let answer = refresh::load(&reload, &*repo, &host, &Overrides::default());
+                if tx.send((wave, reload, answer)).is_err() {
+                    return;
+                }
+                if let Some(wake) = &waker {
+                    wake();
+                }
+            }
+        });
+    }
+
+    /// Runs `read` against this repository on a worker thread. The answer
+    /// comes back through the receiver, and the frame loop wakes when it
+    /// lands: a screen keeps the receiver in its `Model` and drains it from
+    /// its `poll`. The UI thread never waits on git.
+    pub fn spawn_read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&dyn gitten_git::Repo) -> T + Send + 'static,
+    ) -> Receiver<T> {
+        let (tx, rx) = channel();
+        let repo = self.repo.clone();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read(&*repo));
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
+        rx
+    }
+
+    /// Folds one answer into the models.
+    fn land(&mut self, reload: Reload, answer: Result<Reloaded, String>) {
+        let loaded = match answer {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
+        match loaded {
+            Reloaded::Files { prepared, .. } => self.files.replace(prepared),
+            Reloaded::Branches {
+                prepared,
+                head,
+                local,
+                ..
+            } => {
+                self.branches.replace_rows(prepared.rows);
+                self.head = head;
+                self.local = local;
+            }
+            Reloaded::Stashes { stashes, .. } => self.stashes = stashes,
+            Reloaded::Worktrees {
+                worktrees, here, ..
+            } => self.desks = desks(&worktrees, &here),
+            Reloaded::Commits { prepared, .. } => self.commits.replace_prepared(prepared),
+            Reloaded::Diff { label, files } => {
+                if let Reload::Diff { source } = reload {
+                    self.diff = Some(ShownDiff {
+                        source,
+                        label,
+                        files,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks for the diff of whichever file the files model has under its
+    /// cursor, unless it is already the one shown.
+    pub fn show_current_file(&mut self) {
+        let Some(file) = self.files.current_file() else {
+            self.diff = None;
+            return;
+        };
+        let path = file.path.clone();
+        let source = match file.section {
+            files::Section::Staged => DiffSource::Staged { path },
+            files::Section::Untracked => DiffSource::Untracked { path },
+            files::Section::Unstaged | files::Section::Conflicts => DiffSource::Unstaged { path },
+        };
+        if self.diff.as_ref().is_some_and(|d| d.source == source) {
+            return;
+        }
+        self.reload(vec![Reload::Diff { source }]);
+    }
+
+    /// The branch HEAD is on, when it is on one.
+    pub fn head_branch(&self) -> Option<&Branch> {
+        self.local.iter().find(|b| b.head)
+    }
+
+    /// The desk this window is on.
+    pub fn here(&self) -> Option<&Desk> {
+        self.desks.iter().find(|d| d.here)
+    }
+
+    pub fn show(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.popover = None;
+    }
+}
+
+/// Which kind of read a reload is, for staleness.
+fn slot(reload: &Reload) -> &'static str {
+    match reload {
+        Reload::Commits { .. } => "commits",
+        Reload::Diff { .. } | Reload::PatchDiff { .. } => "diff",
+        Reload::Conflict { .. } => "conflict",
+        Reload::Files { .. } => "files",
+        Reload::Branches => "branches",
+        Reload::Stashes => "stashes",
+        Reload::Remotes => "remotes",
+        Reload::Tags => "tags",
+        Reload::Worktrees { .. } => "worktrees",
+        Reload::Reflog => "reflog",
+    }
+}
+
+/// The desks a worktree listing describes, this checkout first.
+fn desks(worktrees: &[Worktree], here: &[u8]) -> Vec<Desk> {
+    let mut out: Vec<Desk> = worktrees
+        .iter()
+        .filter(|w| !w.bare)
+        .map(|w| {
+            let name = match &w.branch {
+                Some(b) => String::from_utf8_lossy(b).into_owned(),
+                None => w.head.chars().take(7).collect(),
+            };
+            let kind = if name == "main" || name == "master" {
+                DeskKind::Trunk
+            } else if name.starts_with("agent/") {
+                DeskKind::Agent
+            } else {
+                DeskKind::Mine
+            };
+            Desk {
+                name,
+                path: PathBuf::from(String::from_utf8_lossy(&w.path).into_owned()),
+                kind,
+                here: w.path == here,
+            }
+        })
+        .collect();
+    out.sort_by_key(|d| (!d.here, d.kind != DeskKind::Trunk));
+    out
+}
+
+/// Startup hands the worker threads a way to wake the frame loop.
+pub fn setup(s: &mut State, waker: Waker) {
+    s.waker = Some(waker);
+}
+
+/// Every frame: fold in finished writes and landed reads. True keeps the
+/// loop polling while anything is still in flight.
+pub fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
+    let mut changed = false;
+    while let Some(event) = s.runner.try_next() {
+        if let JobEvent::Finished {
+            name,
+            outcome,
+            done,
+            ..
+        } = event
+        {
+            s.pending_jobs = s.pending_jobs.saturating_sub(1);
+            match outcome {
+                Ok(()) => {
+                    if name == "commit" && s.pending_commit {
+                        s.summary = TextEdit::new("");
+                        s.description = TextEdit::new("");
+                    }
+                    s.notice = Some(done.unwrap_or_else(|| format!("{name} done")));
+                }
+                Err(error) => s.notice = Some(error),
+            }
+            if name == "commit" {
+                s.pending_commit = false;
+            }
+            s.diff = None;
+            let reloads = s.all_reloads();
+            s.reload(reloads);
+            changed = true;
+        }
+    }
+    while let Ok((wave, reload, answer)) = s.landed_rx.try_recv() {
+        s.loading = s.loading.saturating_sub(1);
+        if s.latest.get(slot(&reload)) == Some(&wave) {
+            s.land(reload, answer);
+            changed = true;
+        }
+    }
+    if changed && s.diff.is_none() {
+        s.show_current_file();
+    }
+    let screens = crate::screens::poll(s);
+    changed || screens || s.pending_jobs > 0 || s.loading > 0
+}

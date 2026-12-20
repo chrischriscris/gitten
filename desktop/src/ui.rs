@@ -1,0 +1,563 @@
+//! The design's building blocks. Every screen is made of these and of the
+//! tokens in [`crate::tokens`]; a screen that needs a look this file does not
+//! have adds it here, once, rather than styling an `el()` in place.
+//!
+//! Each function returns a plain [`El`], so a screen keeps chaining Rune's
+//! own methods onto it — `.on_press(…)`, `.key(…)`, `.grow(1.0)` — and
+//! nothing here knows about `State` except the segmented control, whose
+//! segments need a press handler.
+
+use rune::tok::TextStyle;
+use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
+
+use crate::state::State;
+use crate::tokens as t;
+
+// ------------------------------------------------------------------- text
+
+/// Text in a style and a colour: the one way a screen puts words down.
+pub fn words(s: impl Into<String>, style: TextStyle, color: Color) -> El {
+    text(s.into()).font(style).color(color)
+}
+
+/// Body text.
+pub fn body(s: impl Into<String>) -> El {
+    words(s, t::body(), t::text())
+}
+
+/// Chrome text at button size.
+pub fn ui(s: impl Into<String>) -> El {
+    words(s, t::ui(), t::text())
+}
+
+/// Supporting text: a caption, a count, a value's unit.
+pub fn muted(s: impl Into<String>) -> El {
+    words(s, t::ui(), t::muted())
+}
+
+/// A path, a sha, a command.
+pub fn mono(s: impl Into<String>) -> El {
+    words(s, t::mono(), t::text())
+}
+
+/// `mono` in the supporting colour, smaller: a sha column, a line ref.
+pub fn mono_muted(s: impl Into<String>) -> El {
+    words(s, t::mono_small(), t::muted())
+}
+
+/// An uppercase section label: `UNCOMMITTED`, `DRAFT COMMITS`.
+pub fn section(s: &str) -> El {
+    words(s.to_uppercase(), t::section(), t::label())
+}
+
+/// A label on the left and a value pushed to the right, on one line: the
+/// header of a rail section (`UNCOMMITTED ··· 6 hunks`).
+pub fn section_row(label: &str, right: impl Into<String>) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .child(section(label))
+        .child(el().grow(1.0))
+        .child(words(right, t::section(), t::label()))
+}
+
+/// A path split the way the design draws one: the directory muted, the
+/// file name in full colour (`gui/src/` `view.rs`).
+pub fn path(full: &str) -> El {
+    let (dir, name) = match full.rfind('/') {
+        Some(i) => full.split_at(i + 1),
+        None => ("", full),
+    };
+    row()
+        .min_w(0.0)
+        .child(words(dir, t::mono(), t::muted()))
+        .child(words(name, t::mono(), t::text()).truncate())
+}
+
+// --------------------------------------------------------------- small marks
+
+/// A keycap: `⌘K`, `V`, `⇧⌘P`.
+pub fn kbd(keys: &str) -> El {
+    el().h(17.0)
+        .px(4.0)
+        .items_center()
+        .radius(t::RADIUS_KEY)
+        .border_sides([1.0, 1.0, 2.0, 1.0], t::line_float())
+        .child(words(keys, t::key(), t::key_text()))
+}
+
+/// A keycap inside a filled accent button.
+pub fn kbd_on_accent(keys: &str) -> El {
+    el().h(17.0)
+        .px(4.0)
+        .items_center()
+        .radius(t::RADIUS_KEY)
+        .fill(t::accent_key())
+        .border_sides(
+            [1.0, 1.0, 2.0, 1.0],
+            t::accent_key().mix(t::accent_ink(), 0.25),
+        )
+        .child(words(keys, t::key(), t::accent_ink()))
+}
+
+/// A round count beside a desk tab or a heading: `4`, `running`.
+pub fn bubble(s: impl Into<String>, color: Color) -> El {
+    el().h(16.0)
+        .px(6.0)
+        .items_center()
+        .radius(8.0)
+        .fill(t::bubble())
+        .child(words(s, t::small(), color))
+}
+
+/// A filled status dot (a desk's colour, a legend swatch).
+pub fn dot(color: Color, size: f32) -> El {
+    el().size(size, size).radius(size / 2.0).fill(color)
+}
+
+/// A ring status dot: running, unfinished, moved.
+pub fn ring(color: Color, size: f32) -> El {
+    el().size(size, size).radius(size / 2.0).border(2.0, color)
+}
+
+/// The colour family a tag, a banner or a dot belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Moved, renamed, a teammate's: worth knowing, not a problem.
+    Info,
+    /// New, passing, no conflicts.
+    Good,
+    /// Needs a decision.
+    Warn,
+    /// Failing, removed.
+    Bad,
+    /// An AI wrote it or is doing it.
+    Ai,
+    /// Unreviewed, plain.
+    Plain,
+}
+
+impl Tone {
+    /// The tone as text and glyph colour.
+    pub fn fg(self) -> Color {
+        match self {
+            Tone::Info => t::info(),
+            Tone::Good => t::good(),
+            Tone::Warn => t::warn(),
+            Tone::Bad => t::bad(),
+            Tone::Ai => t::ai(),
+            Tone::Plain => t::text(),
+        }
+    }
+
+    /// The tone as a tag's fill.
+    pub fn well(self) -> Color {
+        match self {
+            Tone::Info => t::info_well(),
+            Tone::Good => t::good_well(),
+            Tone::Warn => t::warn_line(),
+            Tone::Bad => t::bad().mix(t::bg(), 0.8),
+            Tone::Ai => t::ai_line(),
+            Tone::Plain => t::bubble(),
+        }
+    }
+}
+
+/// A small word in a tinted box: `moved`, `new`, `unreviewed`.
+pub fn tag(s: impl Into<String>, tone: Tone) -> El {
+    el().h(18.0)
+        .px(7.0)
+        .items_center()
+        .radius(t::RADIUS_TAG)
+        .fill(tone.well())
+        .child(words(s, t::small(), tone.fg()))
+}
+
+/// A code reference on a card: `rows.rs:40`, `view.rs:88→118`.
+pub fn chip(s: impl Into<String>, selected: bool) -> El {
+    let (fill, fg) = if selected {
+        (t::selected(), t::selected_text())
+    } else {
+        (t::chip(), t::text_soft())
+    };
+    el().h(18.0)
+        .px(6.0)
+        .items_center()
+        .radius(t::RADIUS_TAG)
+        .fill(fill)
+        .child(words(s, TextStyle::new(11.0, 400.0).mono(), fg))
+}
+
+/// The flexible gap that pushes what follows to the far end of a row.
+pub fn spring() -> El {
+    el().grow(1.0)
+}
+
+// ----------------------------------------------------------------- buttons
+
+/// How loud a button is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    /// Outlined: most actions.
+    Normal,
+    /// Filled with the accent: the one action a screen exists for.
+    Primary,
+    /// No box until hovered: toolbar actions over content.
+    Ghost,
+}
+
+/// A button: a label, optionally a muted detail (`↑2`) and a keycap.
+/// `.build()` gives an `El` to chain `.on_press(…)` onto.
+pub struct Button {
+    key: String,
+    label: String,
+    detail: Option<String>,
+    keys: Option<String>,
+    weight: Weight,
+    small: bool,
+    halo: bool,
+    ai: bool,
+}
+
+impl Button {
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Button {
+            key: key.into(),
+            label: label.into(),
+            detail: None,
+            keys: None,
+            weight: Weight::Normal,
+            small: false,
+            halo: false,
+            ai: false,
+        }
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.weight = Weight::Primary;
+        self
+    }
+
+    pub fn ghost(mut self) -> Self {
+        self.weight = Weight::Ghost;
+        self
+    }
+
+    /// The 22-point button used inside cards and popovers.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// A muted value after the label: `Push ↑2`.
+    pub fn detail(mut self, s: impl Into<String>) -> Self {
+        self.detail = Some(s.into());
+        self
+    }
+
+    /// The keycap at the end: `⇧⌘P`.
+    pub fn keys(mut self, s: impl Into<String>) -> Self {
+        self.keys = Some(s.into());
+        self
+    }
+
+    /// The accent ring a button wears while its popover is open.
+    pub fn halo(mut self, on: bool) -> Self {
+        self.halo = on;
+        self
+    }
+
+    /// Label in the AI hue (`Ask ⌘L`).
+    pub fn ai(mut self) -> Self {
+        self.ai = true;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let h = if self.small {
+            t::BUTTON_SM_H
+        } else {
+            t::BUTTON_H
+        };
+        let style = if self.small { t::caption() } else { t::ui() };
+        let (fill, hover, fg) = match self.weight {
+            Weight::Primary => (t::accent(), t::accent_text(), t::accent_ink()),
+            Weight::Normal => (t::control(), t::on(), t::text()),
+            Weight::Ghost => (Color::TRANSPARENT, t::on(), t::text()),
+        };
+        let fg = if self.ai { t::ai() } else { fg };
+        let style = if self.weight == Weight::Primary {
+            TextStyle {
+                weight: 600.0,
+                ..style
+            }
+        } else {
+            style
+        };
+        let mut b = row()
+            .key(self.key)
+            .h(h)
+            .px(if self.small { 8.0 } else { 11.0 })
+            .gap(6.0)
+            .items_center()
+            .justify_center()
+            .radius(t::RADIUS_CONTROL)
+            .fill(fill)
+            .hover_fill(hover)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, t::accent())
+            .child(words(self.label, style, fg));
+        if self.weight == Weight::Normal {
+            let line = if self.halo {
+                t::accent()
+            } else {
+                t::line_control()
+            };
+            b = b.border(1.0, line);
+        }
+        if self.halo {
+            b = b.outline(3.0, 0.0, t::accent_halo());
+        }
+        if let Some(detail) = self.detail {
+            let c = match self.weight {
+                Weight::Primary => t::accent_ink(),
+                _ if self.halo => t::accent_text(),
+                _ => t::muted(),
+            };
+            b = b.child(words(detail, style, c));
+        }
+        if let Some(keys) = self.keys {
+            b = b.child(match self.weight {
+                Weight::Primary => kbd_on_accent(&keys),
+                _ => kbd(&keys),
+            });
+        }
+        b
+    }
+}
+
+/// A square icon button in the title bar (branch map, operations).
+pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
+    let (fill, fg) = if on {
+        (t::on(), t::text_strong())
+    } else {
+        (Color::TRANSPARENT, t::idle())
+    };
+    el().key(key.to_string())
+        .size(t::TAB_H, t::TAB_H)
+        .radius(t::RADIUS_CONTROL)
+        .items_center()
+        .justify_center()
+        .fill(fill)
+        .hover_fill(t::on())
+        .focusable(true)
+        .child(icon(glyph, 16.0).color(fg))
+}
+
+/// A segmented control: the view switch, a filter, a group-by. `pick` runs
+/// with the segment's index when one is pressed.
+pub fn segmented(key: &str, items: &[&str], selected: usize, pick: fn(&mut State, usize)) -> El {
+    let mut well = row()
+        .key(key.to_string())
+        .gap(2.0)
+        .px(2.0)
+        .py(2.0)
+        .radius(9.0)
+        .fill(t::well())
+        .border(1.0, hex_well_line());
+    for (i, item) in items.iter().enumerate() {
+        let on = i == selected;
+        well = well.child(
+            el().key(format!("{key}-{i}"))
+                .h(t::SEGMENT_H)
+                .px(12.0)
+                .items_center()
+                .justify_center()
+                .radius(t::RADIUS_SEGMENT)
+                .fill(if on { t::on() } else { Color::TRANSPARENT })
+                .focusable(true)
+                .on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i))
+                .child(words(
+                    *item,
+                    t::ui(),
+                    if on { t::text_strong() } else { t::idle() },
+                )),
+        );
+    }
+    well
+}
+
+fn hex_well_line() -> Color {
+    Color::srgb(0x232529)
+}
+
+// ------------------------------------------------------------- containers
+
+/// A side rail: fixed width, its own fill and a border on the inner edge.
+pub fn rail(key: &str, width: f32, left: bool) -> El {
+    let sides = if left {
+        [0.0, 1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    };
+    col()
+        .key(key.to_string())
+        .w(width)
+        .h_full()
+        .fill(t::rail())
+        .border_sides(sides, t::line())
+}
+
+/// A card: rounded, bordered, clipping its rows. Put a [`card_head`] first.
+pub fn card(key: impl Into<String>) -> El {
+    col()
+        .key(key.into())
+        .w_full()
+        .radius(t::RADIUS_CARD)
+        .clip_rounded(t::RADIUS_CARD)
+        .fill(t::card())
+        .border(1.0, t::line_card())
+}
+
+/// A card's header band: content laid out left to right.
+pub fn card_head() -> El {
+    row()
+        .w_full()
+        .h(t::CARD_HEAD_H)
+        .px(14.0)
+        .gap(10.0)
+        .items_center()
+        .fill(t::card_head())
+        .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
+}
+
+/// A floating surface: popovers, the selection toolbar, previews. Position
+/// it with `.anchored(…)` or `.absolute(…)`.
+pub fn floating(key: impl Into<String>) -> El {
+    col()
+        .key(key.into())
+        .radius(t::RADIUS_POPOVER)
+        .fill(t::popover())
+        .border(1.0, t::line_float())
+        .shadow(20.0, 48.0, Color::BLACK.alpha(0.6))
+}
+
+/// A two-column `term  value` grid, as the popovers and detail rails use.
+pub fn facts(rows: &[(&str, El)], term_w: f32) -> El {
+    let mut c = col().w_full().gap(5.0);
+    for (term, value) in rows {
+        c = c.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(el().w(term_w).child(muted(*term)))
+                .child(value.clone().grow(1.0).min_w(0.0)),
+        );
+    }
+    c
+}
+
+/// A git command the way the design shows one: mono, in a well, with Copy.
+pub fn command(key: &str, cmd: &str) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .gap(8.0)
+        .px(9.0)
+        .py(7.0)
+        .items_center()
+        .radius(7.0)
+        .fill(t::titlebar())
+        .child(words(cmd, t::mono_small(), t::text()).grow(1.0).truncate())
+        .child(Button::new(format!("{key}-copy"), "Copy").small().build())
+}
+
+// -------------------------------------------------------------- diff lines
+
+/// What a diff line is, for its colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Context,
+    Added,
+    Removed,
+    /// The `⋯ 76 lines` fold between hunks.
+    Fold,
+}
+
+/// One diff line on the design's grid: old number, new number, sign, text.
+/// `selected` draws the blue bar the selection toolbar hangs from.
+pub fn diff_line(
+    old: Option<u32>,
+    new: Option<u32>,
+    kind: Line,
+    content: &str,
+    selected: bool,
+) -> El {
+    let num = |n: Option<u32>| {
+        el().w(44.0).pr(10.0).justify_end().child(words(
+            n.map(|n| n.to_string()).unwrap_or_default(),
+            t::code(),
+            t::faint(),
+        ))
+    };
+    let (fill, sign, sign_c) = match kind {
+        Line::Added => (Some(add_fill()), "+", t::good()),
+        Line::Removed => (Some(del_fill()), "−", t::bad()),
+        Line::Context | Line::Fold => (None, "", t::text_soft()),
+    };
+    let text_c = if kind == Line::Fold {
+        t::muted()
+    } else {
+        t::text_soft()
+    };
+    let mut line = row()
+        .w_full()
+        .h(t::LINE_H)
+        .items_center()
+        .child(num(old))
+        .child(num(new))
+        .child(el().w(18.0).child(words(sign, t::code(), sign_c)))
+        .child(
+            words(content, t::code(), text_c)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if let Some(fill) = fill {
+        line = line.fill(fill);
+    }
+    if selected {
+        line = line
+            .fill(t::selected())
+            .border_sides([0.0, 0.0, 0.0, 3.0], t::selected_bar());
+    }
+    line
+}
+
+fn add_fill() -> Color {
+    Color::srgb(0x13281f)
+}
+
+fn del_fill() -> Color {
+    Color::srgb(0x2c1719)
+}
+
+// ------------------------------------------------------------------- icons
+
+/// The branch-map glyph in the title bar.
+pub static ICON_MAP: Icon = Icon::svg(
+    "gitten-map",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="3.5" cy="8" r="1.6"/><circle cx="12.5" cy="3.5" r="1.6"/><circle cx="12.5" cy="12.5" r="1.6"/><path d="M5 8h3c2 0 2-4.5 3-4.5M8 8c2 0 2 4.5 3 4.5"/></svg>"#,
+);
+
+/// The operations (history clock) glyph in the title bar.
+pub static ICON_OPERATIONS: Icon = Icon::svg(
+    "gitten-operations",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.2h2.2M8 5v3.2l2 1.3"/></svg>"#,
+);
+
+/// The moved-block arrows on a diff card.
+pub static ICON_MOVED: Icon = Icon::svg(
+    "gitten-moved",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h9l-3-3M14 11H5l3 3"/></svg>"#,
+);

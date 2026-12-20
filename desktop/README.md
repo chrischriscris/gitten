@@ -1,0 +1,75 @@
+# gitten-desktop
+
+The desktop window on [Rune](https://github.com/anomalyco/rune), built to the
+v3 design ("gitten v3 — a workbench, not a reader"). It replaces the GPUI
+window in `gui/` screen by screen; until it does, `gui/` keeps shipping.
+
+Its own Cargo workspace with its own `rust-toolchain.toml` (Rune pins a newer
+Rust than GPUI), over the shared crates `core/`, `git/` and `app/` by path.
+
+## Build, run, check
+
+```sh
+cd desktop
+cargo build                                   # first build ~3 min, then seconds
+./target/debug/gitten-desktop --repo .. --screen history   # a real window: ask first
+scripts/shot.sh changes                        # headless: shots/changes.png + .json
+scripts/shot.sh review --repo ~/Projects/git   # any repository
+scripts/shot.sh my-step --script steps.json    # drive it: presses, keys, typing
+```
+
+Never open a window to check your work: `scripts/shot.sh` is the check.
+`shots/NAME.json` is the element tree (every keyed element's rect, fill and
+text); assert on it. `--script` takes Rune's script format, e.g.
+
+```json
+[{"t": 0.05, "type": "tap", "key": "file-unstaged-src/main.rs"},
+ {"t": 0.20, "type": "key", "name": " "}]
+```
+
+## How a screen is built
+
+- **`src/tokens.rs` is the only place a colour, size or font is written.**
+  A screen never writes `Color::srgb(…)`, a radius or a font size. Missing
+  one? Say so in your report and use the nearest token.
+- **`src/ui.rs` is the only place a look is defined.** Buttons, tags, chips,
+  cards, rails, segmented controls, keycaps, diff lines, popovers. A screen
+  composes these. A new kind of element goes in your screen file as a
+  private `fn`, and your report names it so it can move into `ui.rs`.
+- **`src/screens/changes.rs` is the reference.** Copy its shape: a `strip`
+  that chains onto `shell::strip`, a `body` of rails and cards, stable keys
+  (`file-unstaged-src/main.rs`, `op-3`, `branch-agent/x`) so a script can
+  press them.
+- **Each screen owns its state.** `screens/NAME.rs` has a `Model` (held as
+  `State.NAME`) and a `poll`. Add fields to your `Model`, never to `State`.
+- **The UI thread never waits on git.** Read with `s.spawn_read(|repo| …)`,
+  keep the `Receiver` in your `Model`, drain it in your `poll`.
+  `gitten_git::Repo` has the reads (`log_at`, `reflog`, `branches`,
+  `remote_branches`, `pairs*`, `head`, `status`…); `gitten_app::refresh::load`
+  has the prepared ones.
+- **Writes go through the shared verbs.** `gitten_app::dispatch::dispatch(s,
+  "files.stage")` or `gitten_app::act::*`, as `changes.rs` does. Never spawn
+  `git` for a write from a screen.
+- **Copy is nouns, states and counts.** `3 commits · 12 files`, `rebase
+  stopped 2 of 3`, `unreviewed`. Never a sentence in the chrome, never
+  "Oops", never "Looks good!". `1 file`, `2 files`: count the plural.
+- **The window is a desktop app.** Mouse first: everything is pressable and
+  hoverable; keys are for what you do often and are shown as keycaps.
+- **Rune's API**: `~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/0e644dd/docs/api-index.md`
+  lists every `El`, `Cx`, `Tx` and `App` method. Grep it before guessing a
+  name. There is no `.p()` or `.m()`: use `.px().py()` and `.mx().my()`.
+
+## Screens and their tasks
+
+Each task is one file (`src/screens/NAME.rs`) plus, when the data is not
+there yet, a read in `gitten-app`. The design boards are described in each
+task; match them.
+
+| screen | file | state |
+|---|---|---|
+| Changes | `changes.rs` | files, diff, one draft commit; reference |
+| History | `history.rs` | task 1 |
+| Operations | `operations.rs` | task 2 |
+| Map | `map.rs` | task 3 |
+| Review | `review.rs` | task 4 |
+| Push / Pull previews | `changes.rs` strip | task 5 |

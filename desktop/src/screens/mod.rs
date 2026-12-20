@@ -1,0 +1,45 @@
+//! One module per screen of the design. Each answers two questions for the
+//! shell: what its strip carries (`None` for a screen with no strip), and
+//! its body. A screen draws from `State` and the shared models only; what it
+//! needs to compute that a second client would also need belongs in
+//! `gitten-app` or `gitten-core`, not here.
+
+use rune::El;
+
+use crate::state::{Screen, State};
+
+pub mod changes;
+pub mod history;
+pub mod map;
+pub mod operations;
+pub mod review;
+
+/// Every frame, each screen folds in its own background answers. True
+/// while one is still waiting.
+pub fn poll(s: &mut State) -> bool {
+    let a = history::poll(s);
+    let b = review::poll(s);
+    let c = map::poll(s);
+    let d = operations::poll(s);
+    a || b || c || d
+}
+
+pub fn strip(s: &State) -> Option<El> {
+    match s.screen {
+        Screen::Changes => Some(changes::strip(s)),
+        Screen::Review => Some(review::strip(s)),
+        Screen::History => Some(history::strip(s)),
+        Screen::Map => None,
+        Screen::Operations => None,
+    }
+}
+
+pub fn body(s: &State) -> El {
+    match s.screen {
+        Screen::Changes => changes::body(s),
+        Screen::Review => review::body(s),
+        Screen::History => history::body(s),
+        Screen::Map => map::body(s),
+        Screen::Operations => operations::body(s),
+    }
+}
