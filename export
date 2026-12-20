@@ -14,6 +14,11 @@
 #                    dispatcher's `app` launches the bundle's binary, so
 #                    the Dock, ⌘-Tab and Finder show the real icon instead
 #                    of the generic exec one a bare binary gets
+#   .desktop + icons (Linux only) dev.gitten.desktop into the XDG data dir
+#                    (default ~/.local/share), so app launchers show the
+#                    window with its icon, exactly as Gitten.app does on
+#                    macOS; needs rsvg-convert or node+sharp to render the
+#                    icons, and says so (skipping just that step) without one
 #
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -44,7 +49,8 @@ Usage: ./export [options]
 
 Compiles production binaries in release mode (without debug stats overlay)
 and installs gitten, gitten-tui and gitten-desktop into your PATH, plus
-Gitten.app into --app-dir on macOS.
+Gitten.app into --app-dir on macOS, or a .desktop launcher and hicolor
+icons into the XDG data dir on Linux.
 
 Options:
   --bin-dir DIR   Directory for command launchers (default: ~/.local/bin or ~/.cargo/bin or ~/bin)
@@ -79,13 +85,18 @@ fi
 
 mkdir -p "$BIN_DIR"
 
-# The .app bundle is a macOS fact (desktop/scripts/bundle.sh says so too);
-# off macOS ./export installs exactly what it always has.
+# The .app bundle is a macOS fact (desktop/scripts/bundle.sh says so too),
+# and the .desktop launcher is the Linux fact in its place; off both,
+# ./export installs the binaries and the dispatcher only.
 IS_DARWIN=0
 [ "$(uname -s)" = Darwin ] && IS_DARWIN=1
+IS_LINUX=0
+[ "$(uname -s)" = Linux ] && IS_LINUX=1
 APP_DIR="${APP_DIR:-$HOME/Applications}"
 APP_BUNDLE="$APP_DIR/Gitten.app"
 HAS_APP=0
+HAS_DESKTOP=0
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 bold "── building production binaries (release mode, no stats) ──"
 
@@ -129,150 +140,38 @@ else
   dim "(no Gitten.app off macOS)"
 fi
 
-# 4. Install gitten unified launcher script
-dim "Installing gitten dispatcher to $BIN_DIR/gitten..."
-cat > "$BIN_DIR/gitten" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-# Production default: no stats readout overlay
-export GITTEN_STATS="${GITTEN_STATS:-0}"
-
-# Where ./export installed Gitten.app (empty when it installed none, e.g.
-# off macOS). GITTEN_APP_BUNDLE overrides it: point it at a bundle moved
-# by hand and `gitten app` launches that one instead.
-GITTEN_APP_BUNDLE="${GITTEN_APP_BUNDLE:-__GITTEN_APP_BUNDLE__}"
-
-usage() {
-  cat <<'HELP'
-gitten — a git client
-
-Usage:
-  gitten [PATH] [--screen NAME]            the desktop window (default)
-  gitten app|desktop|window [PATH]         the desktop window, detached
-  gitten tui [commits|diff] [args...]      the terminal client
-  gitten [commits|diff|config] [args...]   the terminal client
-
-Direct commands:
-  gitten-desktop commits [PATH] [LIMIT]   the desktop window
-  gitten-tui     [commits|diff] [args...]   the terminal client
-
-Commands & Views:
-  commits [REPO] [LIMIT]      history graph      (default: . , 5000)
-  diff    [REPO] [REVSPEC]    a diff             (default: . , working tree)
-  diff    --patch FILE        review a patch     (--patch - or diff - = stdin)
-  config                      print theme and font as TOML
-
-Options:
-  --help, -h                  show this help message
-
-From 'gitten' and 'gitten app' the window opens detached, so the terminal
-comes straight back. GITTEN_DEFAULT_CLIENT=tui|desktop overrides the default
-for a bare 'gitten' or 'gitten PATH'; 'commits', 'diff' and 'config' always
-mean the terminal.
-
-Run 'gitten tui --help' for client-specific options.
-HELP
-  exit "${1:-0}"
-}
-
-# The window, detached: the terminal comes straight back, like `code .`.
-# REPO resolves to an absolute path (default `.`), with `.`/`..` folded by
-# the cd that proves it exists.
-launch_desktop() {
-  local repo=$1
-  shift
-  case "$repo" in
-    /*) ;;
-    *) repo="$PWD/$repo" ;;
-  esac
-  if [ ! -d "$repo" ]; then
-    echo "gitten: no such directory: $repo" >&2
-    return 1
-  fi
-  repo=$(cd "$repo" && pwd)
-  # From inside the bundle when there is one: that is what puts the real
-  # icon in the Dock instead of the generic exec one. The binary in PATH
-  # is the fallback — a moved or missing bundle — and is the same binary
-  # either way. Executed directly, not via `open`: a second `gitten app`
-  # opens a second window on its repo, as it always has.
-  if [ -n "$GITTEN_APP_BUNDLE" ] && [ -x "$GITTEN_APP_BUNDLE/Contents/MacOS/gitten-desktop" ]; then
-    nohup "$GITTEN_APP_BUNDLE/Contents/MacOS/gitten-desktop" commits "$repo" "$@" >/dev/null 2>&1 &
+# 3c. On Linux, the .desktop launcher is Gitten.app's counterpart: the same
+# window, with its icon in the app launcher instead of generic-exec. The
+# icons are rendered by desktop/scripts/linux-icons.sh (rsvg-convert or
+# node+sharp); without a rasteriser only this step is skipped — the
+# binaries above are the install either way. Exec is rewritten to the
+# absolute binary, so the launcher works even when BIN_DIR is not on the
+# desktop session's PATH (the tarball's install.sh does the same thing).
+if [ "$IS_LINUX" = 1 ]; then
+  dim "Installing dev.gitten.desktop launcher to $DATA_DIR/applications..."
+  if "$PWD/desktop/scripts/linux-icons.sh" "$DATA_DIR/icons/hicolor"; then
+    mkdir -p "$DATA_DIR/applications"
+    sed "s|^Exec=gitten-desktop|Exec=$BIN_DIR/gitten-desktop|" \
+      "$PWD/desktop/assets/gitten.desktop" > "$DATA_DIR/applications/.dev.gitten.desktop.desktop.tmp"
+    mv "$DATA_DIR/applications/.dev.gitten.desktop.desktop.tmp" \
+       "$DATA_DIR/applications/dev.gitten.desktop.desktop"
+    chmod 644 "$DATA_DIR/applications/dev.gitten.desktop.desktop"
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -qt "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA_DIR/applications" >/dev/null 2>&1 || true
+    HAS_DESKTOP=1
   else
-    nohup gitten-desktop commits "$repo" "$@" >/dev/null 2>&1 &
+    red "no SVG rasteriser (rsvg-convert or node with sharp) — skipping the .desktop launcher and icons"
+    red "install librsvg2-bin and re-run ./export for them; the commands above are installed either way"
   fi
-}
+fi
 
-CLIENT=""
-case "${1:-}" in
-  tui|terminal)
-    CLIENT="tui"
-    shift
-    ;;
-  app|desktop|window)
-    CLIENT="desktop"
-    shift
-    ;;
-  -h|--help|help)
-    usage 0
-    ;;
-  commits|diff|config)
-    # The view words have always meant the terminal. The window becoming
-    # the default must not quietly take them away from anyone scripting
-    # `gitten diff .`.
-    CLIENT="tui"
-    ;;
-  *)
-    # No client word: the window, unless GITTEN_DEFAULT_CLIENT names one.
-    # Only a bare `gitten` or a `gitten PATH` naming an existing directory
-    # means the window on its own; anything else keeps the terminal
-    # (and its help) it had before.
-    if [ -n "${GITTEN_DEFAULT_CLIENT:-}" ]; then
-      case "$GITTEN_DEFAULT_CLIENT" in
-        tui|terminal) CLIENT="tui" ;;
-        app|desktop|window) CLIENT="desktop" ;;
-        *) CLIENT="$GITTEN_DEFAULT_CLIENT" ;;
-      esac
-    elif [ -z "${1:-}" ] || [ -d "${1:-}" ]; then
-      CLIENT="desktop"
-    else
-      CLIENT="tui"
-    fi
-    ;;
-esac
-
-case "$CLIENT" in
-  tui)
-    exec gitten-tui "$@"
-    ;;
-  desktop)
-    # The first bare word is the repository (default `.`); the rest -- a
-    # LIMIT, --screen NAME -- passes through to the window.
-    repo=""
-    rest=()
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --screen|--script|--snap|--tree|--scene|--scale)
-          if [ $# -ge 2 ]; then rest+=("$1" "$2"); shift 2; else rest+=("$1"); shift; fi
-          ;;
-        --screen=*)
-          rest+=("$1"); shift ;;
-        -*)
-          rest+=("$1"); shift ;;
-        *)
-          if [ -z "$repo" ]; then repo=$1; else rest+=("$1"); fi
-          shift ;;
-      esac
-    done
-    launch_desktop "${repo:-.}" "${rest[@]}"
-    ;;
-  *)
-    echo "gitten: unknown client '$CLIENT'" >&2
-    exit 1
-    ;;
-esac
-EOF
-chmod 755 "$BIN_DIR/gitten"
+# 4. Install gitten unified launcher script. It lives in
+# scripts/gitten-dispatcher — the one template ./export and
+# desktop/scripts/package-linux.sh both install (the latter with the
+# bundle placeholder emptied) — so the copy in PATH and the copy in a
+# release tarball cannot drift into two different launchers.
+dim "Installing gitten dispatcher to $BIN_DIR/gitten..."
+install -m 755 "$PWD/scripts/gitten-dispatcher" "$BIN_DIR/gitten"
 
 # Bake this install's bundle path into the dispatcher (the placeholder in
 # the heredoc above), or an empty default when no bundle was installed.
@@ -292,6 +191,9 @@ echo "  • gitten-desktop   -> desktop window"
 echo "  • gitten-tui       -> terminal client"
 if [ "$HAS_APP" = 1 ]; then
   echo "  • Gitten.app       -> $APP_BUNDLE (the window, with its icon)"
+fi
+if [ "$HAS_DESKTOP" = 1 ]; then
+  echo "  • dev.gitten.desktop -> $DATA_DIR/applications/dev.gitten.desktop.desktop (the window, with its icon)"
 fi
 echo
 case ":$PATH:" in
