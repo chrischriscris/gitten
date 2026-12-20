@@ -6,22 +6,25 @@
 //! keyed by patch-id so it survives a rebase, and the AI summary and claims
 //! slot into the `In view` block.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::refresh::{self, Reload, Reloaded};
+use gitten_core::FileDiff;
 use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
+use gitten_core::prepared::Prepared;
 use gitten_core::refs::HeadState;
 use gitten_core::review::{self, By, Group, GroupKey, HunkId, HunkItem, Kind};
 use gitten_core::source::DiffSource;
-use gitten_core::{FileDiff, LineKind};
+use gitten_core::theme::Theme;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text_input};
 
+use crate::diff;
 use crate::shell;
 use crate::state::{Screen, State};
 use crate::tokens as t;
-use crate::ui::{self, Button, Line, Tone};
+use crate::ui::{self, Button, Tone};
 
 /// The left rail's width on this screen.
 const LEFT_W: f32 = 286.0;
@@ -61,6 +64,9 @@ impl Target {
 struct Loaded {
     trunk: String,
     files: Vec<FileDiff>,
+    /// The same files through core's syntax and intraline passes, made on
+    /// the worker.
+    prepared: Prepared,
     commits: usize,
 }
 
@@ -85,11 +91,30 @@ pub struct Model {
     comments: Vec<Comment>,
     comment: TextEdit,
     target: Target,
+    /// What the cards draw: the loaded files coloured by the theme, and
+    /// where each hunk sits in them.
+    painted: Vec<diff::File>,
+    painted_at: HashMap<HunkId, (usize, usize)>,
 }
 
 impl Model {
-    fn apply(&mut self, loaded: Loaded) {
+    fn apply(&mut self, loaded: Loaded, theme: &Theme) {
         self.trunk = loaded.trunk;
+        self.painted = diff::paint(&loaded.prepared, theme);
+        self.painted_at = loaded
+            .files
+            .iter()
+            .enumerate()
+            .flat_map(|(f, file)| {
+                file.hunks.iter().enumerate().map(move |(h, hunk)| {
+                    let id = HunkId {
+                        path: file.path.clone(),
+                        header: hunk.header.clone(),
+                    };
+                    (id, (f, h))
+                })
+            })
+            .collect();
         self.files = loaded.files;
         self.commits = loaded.commits;
         self.loaded = true;
@@ -269,7 +294,7 @@ pub fn poll(s: &mut State) -> bool {
     if let Some(answer) = answer {
         s.review.rx = None;
         if let Some(loaded) = answer {
-            s.review.apply(loaded);
+            s.review.apply(loaded, &s.host.theme);
         }
         s.review.loaded_head = s.review.requested_head.take();
         changed = true;
@@ -310,9 +335,11 @@ fn load_review(repo: &dyn gitten_git::Repo, host: &Host, trunk: String) -> Loade
         .ahead_behind(trunk.as_bytes(), b"HEAD")
         .map(|(ahead, _)| ahead as usize)
         .unwrap_or(0);
+    let prepared = diff::prepare(&files, host);
     Loaded {
         trunk,
         files,
+        prepared,
         commits,
     }
 }
@@ -737,16 +764,16 @@ fn main_pane(s: &State) -> El {
             .child(ui::muted(format!("no changes against {}", m.trunk_name())));
     } else if let Some(group) = m.group() {
         for item in &group.items {
-            main = main.child(hunk_card(m, item));
+            main = main.child(hunk_card(m, item, &s.host.theme));
         }
     }
     main.scroll(Default::default())
 }
 
-fn hunk_card(m: &Model, item: &HunkItem) -> El {
+fn hunk_card(m: &Model, item: &HunkItem, theme: &Theme) -> El {
     let reviewed = m.reviewed.contains(&item.id);
     if item.kind == Kind::Moved {
-        return moved_card(m, item, reviewed);
+        return moved_card(m, item, reviewed, theme);
     }
     let mut card = ui::card(format!("hunk-{}", item.index)).child(
         ui::card_head()
@@ -761,25 +788,12 @@ fn hunk_card(m: &Model, item: &HunkItem) -> El {
             .child(reviewed_button(item, reviewed)),
     );
     if !reviewed {
-        for line in &item.lines {
-            let kind = match line.kind {
-                LineKind::Context => Line::Context,
-                LineKind::Added => Line::Added,
-                LineKind::Removed => Line::Removed,
-            };
-            card = card.child(ui::diff_line(
-                line.old_no,
-                line.new_no,
-                kind,
-                &line.text,
-                false,
-            ));
-        }
+        card = card.children(painted_lines(m, item, theme));
     }
     card
 }
 
-fn moved_card(m: &Model, item: &HunkItem, reviewed: bool) -> El {
+fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, theme: &Theme) -> El {
     let expanded = m.shown.contains(&item.id) && !reviewed;
     let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
@@ -815,22 +829,21 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool) -> El {
         .child(reviewed_button(item, reviewed));
     let mut card = ui::card(format!("hunk-{}", item.index)).child(head);
     if expanded {
-        for line in &item.lines {
-            let kind = match line.kind {
-                LineKind::Context => Line::Context,
-                LineKind::Added => Line::Added,
-                LineKind::Removed => Line::Removed,
-            };
-            card = card.child(ui::diff_line(
-                line.old_no,
-                line.new_no,
-                kind,
-                &line.text,
-                false,
-            ));
-        }
+        card = card.children(painted_lines(m, item, theme));
     }
     card
+}
+
+/// A hunk's rows, coloured: the painted lines of the hunk `item` names.
+fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme) -> Vec<El> {
+    let Some(&(f, h)) = m.painted_at.get(&item.id) else {
+        return Vec::new();
+    };
+    m.painted[f].hunks[h]
+        .lines
+        .iter()
+        .map(|line| diff::line(line, theme, false))
+        .collect()
 }
 
 fn reviewed_button(item: &HunkItem, reviewed: bool) -> El {
