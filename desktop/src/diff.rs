@@ -11,6 +11,8 @@
 //! The colouring is done once, when a diff lands (`paint`), not per frame:
 //! a row on screen is a refcount bump on text and spans that already exist.
 
+use gitten_core::markdown::{Bar, DocRow, Document, Furniture, Layout};
+use gitten_core::wrap::Word;
 use std::rc::Rc;
 
 use gitten_core::host::Host;
@@ -40,20 +42,28 @@ pub struct File {
     pub dels: usize,
     pub moved: usize,
     pub hunks: Vec<Hunk>,
+    document: Option<Document>,
 }
 
 pub struct Hunk {
     pub header: String,
-    pub lines: Vec<Line>,
+    source: Vec<Line>,
+    rendered: Vec<Line>,
+    pub rendering: bool,
+    height: f32,
 }
 
 /// One row's worth of drawing, resolved against the theme.
 pub struct Line {
     pub kind: LineKind,
     pub moved: bool,
-    pub old_no: Option<u32>,
-    pub new_no: Option<u32>,
+    old_no: Option<Rc<str>>,
+    new_no: Option<Rc<str>>,
     text: Rc<str>,
+    furniture: Furniture,
+    continuation: bool,
+    rule_after: bool,
+    style: rune::tok::TextStyle,
     spans: Rc<[Span]>,
     /// The row's background; `None` on a context row, which shows the card.
     fill: Option<Color>,
@@ -63,7 +73,7 @@ pub struct Line {
 
 /// Colours a prepared diff with `theme`. On the UI thread, once per diff
 /// and theme: `Rc` text and spans are what make a row free to redraw.
-pub fn paint(prepared: &Prepared, theme: &Theme) -> Vec<File> {
+pub fn paint(prepared: &Prepared, theme: &Theme, width: f32) -> Vec<File> {
     let mut buf: Vec<Run> = Vec::new();
     prepared
         .files
@@ -75,7 +85,16 @@ pub fn paint(prepared: &Prepared, theme: &Theme) -> Vec<File> {
                 .flat_map(|h| &h.lines)
                 .filter(|l| l.moved && l.kind != LineKind::Context)
                 .count();
-            File {
+            let markdown = matches!(
+                file.path.rsplit_once('.').map(|(_, ext)| ext),
+                Some("md" | "markdown" | "mdx")
+            );
+            let mut painted = File {
+                document: markdown.then(|| {
+                    let mut doc = Document::new(Layout::monospaced());
+                    doc.push(file.clone());
+                    doc
+                }),
                 path: file.path.clone(),
                 adds: file.adds,
                 dels: file.dels,
@@ -85,36 +104,123 @@ pub fn paint(prepared: &Prepared, theme: &Theme) -> Vec<File> {
                     .iter()
                     .map(|hunk| Hunk {
                         header: hunk.header.clone(),
-                        lines: hunk
+                        rendered: Vec::new(),
+                        rendering: markdown,
+                        height: 0.,
+                        source: hunk
                             .lines
                             .iter()
-                            .map(|line| paint_line(line, theme, &mut buf))
+                            .map(|line| paint_line(line, theme, &mut buf, None))
                             .collect(),
                     })
                     .collect(),
-            }
+            };
+            painted.reflow(width, theme);
+            painted
         })
         .collect()
 }
 
-fn paint_line(line: &prepared::Line, theme: &Theme, buf: &mut Vec<Run>) -> Line {
+impl Hunk {
+    pub fn lines(&self) -> &[Line] {
+        if self.rendering {
+            &self.rendered
+        } else {
+            &self.source
+        }
+    }
+    pub fn height(&self) -> f32 {
+        if self.rendering {
+            self.height
+        } else {
+            self.source.len() as f32 * t::LINE_H
+        }
+    }
+}
+impl File {
+    pub fn markdown(&self) -> bool {
+        self.document.is_some()
+    }
+    pub fn reflow(&mut self, width: f32, theme: &Theme) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        // A worker may finish before the first layout callback. Avoid
+        // materializing a visual row per character while width is unknown.
+        if width <= 0. {
+            return;
+        }
+        if !doc.reflow(
+            &|block| {
+                let f = block.furniture();
+                ((width - t::MD_GUTTER - t::md_indent(f) - t::MD_STEP)
+                    / t::md_cell(t::md_style(f).size))
+                .max(1.) as usize
+            },
+            &Word,
+        ) {
+            return;
+        }
+        let mut buf = Vec::new();
+        let mut index = 1;
+        for h in &mut self.hunks {
+            index += 1; // hunk header
+            h.rendered.clear();
+            h.height = 0.;
+            for _ in &h.source {
+                let Some(DocRow::Line { line, .. }) = doc.row(index) else {
+                    unreachable!()
+                };
+                for seg in 0..doc.rows(index) {
+                    let row = paint_line(line, theme, &mut buf, Some((doc, index, seg)));
+                    h.height += row.style.line_height;
+                    h.rendered.push(row);
+                }
+                index += 1;
+            }
+        }
+    }
+}
+
+fn paint_line(
+    line: &prepared::Line,
+    theme: &Theme,
+    buf: &mut Vec<Run>,
+    segment: Option<(&Document, usize, usize)>,
+) -> Line {
     let (surface, _) = surfaces(line.kind, line.moved);
     let (_, plain, _) = theme.diff.line_colors(line.kind, line.moved);
-    runs::runs(
-        0..line.text.len(),
-        &line.tokens,
-        &line.spans,
-        line.kind,
-        line.moved,
-        buf,
-    );
+    let (text, at, tokens, spans, furniture, continuation, rule_after) = match segment {
+        Some((doc, i, seg)) => (
+            doc.text(i).unwrap(),
+            doc.range(i, seg),
+            doc.tokens(i),
+            doc.spans(i),
+            doc.block(i).unwrap().furniture(),
+            seg > 0,
+            doc.rule_after(i, seg),
+        ),
+        None => (
+            line.text.as_ref(),
+            0..line.text.len(),
+            line.tokens.as_ref(),
+            line.spans.as_ref(),
+            Furniture::default(),
+            false,
+            false,
+        ),
+    };
+    runs::runs(at.clone(), tokens, spans, line.kind, line.moved, buf);
     let spans: Vec<Span> = buf
         .iter()
         .map(|r| {
             let style = r.kind.map(|k| theme.syntax_on(k, r.surface));
-            let mut span =
-                Span::new(r.at.start, r.at.end).color(color(style.map_or(plain, |s| s.fg)));
-            if style.is_some_and(|s| s.bold) {
+            let mut span = Span::new(r.at.start - at.start, r.at.end - at.start)
+                .color(color(style.map_or(plain, |s| s.fg)));
+            if furniture.heading.is_some()
+                || r.kind == Some(gitten_core::syntax::Kind::Strong)
+                || style.is_some_and(|s| s.bold)
+            {
                 span = span.bold();
             }
             if style.is_some_and(|s| s.italic) {
@@ -129,9 +235,23 @@ fn paint_line(line: &prepared::Line, theme: &Theme, buf: &mut Vec<Run>) -> Line 
     Line {
         kind: line.kind,
         moved: line.moved,
-        old_no: line.old_no,
-        new_no: line.new_no,
-        text: Rc::from(&*line.text),
+        old_no: line
+            .old_no
+            .filter(|_| !continuation)
+            .map(|n| Rc::from(n.to_string())),
+        new_no: line
+            .new_no
+            .filter(|_| !continuation)
+            .map(|n| Rc::from(n.to_string())),
+        text: Rc::from(&text[at]),
+        furniture,
+        continuation,
+        rule_after,
+        style: if segment.is_some() {
+            t::md_style(furniture)
+        } else {
+            t::code()
+        },
         spans: spans.into(),
         fill: (line.kind != LineKind::Context).then(|| color(theme.background(surface))),
         gutter: color(theme.gutter_on(surface)),
@@ -154,28 +274,53 @@ fn sign(kind: LineKind, theme: &Theme) -> (&'static str, Color) {
 /// One diff row on the design's grid: old number, new number, sign, text.
 /// `selected` draws the bar the selection toolbar hangs from.
 pub fn line(l: &Line, theme: &Theme, selected: bool) -> El {
-    let num = |n: Option<u32>| {
-        el().w(44.0).pr(10.0).justify_end().child(ui::words(
-            n.map(|n| n.to_string()).unwrap_or_default(),
-            t::code(),
-            l.gutter,
-        ))
+    let num = |n: &Option<Rc<str>>| {
+        el().w(44.0).pr(10.0).justify_end().children(
+            n.as_ref()
+                .map(|n| rune::text(n.clone()).font(t::code()).color(l.gutter)),
+        )
     };
     let (glyph, ink) = sign(l.kind, theme);
+    let f = l.furniture;
+    let mut content = row().grow(1.).min_w(0.).h_full().items_center();
+    let indent = t::md_indent(f);
+    if indent > 0. {
+        let mut slot = el().w(indent).h_full().items_center().justify_center();
+        if f.bullet && !l.continuation {
+            slot = slot.child(rune::text("•").font(t::code()).color(t::muted()));
+        }
+        if f.bar.is_some() {
+            slot = slot.border_sides([0., 0., 0., t::MD_BAR], t::accent());
+        }
+        content = content.child(slot);
+    }
+    if f.bar == Some(Bar::Code) && l.fill.is_none() {
+        content = content.fill(t::md_fill());
+    }
+    let mut body = rich_shared(l.text.clone(), l.spans.clone())
+        .font(l.style)
+        .min_w(0.)
+        .truncate();
+    if l.rule_after || f.rule {
+        body = body.border_sides([0., 0., 1., 0.], t::line());
+    }
+    if f.rule {
+        body = body.grow(1.);
+    }
     let mut row = row()
         .w_full()
-        .h(t::LINE_H)
+        .h(l.style.line_height)
         .items_center()
-        .child(num(l.old_no))
-        .child(num(l.new_no))
-        .child(el().w(18.0).child(ui::words(glyph, t::code(), ink)))
+        .child(num(&l.old_no))
+        .child(num(&l.new_no))
         .child(
-            rich_shared(l.text.clone(), l.spans.clone())
-                .font(t::code())
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
+            el().w(18.).child(
+                rune::text(if l.continuation { "" } else { glyph })
+                    .font(t::code())
+                    .color(ink),
+            ),
+        )
+        .child(content.child(body));
     if let Some(fill) = l.fill {
         row = row.fill(fill);
     }
@@ -196,4 +341,32 @@ pub fn fold(text: &str, theme: &Theme) -> El {
             .min_w(0.0)
             .truncate(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn markdown_height_tracks_the_painted_segments_and_source_switch() {
+        let files = gitten_core::parse_unified_diff(
+            "diff --git a/a.md b/a.md\n@@ -0,0 +1,2 @@\n+## A **change**\n+- a long list item with enough words to wrap at a narrow width\n",
+        );
+        let host = Host::new();
+        let mut painted = paint(&prepare(&files, &host), &host.theme, 800.);
+        let file = &mut painted[0];
+        let wide = file.hunks[0].height();
+        assert_eq!(&*file.hunks[0].lines()[0].text, "A change");
+        assert!(wide > 2. * t::LINE_H);
+        file.reflow(290., &host.theme);
+        let h = &mut file.hunks[0];
+        assert!(h.height() > wide);
+        assert_eq!(
+            h.height(),
+            h.lines().iter().map(|l| l.style.line_height).sum::<f32>()
+        );
+        assert!(h.lines().last().unwrap().new_no.is_none());
+        h.rendering = false;
+        assert_eq!(h.height(), 2. * t::LINE_H);
+        assert_eq!(&*h.lines()[0].text, "## A **change**");
+    }
 }

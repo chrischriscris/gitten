@@ -218,6 +218,18 @@ pub fn lay_out_tables(lines: &mut [Line], layout: &Layout) -> (Vec<Block>, Table
     for_each_side(&kinds, |rows| {
         let mut fence: Option<&'static str> = None;
         let mut prev: Option<(usize, Block)> = None;
+        // A closing YAML delimiter after a field is not a setext underline.
+        let first = &lines[rows[0]];
+        let front_end = if first.text.as_ref() == "---"
+            && (first.old_no == Some(1) || first.new_no == Some(1))
+        {
+            rows.iter()
+                .skip(1)
+                .copied()
+                .find(|&i| lines[i].text.as_ref() == "---")
+        } else {
+            None
+        };
         for &i in rows {
             let block = classify(&lines[i].text, &mut fence, prev.map(|p| p.1));
             // A setext underline is not a row of its own — it is the previous
@@ -226,7 +238,10 @@ pub fn lay_out_tables(lines: &mut [Line], layout: &Layout) -> (Vec<Block>, Table
             // describing a line that is already on screen, and drawing them
             // under a heading that is already sized like one is noise.
             if let (Block::Rule, Some((p, Block::Paragraph))) = (block, prev) {
-                if !lines[i].text.is_empty() && is_setext(lines[i].text.trim_start()) {
+                if Some(i) != front_end
+                    && !lines[i].text.is_empty()
+                    && is_setext(lines[i].text.trim_start())
+                {
                     blocks[p] = Block::Heading(if lines[i].text.trim_start().starts_with('=') {
                         1
                     } else {
@@ -2317,25 +2332,19 @@ diff --git a/d.md b/d.md
     }
 
     #[test]
-    fn markup_inside_a_heading_keeps_its_markers() {
-        // Not an oversight — a limitation inherited from the token pass, pinned
-        // here so it is a known quantity rather than a surprise. The Markdown
-        // highlighter marks a heading as one whole-line `Heading` token and never
-        // scans inside it, so the delimiters within are not located and there is
-        // nothing to cut. Locating them would mean splitting that token around
-        // them, and tokens must stay non-overlapping.
-        //
-        // Measured on both markdown fixtures: 21.3% of a programming book's
-        // headings carry inline markup and 3.4% of a technical-docs tree's, and
-        // because their heading counts are inverse both come to under half a
-        // percent of changed rows. Cheap to leave; see the decision record.
-        let (block, line) = one("## A `code` heading");
-        assert_eq!(block, Block::Heading(2));
-        assert_eq!(
-            line.text.as_ref(),
-            "A `code` heading",
-            "the hashes still go"
-        );
+    fn inline_tokens_inside_headings_and_quotes_keep_their_style() {
+        for prefix in ["## ", "> "] {
+            let (_, line) = one(&format!("{prefix}A **bold** [link](url) and `code`"));
+            assert_eq!(line.text.as_ref(), "A bold link and code");
+            assert!(line.tokens.iter().any(|t| t.kind == Kind::Strong
+                && &line.text[t.start as usize..t.end as usize] == "bold"));
+        }
+    }
+
+    #[test]
+    fn front_matter_does_not_promote_its_last_field() {
+        let (blocks, _) = run("+---\n+name: demo\n+---\n");
+        assert_eq!(blocks[1], Block::Paragraph);
     }
 
     #[test]

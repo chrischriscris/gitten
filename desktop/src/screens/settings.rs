@@ -262,6 +262,9 @@ fn apply_value(s: &mut State, id: &str, value: Value) {
     if id == "font_family" || id == "font_size" {
         crate::tokens::use_font(&s.host.font);
     }
+    if matches!(id, "theme" | "font_family" | "font_size") {
+        s.review.invalidate_paint();
+    }
     if DIFF_IDS.contains(&id) && s.diff.is_some() {
         s.diff = None;
         s.show_current_file();

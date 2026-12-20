@@ -181,15 +181,16 @@ read out of a `Vec`.
 
 ## Consequences
 
-**Inline markup inside a heading keeps its markers.** The highlighter marks a
-heading as one whole-line `Heading` token and never scans inside it, so those
-delimiters are not located and there is nothing to cut. Locating them means
-splitting that token around them, and tokens must stay sorted and
-non-overlapping. Measured on both fixtures: 21.3% of the book's headings carry
-inline markup and 3.4% of the technical-docs tree's — inverse heading counts
-landing in the same place, **under half a percent of changed rows either way**.
-That is the figure that decided it. A test pins the behaviour so it is a known
-quantity rather than a surprise.
+**Inline markup inside a heading used to keep its markers, and no longer does.**
+The highlighter marked a heading as one whole-line `Heading` token and never
+scanned inside it, so those delimiters were not located and there was nothing to
+cut. Measured on both fixtures: 21.3% of the book's headings carry inline markup
+and 3.4% of the technical-docs tree's, under half a percent of changed rows
+either way, which is why it was first left alone. The Rune window draws headings
+at real sizes, where a stray `` ` `` or `**` is much louder, so headings and block
+quotes now run the inline pass and fill only the gaps between its tokens with
+`Heading` (or `Comment`), keeping tokens sorted and non-overlapping. A test pins
+it (`inline_tokens_inside_headings_and_quotes_keep_their_style`).
 
 **Emphasis that spans a line break keeps its markers**, for the same reason and a
 better one. The highlighter matches a delimiter run within one line and leaves an

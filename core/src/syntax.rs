@@ -888,10 +888,36 @@ impl Highlighter for Markdown {
                     whole(&mut toks, Kind::Str);
                 }
                 (None, None) => {
-                    if heading_level(line).is_some() || is_setext(trimmed) {
+                    if heading_level(line).is_some() || trimmed.starts_with('>') {
+                        // Inline tokens own their bytes. Fill only the gaps with
+                        // the enclosing style so marker cuts stay unambiguous.
+                        let kind = if trimmed.starts_with('>') {
+                            Kind::Comment
+                        } else {
+                            Kind::Heading
+                        };
+                        inline(line, indent, &mut toks);
+                        let mut start = 0;
+                        for token in std::mem::take(&mut toks) {
+                            if start < token.start {
+                                toks.push(Token {
+                                    start,
+                                    end: token.start,
+                                    kind,
+                                });
+                            }
+                            start = token.end;
+                            toks.push(token);
+                        }
+                        if start < line.len() as u32 {
+                            toks.push(Token {
+                                start,
+                                end: line.len() as u32,
+                                kind,
+                            });
+                        }
+                    } else if is_setext(trimmed) {
                         whole(&mut toks, Kind::Heading);
-                    } else if trimmed.starts_with('>') {
-                        whole(&mut toks, Kind::Comment);
                     } else if is_break(trimmed) {
                         whole(&mut toks, Kind::Keyword);
                     } else {

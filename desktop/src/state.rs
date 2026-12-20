@@ -491,7 +491,7 @@ impl State {
             Reloaded::Diff { label, files } => {
                 if let Reload::Diff { source } = reload {
                     let painted = prepared
-                        .map(|p| crate::diff::paint(&p, &self.host.theme))
+                        .map(|p| crate::diff::paint(&p, &self.host.theme, self.changes.width))
                         .unwrap_or_default();
                     self.diff = Some(ShownDiff {
                         source,

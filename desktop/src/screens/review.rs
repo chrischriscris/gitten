@@ -137,6 +137,7 @@ pub struct Model {
     target: Target,
     /// What the cards draw: the loaded files coloured by the theme, and
     /// where each hunk sits in them.
+    width: f32,
     painted: Vec<diff::File>,
     painted_at: HashMap<HunkId, (usize, usize)>,
     /// Bumped whenever a card's settled height may have changed (load,
@@ -241,6 +242,10 @@ struct RailCache {
 }
 
 impl Model {
+    pub(super) fn invalidate_paint(&mut self) {
+        self.loaded = false;
+    }
+
     /// Records Reduce Motion for the mark paths; the shell calls this
     /// from the view with `Cx::is_reduced_motion()`.
     pub fn set_reduced_motion(&self, on: bool) {
@@ -266,7 +271,7 @@ impl Model {
         self.leaving = None;
         self.rise = None;
         self.trunk = loaded.trunk;
-        self.painted = diff::paint(&loaded.prepared, theme);
+        self.painted = diff::paint(&loaded.prepared, theme, self.width);
         self.painted_at = loaded
             .files
             .iter()
@@ -501,13 +506,8 @@ impl Model {
         self.group()?.items.get(self.current)
     }
 
-    /// What `item`'s card row measures at its settled height: the head
-    /// (the card's border rides inside it) plus one [`t::LINE_H`] per
-    /// painted line the body shows (none folded away), and the 12 pt gap
-    /// in its padding. Every part is a fixed token, so this is the
-    /// settled height at any window size or text scale; the virtual list
-    /// estimates its rows by it, and a mounted card's own measurement
-    /// takes over from there.
+    /// The settled head, cached visual rows and trailing gap. The same
+    /// painted rows supply both the virtual estimate and mounted layout.
     fn card_height(&self, item: &HunkItem) -> f32 {
         self.height_of(item, self.reviewed.contains(&item.id))
     }
@@ -519,8 +519,8 @@ impl Model {
         let lines = self
             .painted_at
             .get(&item.id)
-            .map(|&(f, h)| self.painted[f].hunks[h].lines.len())
-            .unwrap_or_else(|| item.lines.len());
+            .map(|&(f, h)| self.painted[f].hunks[h].height())
+            .unwrap_or_else(|| item.lines.len() as f32 * t::LINE_H);
         let (head, shown) = if item.kind == Kind::Moved {
             // `py(10)` over a small button: 44 pt of head, lines only when
             // the person opened it and it is not reviewed.
@@ -529,7 +529,7 @@ impl Model {
         } else {
             (t::CARD_HEAD_H, (!reviewed).then_some(lines))
         };
-        head + shown.map_or(0.0, |n| n as f32 * t::LINE_H) + 12.0
+        head + shown.unwrap_or_default() + 12.0
     }
 
     /// Rebuilds the cached row tops when the heights or the shown group
@@ -948,7 +948,38 @@ pub fn body(s: &State) -> El {
         .child(right_rail(s))
 }
 
+fn set_document(m: &mut Model, f: usize, h: usize, rendered: bool) {
+    m.painted[f].hunks[h].rendering = rendered;
+    m.estimates_version = m.estimates_version.wrapping_add(1);
+    m.rows_version = m.rows_version.wrapping_add(1);
+}
+
+fn presentation(m: &Model, item: &HunkItem, inert: bool) -> Option<El> {
+    let &(f, h) = m.painted_at.get(&item.id)?;
+    let file = &m.painted[f];
+    file.markdown().then(|| {
+        ui::document_switch(
+            &format!("document-{}", item.index),
+            file.hunks[h].rendering,
+            !inert,
+            move |s, on| set_document(&mut s.review, f, h, on),
+        )
+    })
+}
+
 fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::command(s, "diff", ev) == Some("document.flip")
+        && let Some(&(f, h)) = s
+            .review
+            .current_item()
+            .and_then(|i| s.review.painted_at.get(&i.id))
+        && s.review.painted[f].markdown()
+    {
+        finalize_leaving(s, tx, false);
+        let on = !s.review.painted[f].hunks[h].rendering;
+        set_document(&mut s.review, f, h, on);
+        return true;
+    }
     let Some(command) = crate::keys::command(s, "review", ev) else {
         return false;
     };
@@ -1798,6 +1829,18 @@ fn main_pane(s: &State) -> El {
     let m = &s.review;
     let mut main = col()
         .key("review-main")
+        .on_layout(|s: &mut State, r| {
+            let m = &mut s.review;
+            let width = r[2] - t::DIFF_INSET;
+            if m.width != width {
+                m.width = width;
+                for file in &mut m.painted {
+                    file.reflow(width, &s.host.theme);
+                }
+                m.estimates_version = m.estimates_version.wrapping_add(1);
+                m.rows_version = m.rows_version.wrapping_add(1);
+            }
+        })
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -2010,6 +2053,7 @@ fn hunk_card(
             .child(label)
             .child(ui::tag(item.kind.tag(), tone(item.kind)))
             .child(ui::spring())
+            .children(presentation(m, item, inert))
             .child(reviewed_button(item, reviewed, mark, inert)),
     );
     // The lines fold away rather than vanish, so the card shrinks to its
@@ -2066,6 +2110,7 @@ fn moved_card(
         .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
         .child(label)
         .child(ui::spring())
+        .children(presentation(m, item, inert))
         .child(
             Button::new(
                 format!("hunk-{}-show", item.index),
@@ -2103,7 +2148,7 @@ fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme) -> Vec<El> {
         return Vec::new();
     };
     m.painted[f].hunks[h]
-        .lines
+        .lines()
         .iter()
         .map(|line| diff::line(line, theme, false))
         .collect()

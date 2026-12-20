@@ -305,7 +305,10 @@ context and come from `bench`.
 ### What the marker removal cannot reach
 
 It removes markers the token pass located, so it inherits that pass's blind spots
-exactly. Both were counted over the changed lines of both fixtures:
+exactly. Both were counted over the changed lines of both fixtures. The heading
+row is history: headings and block quotes have run the inline pass since the Rune
+window drew headings at full size (decision 0010), so only the unpaired run is
+still a blind spot.
 
 | | rust-lang/book | a technical-docs tree |
 |---|---|---|

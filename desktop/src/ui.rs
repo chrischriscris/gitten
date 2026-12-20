@@ -769,3 +769,19 @@ pub static ICON_FILTER: Icon = Icon::svg(
     "gitten-filter",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5"/></svg>"#,
 );
+
+pub fn document_switch(
+    key: &str,
+    rendered: bool,
+    enabled: bool,
+    pick: impl Fn(&mut State, bool) + 'static,
+) -> El {
+    segmented_on(
+        key,
+        &["Source", "Rendered"],
+        usize::from(rendered),
+        enabled,
+        move |s, i| pick(s, i == 1),
+    )
+    .shrink_by(0.)
+}

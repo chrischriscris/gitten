@@ -30,6 +30,7 @@ const MAX_LINES: usize = 1500;
 #[derive(Default)]
 pub struct Model {
     stashes_collapsed: bool,
+    pub(crate) width: f32,
 }
 
 pub fn strip(s: &State) -> El {
@@ -106,6 +107,19 @@ pub fn strip(s: &State) -> El {
 pub fn body(s: &State) -> El {
     row()
         .key("changes")
+        .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if crate::keys::command(s, "diff", ev) == Some("document.flip")
+                && let Some(file) = s.diff.as_mut().and_then(|d| d.painted.first_mut())
+                && file.markdown()
+            {
+                let on = !file.hunks.first().is_some_and(|h| h.rendering);
+                for h in &mut file.hunks {
+                    h.rendering = on;
+                }
+                return true;
+            }
+            false
+        })
         .w_full()
         .h_full()
         .child(files_rail(s))
@@ -322,6 +336,17 @@ fn files_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 fn diff_pane(s: &State) -> El {
     let mut main = col()
         .key("diff")
+        .on_layout(|s: &mut State, r| {
+            let width = r[2] - t::DIFF_INSET;
+            if width != s.changes.width {
+                s.changes.width = width;
+                if let Some(d) = &mut s.diff {
+                    for file in &mut d.painted {
+                        file.reflow(width, &s.host.theme);
+                    }
+                }
+            }
+        })
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -384,6 +409,20 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
         ui::card_head()
             .child(ui::path(&file.path))
             .child(ui::spring())
+            .children(file.markdown().then(|| {
+                ui::document_switch(
+                    &format!("diff-document-{i}"),
+                    file.hunks.first().is_some_and(|h| h.rendering),
+                    true,
+                    move |s, on| {
+                        if let Some(file) = s.diff.as_mut().and_then(|d| d.painted.get_mut(i)) {
+                            for h in &mut file.hunks {
+                                h.rendering = on;
+                            }
+                        }
+                    },
+                )
+            }))
             .child(stats),
     );
     let mut drawn = 0;
@@ -391,7 +430,7 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
         if h > 0 {
             card = card.child(diff::fold(&hunk.header, theme));
         }
-        for line in &hunk.lines {
+        for line in hunk.lines() {
             if drawn == MAX_LINES {
                 break;
             }
@@ -399,7 +438,7 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
             drawn += 1;
         }
     }
-    let total: usize = file.hunks.iter().map(|h| h.lines.len()).sum();
+    let total: usize = file.hunks.iter().map(|h| h.lines().len()).sum();
     if total > drawn {
         card = card.child(diff::fold(
             &format!("⋯ {} more lines", total - drawn),

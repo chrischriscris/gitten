@@ -783,3 +783,30 @@ mod tests {
         assert!(gitten_core::theme::contrast(p.muted, p.card) >= 3.0);
     }
 }
+
+pub const DIFF_INSET: f32 = 40.;
+pub const MD_STEP: f32 = 16.;
+pub const MD_GUTTER: f32 = 106.;
+pub const MD_BAR: f32 = 2.;
+pub fn md_fill() -> Color {
+    well()
+}
+pub fn md_style(f: gitten_core::markdown::Furniture) -> TextStyle {
+    let mut style = code();
+    if let Some(level) = f.heading {
+        style.size += match level {
+            1 => 11.,
+            2 => 8.,
+            3 => 5.,
+            _ => 2.,
+        };
+        style.weight = 700.;
+    }
+    style.lh(LINE_H.max((style.size * 1.55).ceil()))
+}
+pub fn md_indent(f: gitten_core::markdown::Furniture) -> f32 {
+    MD_STEP * (f.depth as usize + usize::from(f.bar.is_some()) + usize::from(f.bullet)) as f32
+}
+pub fn md_cell(size: f32) -> f32 {
+    size * 0.62
+}
