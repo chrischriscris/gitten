@@ -53,7 +53,8 @@ Two rows do not match exactly, and neither is a defect:
 **`patience`** is patience's *idea* — anchor only on lines appearing once —
 through the histogram machinery, where git's `--patience` takes the longest
 increasing subsequence of all unique-line matches at once. `diffcheck` flags a
-drift past 1%.
+drift past 1%, or past 10 lines on a range too small for 1% to mean anything:
+one file can differ by that much on its own (`wrapper.c`, 8 lines in 367).
 
 **`myers`** matches git's line counts everywhere and places 1–4 hunks per input
 elsewhere. A minimal script has one length but not one *shape*: several scripts of

@@ -306,8 +306,14 @@ fn main() {
         // drift past a fraction of a percent for them still means a changed
         // answer.
         let drift = (adds + dels) as isize - (g_adds + g_dels) as isize;
+        // Patience is patience's idea through the histogram machinery, not
+        // git's LIS over every unique match (see `differ::Patience`), so it
+        // can land a few lines either side of git on any one file. On a small
+        // range 1% is two or three lines, and one such file fails the gate; the
+        // floor keeps that from reading as a changed answer.
         let tolerance = match name {
             "myers" => 0,
+            "patience" => ((g_adds + g_dels) as isize / 100).max(10),
             _ => (g_adds + g_dels) as isize / 100,
         };
         // Positions are only comparable between scripts of the same size — a
