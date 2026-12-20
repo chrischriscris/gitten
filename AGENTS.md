@@ -1,12 +1,14 @@
 # gitten
 
-A desktop git client with lazygit's keyboard model. Rust, GPUI.
+The git client for the age of AI: a desktop app for reviewing, shaping and
+undoing changes, yours and your agents'. Rust, GPUI.
 
 ## Three rules, in priority order
 
 1. **Extensible.** Anything a built-in does, an extension must be able to do too.
    Catch yourself hardcoding something a user might want to swap — make it a trait first.
-2. **Beautiful and usable.** Dense, quiet, keyboard-first. Not done until it looks like it belongs.
+2. **Beautiful and usable.** The window is a desktop app: mouse first, keys for what you do often,
+   room to read. The terminal client is the keyboard-first one. Not done until it looks like it belongs.
 3. **Blazingly fast.** Nothing on the render path allocates per frame or recomputes what a cache could hold.
 
 They conflict sometimes. That order breaks the tie.

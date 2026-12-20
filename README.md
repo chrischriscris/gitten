@@ -1,8 +1,9 @@
 # gitten
 
-A desktop git client with lazygit's keyboard model. History and diffs, written
-in Rust on [GPUI](https://github.com/zed-industries/zed), driven almost
-entirely from the keyboard. The name is what the graph gutter draws: strands
+The git client for the age of AI: a desktop app for reviewing, shaping and
+undoing changes, yours and your agents', written in Rust on
+[GPUI](https://github.com/zed-industries/zed). The terminal client keeps
+lazygit's keyboard model. The name is what the graph gutter draws: strands
 weaving past each other.
 
 <!--
