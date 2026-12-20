@@ -100,7 +100,9 @@ pub fn overlay(s: &State) -> Option<El> {
     } else {
         s.desks_selected.min(matches.len() - 1)
     };
-    let mut list = col().key("desks-list").w_full().gap(1.0);
+    // The 8 pt inset rides inside the scroll viewport, so its bar hugs
+    // the picker's border instead of sitting inside the padding.
+    let mut list = col().key("desks-list").w_full().gap(1.0).px(8.0);
     let mut section_shown = false;
     for (shown, &entry_index) in matches.iter().enumerate() {
         let e = &s.desk_entries[entry_index];
@@ -125,11 +127,10 @@ pub fn overlay(s: &State) -> Option<El> {
         ui::floating("desks-picker")
             .anchored_fit("desks-add", Side::Bottom, Align::Start, 6.0)
             .w(420.0)
-            .px(8.0)
             .py(8.0)
             .gap(6.0)
             .on_escape(|s: &mut State, _tx: &mut Tx| s.close_desk_picker())
-            .child(search)
+            .child(el().w_full().px(8.0).child(search))
             .child(list),
     )
 }

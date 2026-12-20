@@ -243,6 +243,26 @@ pub fn spring() -> El {
     el().grow(1.0)
 }
 
+/// A disclosure chevron: pointing down while its section is open, turned
+/// a quarter turn to point right while it is folded away. The caller
+/// keys it, makes it pressable and answers the press by flipping the
+/// section's state; the turn follows the state it is built with.
+pub fn disclosure(key: impl Into<String>, open: bool) -> El {
+    el().key(key.into())
+        .size(18.0, 18.0)
+        .items_center()
+        .justify_center()
+        .child(
+            icon(&ICON_CHEVRON, 12.0)
+                .color(t::muted())
+                .icon_rotation(if open {
+                    0.0
+                } else {
+                    -std::f32::consts::FRAC_PI_2
+                }),
+        )
+}
+
 // ----------------------------------------------------------------- buttons
 
 /// How loud a button is.
@@ -622,6 +642,12 @@ pub static ICON_MAP: Icon = Icon::svg(
 pub static ICON_OPERATIONS: Icon = Icon::svg(
     "gitten-operations",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.2h2.2M8 5v3.2l2 1.3"/></svg>"#,
+);
+
+/// The disclosure chevron: down when open, turned right when folded.
+pub static ICON_CHEVRON: Icon = Icon::svg(
+    "gitten-chevron",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6L8 10.5L12.5 6"/></svg>"#,
 );
 
 /// The moved-block arrows on a diff card.

@@ -35,6 +35,9 @@ const RIGHT_W: f32 = 300.0;
 /// The strip's progress bar.
 const BAR_W: f32 = 110.0;
 const BAR_H: f32 = 4.0;
+/// The cards pane's top padding, and the inset a top placement
+/// measures its header from: where a placed card's header sits.
+const MAIN_PT: f32 = 16.0;
 
 /// A draft comment attached to the hunk it was written on.
 #[derive(Clone, Debug)]
@@ -109,6 +112,12 @@ pub struct Model {
     /// The left rail flattened into one indexable sequence for its virtual
     /// list, rebuilt only when the groups or the selection change.
     rail: RefCell<RailCache>,
+    /// Groups whose rail rows are folded away to their heading, by slug
+    /// (`GroupKey` has no `Hash`; the slug is its stable rail identity).
+    collapsed: HashSet<String>,
+    /// Bumped when a group collapses or expands, so the rail cache knows
+    /// its flattened sequence changed without a regroup.
+    collapsed_version: u64,
 }
 
 /// One row of the left rail's virtual list: a group header, a hunk under the
@@ -126,6 +135,7 @@ enum RailRow {
 struct RailCache {
     version: u64,
     for_version: u64,
+    for_collapsed: u64,
     selected: Option<GroupKey>,
     rows: Vec<RailRow>,
 }
@@ -201,15 +211,24 @@ impl Model {
     /// lines follow their group either way.
     fn sync_rail(&self) {
         let mut cache = self.rail.borrow_mut();
-        if cache.for_version == self.estimates_version && cache.selected == self.selected {
+        if cache.for_version == self.estimates_version
+            && cache.for_collapsed == self.collapsed_version
+            && cache.selected == self.selected
+        {
             return;
         }
         cache.version = cache.version.wrapping_add(1);
         cache.for_version = self.estimates_version;
+        cache.for_collapsed = self.collapsed_version;
         cache.selected = self.selected.clone();
         let mut rows = Vec::new();
         for (gi, group) in self.groups.iter().enumerate() {
             rows.push(RailRow::Group(gi));
+            // A collapsed group contributes only its heading: its hunk and
+            // detail rows fold away until it is opened again.
+            if self.collapsed.contains(&slug_of(&group.key)) {
+                continue;
+            }
             if self.selected.as_ref() == Some(&group.key) {
                 for ii in 0..group.items.len() {
                     rows.push(RailRow::Hunk(gi, ii));
@@ -284,9 +303,10 @@ impl Model {
     /// What `item`'s card row measures at its settled height: the head
     /// (the card's border rides inside it) plus one [`t::LINE_H`] per
     /// painted line the body shows (none folded away), and the 12 pt gap
-    /// in its padding. The heights the virtual list estimates its rows
-    /// by, and the offsets placements are summed from, so the two never
-    /// disagree about where a card sits.
+    /// in its padding. Every part is a fixed token, so this is the
+    /// settled height at any window size or text scale; the virtual list
+    /// estimates its rows by it, and a mounted card's own measurement
+    /// takes over from there.
     fn card_height(&self, item: &HunkItem) -> f32 {
         let lines = self
             .painted_at
@@ -303,19 +323,6 @@ impl Model {
             (t::CARD_HEAD_H, (!folded).then_some(lines))
         };
         head + shown.map_or(0.0, |n| n as f32 * t::LINE_H) + 12.0
-    }
-
-    /// The scroll offset that puts the current card's header at the top of
-    /// the cards viewport: the settled heights of the cards above it in
-    /// its group.
-    fn top_offset(&self) -> Option<f32> {
-        let group = self.group()?;
-        Some(
-            group.items[..self.current.min(group.items.len())]
-                .iter()
-                .map(|item| self.card_height(item))
-                .sum(),
-        )
     }
 
     /// Regroups by kind or by file, keeping the hunk the person was on.
@@ -338,8 +345,27 @@ impl Model {
         }
     }
 
+    /// Opens a group in the rail (a no-op when it is already open).
+    fn expand(&mut self, key: &GroupKey) {
+        if self.collapsed.remove(&slug_of(key)) {
+            self.collapsed_version = self.collapsed_version.wrapping_add(1);
+        }
+    }
+
+    /// Folds a group's rail rows away to its heading, or opens them again.
+    fn toggle_collapsed(&mut self, key: GroupKey) {
+        let slug = slug_of(&key);
+        if !self.collapsed.remove(&slug) {
+            self.collapsed.insert(slug);
+        }
+        self.collapsed_version = self.collapsed_version.wrapping_add(1);
+    }
+
     fn select_group(&mut self, key: GroupKey) {
         if self.groups.iter().any(|g| g.key == key) {
+            // Choosing a group chooses its first hunk, and a hunk the
+            // reader is on is never folded away.
+            self.expand(&key);
             self.selected = Some(key);
             self.current = 0;
             self.estimates_version = self.estimates_version.wrapping_add(1);
@@ -351,6 +377,7 @@ impl Model {
         if let Some(group) = self.groups.iter().find(|g| g.key == key)
             && let Some(pos) = group.items.iter().position(|item| &item.id == id)
         {
+            self.expand(&key);
             self.selected = Some(key);
             self.current = pos;
         }
@@ -358,9 +385,19 @@ impl Model {
 
     fn toggle(&mut self, id: HunkId) {
         if !self.reviewed.remove(&id) {
-            self.reviewed.insert(id);
+            self.reviewed.insert(id.clone());
         }
         self.rebuild();
+        // Marking a hunk whose group is folded in the rail opens it, so
+        // the row the reader just acted on is where they left it.
+        let key = self
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|item| item.id == id))
+            .map(|g| g.key.clone());
+        if let Some(key) = key {
+            self.expand(&key);
+        }
     }
 
     fn toggle_current(&mut self) {
@@ -376,6 +413,10 @@ impl Model {
         // stays put, to re-read the hunk just reopened.
         let marking = !self.reviewed.contains(&id);
         self.toggle(id.clone());
+        // Marking lands the reader on a hunk again: its group opens.
+        if let Some(key) = self.selected.clone() {
+            self.expand(&key);
+        }
         if marking
             && let Some(group) = self.group()
             && let Some(pos) = group.items.iter().position(|item| item.id == id)
@@ -399,6 +440,9 @@ impl Model {
             cur.saturating_sub(1)
         };
         if next != cur {
+            // j/k land on the group's first hunk, folded or not, so the
+            // group opens rather than hiding the row they landed on.
+            self.expand(&self.groups[next].key.clone());
             self.selected = Some(self.groups[next].key.clone());
             self.current = 0;
         }
@@ -409,6 +453,9 @@ impl Model {
             return;
         };
         let len = group.items.len();
+        // The arrows step hunks: the group they step in is open, even when
+        // its heading was folded after it was selected.
+        self.expand(&group.key.clone());
         if len == 0 {
             return;
         }
@@ -604,27 +651,34 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
-    if let Some(item) = s.review.current_item() {
-        let key = format!("hunk-{}", item.index);
-        if top {
-            // Put the current card's header at the top of the viewport, at
-            // once: a reveal would be computed against the heights of the
-            // commit that is leaving (the marked hunk still occupying its
-            // card's height), land mid-hunk, and keep following the row as
-            // its neighbours settle. The offset is the settled heights of
-            // the cards above the current one (`Model::top_offset`),
-            // addressed to the viewport so it lands whether or not the
-            // current card is mounted yet — the next hunk is usually
-            // below the window. A card still folding above the target
-            // arrives at the top as its fold lands; the offset itself
-            // never moves again. Where the whole group fits the viewport
-            // the offset clamps to 0 and every card simply shows.
-            if let Some(y) = s.review.top_offset() {
-                tx.scroll_to_instant("review-main", 0.0, y);
-            }
-        } else {
-            tx.scroll_into_view(key);
-        }
+    let Some(item) = s.review.current_item() else {
+        return;
+    };
+    let key = format!("hunk-{}", item.index);
+    if top {
+        // Put the current card's header at the top of the viewport, at
+        // once: a reveal would be computed against the heights of the
+        // commit that is leaving (the marked hunk still occupying its
+        // card's height), land mid-hunk, and keep following the row as
+        // its neighbours settle. Addressed to the card itself
+        // (`scroll_key_to`) so it lands whether or not the current card
+        // is mounted yet — the next hunk is usually below the window —
+        // and resolves from the layout this commit lays out, re-resolving
+        // against the settled heights once the rows it mounts are
+        // measured, at any window size or text scale. The commit settles
+        // first (`tx.settle()`): a leaving card's space closes on its
+        // fold spring over a span-dependent glide, and settling the
+        // tracks lands that space at its settled height in the same
+        // commit, so the header is at the top at once however tall the
+        // leaving hunk was, instead of sliding up as the space shuts. The
+        // fold itself is untouched (`fold_glide` in `card_row`); when its
+        // motion is replaced, this settle is the line to revisit. Where
+        // the whole group fits the viewport the offset clamps to 0 and
+        // every card simply shows.
+        tx.settle();
+        tx.scroll_key_to(key, MAIN_PT);
+    } else {
+        tx.scroll_into_view(key);
     }
 }
 
@@ -645,9 +699,13 @@ fn left_rail(s: &State) -> El {
         let cache = m.rail.borrow();
         (cache.rows.len(), cache.version)
     };
+    // The list's 10 pt inset rides inside the scroll viewport, so the
+    // viewport itself spans the rail edge to edge and its scroll bar
+    // hugs the pane's border instead of sitting inside the padding.
     let list = col()
         .key("review-group-rows")
         .w_full()
+        .px(10.0)
         .growth(GrowthSpec::default())
         .virtual_rows::<State>(count, 32.0, rail_key, rail_row)
         .virtual_row_estimates(rail_estimate)
@@ -660,11 +718,10 @@ fn left_rail(s: &State) -> El {
         .scroll(Default::default())
         .child(list);
     ui::rail("review-groups", LEFT_W, true)
-        .px(10.0)
         .py(12.0)
-        .child(kind_switcher(m.by))
+        .child(el().w_full().px(10.0).child(kind_switcher(m.by)))
         .child(ui::bar(viewport))
-        .child(hints(s))
+        .child(el().w_full().px(10.0).child(hints(s)))
 }
 
 /// The rail row `i`'s key, read from the flattened cache.
@@ -720,7 +777,12 @@ fn rail_row(s: &State, i: usize) -> El {
         return el().w_full().h(32.0);
     };
     let inner = match ii {
-        None => group_row(group, m.selected.as_ref() == Some(&group.key), &m.reviewed),
+        None => group_row(
+            group,
+            m.selected.as_ref() == Some(&group.key),
+            &m.reviewed,
+            m.collapsed.contains(&slug_of(&group.key)),
+        ),
         Some(pos) => match group.items.get(pos) {
             Some(item) => hunk_row(group.key.clone(), item, pos == m.current),
             None => return el().w_full().h(32.0),
@@ -729,8 +791,12 @@ fn rail_row(s: &State, i: usize) -> El {
     // No presence fade here either, for the same reason as the cards: the
     // marked row leaves this list in the commit the next row takes the
     // selection, and a fading exit would read as the old selection lingering.
+    // The row's space still folds on the fold spring, as the cards' does,
+    // so a group folding away (or a marked row leaving) closes smoothly
+    // instead of snapping the rows below up.
     el().w_full()
         .pb(2.0)
+        .fold_glide(t::motion::FOLD)
         .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .child(inner)
 }
@@ -860,7 +926,7 @@ fn marker(kind: Kind) -> El {
     }
 }
 
-fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>) -> El {
+fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>, collapsed: bool) -> El {
     let (slug, label, mark) = match &group.key {
         GroupKey::Kind(kind) => (
             kind.slug().to_string(),
@@ -882,6 +948,13 @@ fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>) -> El {
         GroupKey::File(path) => ui::path(path).shrink().min_w(0.0),
     };
     let key = group.key.clone();
+    // The chevron folds the group away to this heading; pressing the
+    // heading itself chooses the group (and opens it, in `select_group`).
+    let toggle_key = group.key.clone();
+    let chevron = ui::disclosure(format!("group-{slug}-toggle"), !collapsed)
+        .focusable(true)
+        .help(if collapsed { "Expand" } else { "Fold" })
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.toggle_collapsed(toggle_key.clone()));
     row()
         .key(format!("group-{slug}"))
         .w_full()
@@ -898,6 +971,7 @@ fn group_row(group: &Group, selected: bool, reviewed: &HashSet<HunkId>) -> El {
         .hover_fill(t::row_on())
         .focusable(true)
         .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(key.clone()))
+        .child(chevron)
         .child(mark)
         .child(label)
         .child(ui::spring())
@@ -1026,7 +1100,7 @@ fn main_pane(s: &State) -> El {
         .min_w(0.0)
         .h_full()
         .px(20.0)
-        .py(16.0);
+        .py(MAIN_PT);
     if !m.loaded {
         main = main
             .items_center()
@@ -1080,8 +1154,10 @@ fn card_row(s: &State, i: usize) -> El {
     // cards' lines in the one place for a few frames, and its growth-stack
     // closing pace would hold the leaving row's space, empty, for over a
     // second. Instant presence leaves no ghost; `fold_glide` shuts the
-    // row's space on the fold spring where a staying row was in view, so
-    // the next card rises into the top as the space closes. A card that
+    // row's space on the fold spring where a staying row was in view. A
+    // placement lands the tracks at their settled heights (see
+    // `scroll_current`), so the next card is at the top at once
+    // whether the space has shut yet or not. A card that
     // stays in the list (by file, or a kind group) folds by its body's own
     // height animation, on the same spring, ink clipped inside it.
     el().w_full()
@@ -1124,7 +1200,14 @@ fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
         label = label.child(ui::muted(text).truncate().shrink_by(1000.0).ml(10.0));
     }
     let card = ui::card(format!("hunk-{}", item.index)).child(
+        // The head sticks while its card scrolls through the viewport: a
+        // card taller than the pane keeps its path, range, tag and
+        // Reviewed button at the viewport's top until the card's bottom
+        // pushes it off. Flush with the top, so no line sliver shows in
+        // the pane's padding above it; the head's own fill is opaque, so
+        // lines pass under it, not through it.
         ui::card_head()
+            .sticky_top(0.0)
             .child(label)
             .child(ui::tag(item.kind.tag(), tone(item.kind)))
             .child(ui::spring())
@@ -1164,8 +1247,12 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Th
         );
     }
     label = label.child(ui::muted(lines_text).truncate().shrink_by(1000.0).ml(10.0));
+    // Stuck like a hunk card's head, and filled like it so the lines
+    // scrolling under it stay covered.
     let head = row()
         .w_full()
+        .fill(t::card_head())
+        .sticky_top(0.0)
         .px(14.0)
         .py(10.0)
         .gap(10.0)

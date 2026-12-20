@@ -479,13 +479,15 @@ fn graph_shape(d: &Draw, theme: &Theme) -> Shape {
 // --------------------------------------------------------------- detail rail
 
 fn detail_rail(s: &State) -> El {
+    // The 16 pt inset rides on the scroll content (and the fixed rows),
+    // so the viewport spans the rail edge to edge and its bar hugs the
+    // pane's border instead of sitting inside the padding.
     let mut rail = ui::rail("commit-detail", t::RAIL_RIGHT_W, false)
-        .px(16.0)
         .pt(16.0)
         .pb(16.0)
         .gap(12.0);
     let Some(commit) = s.commits.current() else {
-        return rail.child(ui::muted("no commits"));
+        return rail.child(el().px(16.0).child(ui::muted("no commits")));
     };
     let sha = commit.sha.clone();
     let parents = if commit.parents.is_empty() {
@@ -522,6 +524,7 @@ fn detail_rail(s: &State) -> El {
     let mut content = col()
         .key("commit-detail-content")
         .w_full()
+        .px(16.0)
         .gap(12.0)
         .child(ui::words(commit.subject.clone(), t::heading(), t::text_strong()).w_full())
         .child(facts)
@@ -576,7 +579,7 @@ fn detail_rail(s: &State) -> El {
                 .build()
                 .on_press(|s: &mut State, _tx: &mut Tx| run(s, "commits.cherry-pick")),
         );
-    rail.child(actions)
+    rail.child(el().w_full().px(16.0).child(actions))
 }
 
 fn file_row(file: &CommitFile) -> El {

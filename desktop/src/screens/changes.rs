@@ -123,7 +123,9 @@ fn run(s: &mut State, command: &str) {
 // ------------------------------------------------------------- files rail
 
 fn files_rail(s: &State) -> El {
-    let mut list = col().w_full().gap(2.0);
+    // The 10 pt inset rides inside the scroll viewport, so the viewport
+    // spans the rail edge to edge and its bar hugs the pane's border.
+    let mut list = col().w_full().gap(2.0).px(10.0);
     for shown in 0..s.files.visible_len() {
         list = match s.files.row_at(shown) {
             Some(Entry::Heading { section, count }) => list.child(
@@ -140,7 +142,6 @@ fn files_rail(s: &State) -> El {
         list = list.child(el().px(8.0).child(ui::muted("clean")));
     }
     let mut rail = ui::rail("files", t::RAIL_LEFT_W, true)
-        .px(10.0)
         .py(14.0)
         .child(ui::bar(
             list.scroll(Default::default()).grow(1.0).min_h(0.0),
@@ -166,7 +167,7 @@ fn files_rail(s: &State) -> El {
                     .child(ui::mono_muted(format!("@{{{}}}", stash.index))),
             );
         }
-        rail = rail.child(stashes);
+        rail = rail.child(el().w_full().px(10.0).child(stashes));
     }
     rail.on_key(files_key)
 }
