@@ -491,70 +491,104 @@ fn tone(kind: Kind) -> Tone {
 }
 
 /// `Kind · File · Commit · ✦ Topic`, the same segmented look as
-/// `ui::segmented` with the topic's star in the AI hue.
+/// `ui::segmented` with the topic's star in the AI hue. It follows
+/// `segmented`'s pill structure rather than calling it: these slots grow to
+/// fill the rail, use the caption style, and Topic's label is two colours —
+/// none of which the shared control's plain text items carry.
 ///
 /// Commit and Topic are drawn but not offered: grouping by commit needs each
 /// commit's own diff, and Topic needs an AI extension. They read as
 /// unavailable and say why on hover, rather than taking a click and doing
 /// nothing.
 fn kind_switcher(by: By) -> El {
-    let mut well = row()
-        .key("review-kind")
-        .mx(2.0)
-        .mb(10.0)
-        .gap(2.0)
-        .px(2.0)
-        .py(2.0)
-        .radius(t::RADIUS_CONTROL)
-        .fill(t::well())
-        .border(1.0, t::line());
-    let segment = |i: usize| {
-        el().key(format!("review-kind-{i}"))
+    // Two rows laid out alike: the pill's behind, the labels' in front. One
+    // pill per switcher, matched across slots, so picking Kind or File slides
+    // it there; in a row of its own it flies under every label. The slots
+    // grow, so the pills row is pinned between the well's padding edges to
+    // take exactly the width the labels row grows into.
+    let label = |i: usize, main: rune::Color, star: rune::Color| match i {
+        3 => row()
+            .gap(4.0)
+            .items_center()
+            .child(ui::words("✦", t::caption(), star))
+            .child(ui::words("Topic", t::caption(), main)),
+        2 => ui::words("Commit", t::caption(), main),
+        1 => ui::words("File", t::caption(), main),
+        _ => ui::words("Kind", t::caption(), main),
+    };
+    let slot = |key: String, content: El| {
+        el().key(key)
             .h(t::SEGMENT_H)
             .grow(1.0)
             .px(12.0)
             .items_center()
             .justify_center()
-            .radius(t::RADIUS_SEGMENT)
+            .child(content)
     };
-    for (i, (label, choice)) in [("Kind", By::Kind), ("File", By::File)]
-        .into_iter()
-        .enumerate()
-    {
-        let on = by == choice;
-        well = well.child(
-            segment(i)
-                .fill(if on {
-                    t::on()
-                } else {
-                    rune::Color::TRANSPARENT
-                })
+    let mut pills =
+        row()
+            .key("review-kind-pills")
+            .gap(2.0)
+            .pin(Some(2.0), Some(2.0), Some(2.0), None);
+    let mut labels = row().key("review-kind-labels").gap(2.0).grow(1.0);
+    let choices: [(Option<By>, Option<&str>); 4] = [
+        (Some(By::Kind), None),
+        (Some(By::File), None),
+        (None, Some("Needs per-commit diffs: not built yet")),
+        (None, Some("Needs an AI extension: not built yet")),
+    ];
+    for (i, (choice, help)) in choices.into_iter().enumerate() {
+        let on = choice == Some(by);
+        let mut under = slot(
+            format!("review-kind-slot-{i}"),
+            label(i, rune::Color::TRANSPARENT, rune::Color::TRANSPARENT),
+        );
+        if on {
+            under = under.child(
+                el().key("review-kind-pill")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(t::RADIUS_SEGMENT)
+                    .fill(t::on())
+                    .matched("review-kind-pill")
+                    .matched_in_place()
+                    .matched_motion(t::motion::SLIDE),
+            );
+        }
+        pills = pills.child(under);
+        let main = match choice {
+            Some(_) if on => t::text_strong(),
+            Some(_) => t::idle(),
+            None => t::faint(),
+        };
+        let mut segment = slot(
+            format!("review-kind-{i}"),
+            label(i, main, t::ai().alpha(0.5)),
+        )
+        .radius(t::RADIUS_SEGMENT);
+        if let Some(choice) = choice {
+            segment = segment
                 .hover_fill(if on { t::on() } else { t::row_on() })
                 .focusable(true)
-                .on_press(move |s: &mut State, _tx: &mut Tx| s.review.group_by(choice))
-                .child(ui::words(
-                    label,
-                    t::caption(),
-                    if on { t::text_strong() } else { t::idle() },
-                )),
-        );
+                .on_press(move |s: &mut State, _tx: &mut Tx| s.review.group_by(choice));
+        }
+        if let Some(help) = help {
+            segment = segment.help(help);
+        }
+        labels = labels.child(segment);
     }
-    well.child(
-        segment(2)
-            .help("Needs per-commit diffs: not built yet")
-            .child(ui::words("Commit", t::caption(), t::faint())),
-    )
-    .child(
-        segment(3)
-            .help("Needs an AI extension: not built yet")
-            .child(
-                row()
-                    .gap(4.0)
-                    .items_center()
-                    .child(ui::words("✦", t::caption(), t::ai().alpha(0.5)))
-                    .child(ui::words("Topic", t::caption(), t::faint())),
-            ),
-    )
+    row()
+        .key("review-kind")
+        .mx(2.0)
+        .mb(10.0)
+        .px(2.0)
+        .py(2.0)
+        .radius(t::RADIUS_CONTROL)
+        .fill(t::well())
+        .border(1.0, t::line())
+        .child(pills)
+        .child(labels)
 }
 
 fn marker(kind: Kind) -> El {
@@ -822,11 +856,15 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Th
             }),
         )
         .child(reviewed_button(item, reviewed, mark));
-    let mut card = ui::card(format!("hunk-{}", item.index)).child(head);
-    if expanded {
-        card = card.children(painted_lines(m, item, theme));
-    }
-    card
+    // The lines fold like a hunk card's body rather than appearing: the body
+    // is always in the tree, keyed, and its height animates.
+    ui::card(format!("hunk-{}", item.index)).child(head).child(
+        col()
+            .key(format!("hunk-{}-body", item.index))
+            .w_full()
+            .animated_height_auto(expanded, t::motion::FOLD)
+            .children(painted_lines(m, item, theme)),
+    )
 }
 
 /// A hunk's rows, coloured: the painted lines of the hunk `item` names.
