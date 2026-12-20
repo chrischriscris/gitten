@@ -8,7 +8,7 @@
 | `wordmark-light.svg`, `wordmark-dark.svg` | The icon and "gitten" alone, where the slogan would crowd. |
 | `social-preview.png` | 1280×640, for the repository's social preview (GitHub: Settings → General → Social preview). |
 | [`../../desktop/assets/icon/`](../../desktop/assets/icon/) | The app icon itself; `small.svg` is the version drawn for 16 and 32 px. |
-| [`../images/promo.mp4`](../images/promo.mp4) | The 30-second tour, 1920×1080, silent. `promo-poster.png` is its still. |
+| [`../images/promo.mp4`](../images/promo.mp4) | The 30-second tour, 1920×1080, silent. `promo.webp` is the same at 1100 px, 15 fps, for READMEs: GitHub plays an animated image inline but never a video kept in the repo. |
 
 Pick the light or dark file by the background it sits on, never by taste: the
 ink and the sparkle are tuned for contrast against one or the other. In

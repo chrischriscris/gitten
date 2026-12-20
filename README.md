@@ -19,10 +19,10 @@
 
 <p align="center">
   <a href="docs/images/promo.mp4">
-    <img src="docs/images/promo-poster.png" alt="Play the 30-second tour: Review, Map, Changes, and an agent driving gitten over JSON" width="900">
+    <img src="docs/images/promo.webp" alt="A 30-second tour: marking hunks reviewed, every branch on the Map, staging and writing a commit, and an agent driving gitten over JSON" width="900">
   </a>
   <br>
-  <sub><a href="docs/images/promo.mp4">▶ Watch the 30-second tour</a></sub>
+  <sub><a href="docs/images/promo.mp4">Full quality, as an mp4</a></sub>
 </p>
 
 gitten is a native window written in Rust on [Rune](https://github.com/anomalyco/rune),
