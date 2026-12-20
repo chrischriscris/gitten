@@ -1,0 +1,436 @@
+//! Desk tabs: which worktrees the window has open, which HEAD each was last
+//! looked at, and how the worktree picker arranges its rows.
+//!
+//! Pure and byte-true: paths are raw bytes all the way through (a checkout's
+//! path is shaped by whoever created it), and the tiny line format is hand
+//! rolled so nothing here needs a dependency. Missing or malformed lines are
+//! skipped, never an error — losing one tab's memory is never worth a panic.
+
+use std::cmp::Reverse;
+
+use crate::worktrees::Worktree;
+
+/// The worktrees the user opened as tabs, in the order opened, plus the HEAD
+/// each worktree had when the user last looked at it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opened {
+    tabs: Vec<Vec<u8>>,
+    seen: Vec<(Vec<u8>, String)>,
+}
+
+impl Opened {
+    /// The stored tabs and seen heads from the file's bytes.
+    ///
+    /// `open\t<path>` and `seen\t<sha>\t<path>` lines; the path is last so a
+    /// tab inside it is harmless. Unknown or malformed lines are skipped.
+    pub fn parse(raw: &[u8]) -> Opened {
+        let mut opened = Opened::default();
+        for line in raw.split(|&b| b == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if let Some(path) = line.strip_prefix(b"open\t") {
+                if !path.is_empty() && !opened.is_open(path) {
+                    opened.tabs.push(path.to_vec());
+                }
+            } else if let Some(rest) = line.strip_prefix(b"seen\t") {
+                let Some(split) = rest.iter().position(|&b| b == b'\t') else {
+                    continue;
+                };
+                let (sha, path_with_tab) = rest.split_at(split);
+                let path = &path_with_tab[1..];
+                if sha.is_empty() || path.is_empty() {
+                    continue;
+                }
+                let sha = String::from_utf8_lossy(sha).into_owned();
+                if let Some(entry) = opened.seen.iter_mut().find(|(p, _)| p == path) {
+                    entry.1 = sha;
+                } else {
+                    opened.seen.push((path.to_vec(), sha));
+                }
+            }
+        }
+        opened
+    }
+
+    /// The file's bytes: one `open` line per tab in order, then one `seen`
+    /// line per remembered worktree.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for path in &self.tabs {
+            out.extend_from_slice(b"open\t");
+            out.extend_from_slice(path);
+            out.push(b'\n');
+        }
+        for (path, head) in &self.seen {
+            out.extend_from_slice(b"seen\t");
+            out.extend_from_slice(head.as_bytes());
+            out.push(b'\t');
+            out.extend_from_slice(path);
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// The open tab paths, in the order the tabs were opened.
+    pub fn tabs(&self) -> &[Vec<u8>] {
+        &self.tabs
+    }
+
+    pub fn is_open(&self, path: &[u8]) -> bool {
+        self.tabs.iter().any(|p| p == path)
+    }
+
+    /// Opens `path` as a tab at the end. Opening an already open path keeps
+    /// its position: a tab never jumps when you switch to it.
+    pub fn open(&mut self, path: &[u8]) {
+        if !path.is_empty() && !self.is_open(path) {
+            self.tabs.push(path.to_vec());
+        }
+    }
+
+    /// Closes the tab at `path`, refusing the last remaining tab. True when
+    /// one was removed.
+    pub fn close(&mut self, path: &[u8]) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let Some(i) = self.tabs.iter().position(|p| p == path) else {
+            return false;
+        };
+        self.tabs.remove(i);
+        true
+    }
+
+    /// The tab to switch to if `path` were closed: the one on its right, else
+    /// on its left. `None` when it is not open or is the last tab.
+    pub fn neighbour_after_close(&self, path: &[u8]) -> Option<Vec<u8>> {
+        if self.tabs.len() <= 1 {
+            return None;
+        }
+        let i = self.tabs.iter().position(|p| p == path)?;
+        if i + 1 < self.tabs.len() {
+            Some(self.tabs[i + 1].clone())
+        } else if i > 0 {
+            Some(self.tabs[i - 1].clone())
+        } else {
+            None
+        }
+    }
+
+    /// Brings the stored state in line with the listed worktrees: drops tabs
+    /// and seen heads whose worktree is gone, keeps `here` open (at the
+    /// front only when it was missing), and on the very first launch marks
+    /// every worktree's current HEAD as already seen.
+    pub fn reconcile(&mut self, worktrees: &[Worktree], here: &[u8], first_run: bool) {
+        let exists = |path: &[u8]| worktrees.iter().any(|w| w.path == path);
+        self.tabs.retain(|p| exists(p));
+        self.seen.retain(|(p, _)| exists(p));
+        if !here.is_empty() && !self.is_open(here) {
+            self.tabs.insert(0, here.to_vec());
+        }
+        if first_run {
+            self.mark_seen(worktrees);
+        }
+    }
+
+    /// Marks every listed non-bare worktree's current HEAD as seen.
+    pub fn mark_seen(&mut self, worktrees: &[Worktree]) {
+        for w in worktrees.iter().filter(|w| !w.bare) {
+            self.set_seen(&w.path, w.head.clone());
+        }
+    }
+
+    fn set_seen(&mut self, path: &[u8], head: String) {
+        if let Some(entry) = self.seen.iter_mut().find(|(p, _)| p == path) {
+            entry.1 = head;
+        } else {
+            self.seen.push((path.to_vec(), head));
+        }
+    }
+
+    /// Worktrees with new work: not open, not bare, and whose HEAD differs
+    /// from what the user last saw (or that were never seen).
+    pub fn fresh<'a>(&self, worktrees: &'a [Worktree]) -> Vec<&'a Worktree> {
+        worktrees
+            .iter()
+            .filter(|w| {
+                !w.bare
+                    && !self.is_open(&w.path)
+                    && self
+                        .seen
+                        .iter()
+                        .find(|(p, _)| p == &w.path)
+                        .is_none_or(|(_, head)| head != &w.head)
+            })
+            .collect()
+    }
+}
+
+/// One row of the worktree picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub path: Vec<u8>,
+    pub name: String,
+    pub ahead: Option<u32>,
+    pub dirty: Option<usize>,
+    /// Unix seconds of HEAD's commit, when known.
+    pub when: Option<i64>,
+    /// The branch has zero commits beyond trunk.
+    pub contained: bool,
+    /// New work since the user last looked.
+    pub fresh: bool,
+    pub open: bool,
+}
+
+impl Entry {
+    /// Nothing here that trunk lacks: contained and clean. These rows sink
+    /// to the bottom of the picker, dimmed under their own label.
+    pub fn done(&self) -> bool {
+        self.contained && self.dirty.unwrap_or(0) == 0
+    }
+}
+
+/// Orders the picker's rows: new work first, then by most recent commit,
+/// then the worktrees trunk already contains, last whatever else they are.
+pub fn arrange(entries: &mut [Entry]) {
+    entries.sort_by_key(|e| {
+        // Done sinks even when fresh: work trunk already has is not news.
+        let group = if e.done() {
+            2u8
+        } else if e.fresh {
+            0
+        } else {
+            1
+        };
+        (group, Reverse(e.when.unwrap_or(i64::MIN)))
+    });
+}
+
+/// The row's muted status line: `↑3 · 2 changed · 4h`, or `in main` for a
+/// worktree whose branch is contained in trunk and clean. Parts that are
+/// zero or unknown are left out.
+pub fn status(e: &Entry, trunk: Option<&str>, now: i64) -> String {
+    if e.done() {
+        if let Some(trunk) = trunk {
+            return format!("in {trunk}");
+        }
+    }
+    let mut parts = Vec::new();
+    if let Some(ahead) = e.ahead {
+        if ahead > 0 {
+            parts.push(crate::refs::ahead_text(ahead));
+        }
+    }
+    if let Some(dirty) = e.dirty {
+        if dirty > 0 {
+            parts.push(format!("{dirty} changed"));
+        }
+    }
+    if let Some(when) = e.when {
+        if when > 0 {
+            parts.push(crate::time::ago(when, now));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Indices of the rows whose name contains `query`, case-insensitively.
+pub fn filter_indices(entries: &[Entry], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| query.is_empty() || e.name.to_lowercase().contains(&query))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The rows whose name contains `query`, case-insensitively, in order.
+pub fn filter<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
+    filter_indices(entries, query)
+        .into_iter()
+        .map(|i| &entries[i])
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wt(path: &str, head: &str, branch: Option<&str>) -> Worktree {
+        Worktree {
+            path: path.as_bytes().to_vec(),
+            head: head.to_string(),
+            branch: branch.map(|b| b.as_bytes().to_vec()),
+            bare: false,
+            lock: None,
+            prunable: None,
+        }
+    }
+
+    fn entry(name: &str, when: Option<i64>) -> Entry {
+        Entry {
+            path: name.as_bytes().to_vec(),
+            name: name.to_string(),
+            ahead: None,
+            dirty: None,
+            when,
+            contained: false,
+            fresh: false,
+            open: false,
+        }
+    }
+
+    #[test]
+    fn bytes_round_trip_and_paths_may_hold_tabs() {
+        let mut opened = Opened::default();
+        opened.open(b"/repo/a\tb");
+        opened.open(b"/repo/plain");
+        opened.mark_seen(&[wt("/repo/a\tb", "abc123", Some("main"))]);
+        let raw = opened.to_bytes();
+        assert_eq!(Opened::parse(&raw), opened);
+        assert_eq!(Opened::parse(&raw).tabs()[0], b"/repo/a\tb");
+    }
+
+    #[test]
+    fn malformed_and_unknown_lines_are_skipped() {
+        let raw = b"open\t/a\nunknown\thing\nseen\tnoseparator\nseen\tdeadbeef\nopen\t\nseen\t\tabc\nseen\tabc\t/b\n";
+        let opened = Opened::parse(raw);
+        assert_eq!(opened.tabs(), &[b"/a".to_vec()]);
+        assert_eq!(opened.seen, vec![(b"/b".to_vec(), "abc".to_string())]);
+    }
+
+    #[test]
+    fn open_keeps_position_and_close_refuses_the_last_tab() {
+        let mut opened = Opened::default();
+        opened.open(b"/a");
+        opened.open(b"/b");
+        opened.open(b"/a");
+        assert_eq!(opened.tabs(), &[b"/a".to_vec(), b"/b".to_vec()]);
+        assert_eq!(opened.neighbour_after_close(b"/a"), Some(b"/b".to_vec()));
+        assert_eq!(opened.neighbour_after_close(b"/b"), Some(b"/a".to_vec()));
+        assert!(opened.close(b"/a"));
+        assert_eq!(opened.tabs(), &[b"/b".to_vec()]);
+        assert!(!opened.close(b"/b"), "the last tab stays");
+        assert_eq!(opened.neighbour_after_close(b"/b"), None);
+    }
+
+    #[test]
+    fn closing_the_middle_tab_prefers_the_right_neighbour() {
+        let mut opened = Opened::default();
+        opened.open(b"/a");
+        opened.open(b"/b");
+        opened.open(b"/c");
+        assert_eq!(opened.neighbour_after_close(b"/b"), Some(b"/c".to_vec()));
+        assert_eq!(opened.neighbour_after_close(b"/c"), Some(b"/b".to_vec()));
+        assert_eq!(opened.neighbour_after_close(b"/missing"), None);
+    }
+
+    #[test]
+    fn reconcile_drops_missing_keeps_here_open_and_marks_first_run_seen() {
+        let trees = vec![
+            wt("/repo", "111", Some("main")),
+            wt("/repo/one", "222", Some("one")),
+        ];
+        let mut opened = Opened::default();
+        opened.open(b"/repo/gone");
+        opened.mark_seen(&[wt("/repo/gone", "333", Some("gone"))]);
+        opened.reconcile(&trees, b"/repo/one", true);
+        assert_eq!(opened.tabs(), &[b"/repo/one".to_vec()]);
+        assert!(opened.fresh(&trees).is_empty(), "first run seen everything");
+        assert!(opened.seen.iter().all(|(p, _)| p != b"/repo/gone"));
+
+        // A second run with nothing new is idempotent; a fresh launch with
+        // no remembered seen heads still treats `here` as open and leaves
+        // the other worktrees fresh.
+        let mut opened = Opened::default();
+        opened.reconcile(&trees, b"/repo", false);
+        assert_eq!(opened.tabs(), &[b"/repo".to_vec()]);
+        let fresh: Vec<_> = opened
+            .fresh(&trees)
+            .into_iter()
+            .map(|w| w.path.as_slice())
+            .collect();
+        assert_eq!(fresh, vec![b"/repo/one".as_slice()]);
+    }
+
+    #[test]
+    fn fresh_is_unopened_non_bare_and_head_changed() {
+        let trees = vec![
+            wt("/repo", "new-main", Some("main")),
+            wt("/repo/one", "changed", Some("one")),
+            wt("/repo/two", "same", Some("two")),
+        ];
+        let mut opened = Opened::default();
+        opened.seen.push((b"/repo".to_vec(), "old-main".into()));
+        opened.seen.push((b"/repo/one".to_vec(), "changed".into()));
+        opened.seen.push((b"/repo/two".to_vec(), "same".into()));
+        let fresh: Vec<_> = opened
+            .fresh(&trees)
+            .into_iter()
+            .map(|w| w.path.as_slice())
+            .collect();
+        assert_eq!(fresh, vec![b"/repo".as_slice()]);
+        opened.open(b"/repo");
+        assert!(opened.fresh(&trees).is_empty());
+        opened.mark_seen(&trees);
+        assert!(opened.fresh(&trees).is_empty());
+    }
+
+    #[test]
+    fn arrange_puts_fresh_first_then_recent_then_contained() {
+        let mut rows = vec![
+            entry("contained", Some(900)),
+            entry("old", Some(100)),
+            entry("fresh", Some(50)),
+            entry("recent", Some(500)),
+        ];
+        rows[0].contained = true;
+        rows[2].fresh = true;
+        arrange(&mut rows);
+        let names: Vec<_> = rows.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["fresh", "recent", "old", "contained"]);
+
+        // Contained but with uncommitted work is not done: it stays up top.
+        rows[3].dirty = Some(1);
+        arrange(&mut rows);
+        assert_eq!(rows[1].name, "contained");
+
+        // Fresh does not lift a done row out of the bottom group.
+        rows.iter_mut().for_each(|e| e.dirty = None);
+        rows.iter_mut()
+            .find(|e| e.name == "contained")
+            .unwrap()
+            .fresh = true;
+        arrange(&mut rows);
+        assert_eq!(rows.last().unwrap().name, "contained");
+    }
+
+    #[test]
+    fn status_spells_ahead_dirty_age_or_in_trunk() {
+        let now = 1_700_000_000;
+        let mut e = entry("x", Some(now - 4 * 3600));
+        e.ahead = Some(3);
+        e.dirty = Some(2);
+        assert_eq!(status(&e, Some("main"), now), "↑3 · 2 changed · 4h");
+
+        e.ahead = Some(0);
+        e.dirty = Some(0);
+        assert_eq!(status(&e, Some("main"), now), "4h");
+        e.contained = true;
+        e.when = None;
+        assert_eq!(status(&e, Some("main"), now), "in main");
+        e.contained = false;
+        assert_eq!(status(&e, Some("main"), now), "");
+    }
+
+    #[test]
+    fn filter_is_a_case_insensitive_substring_on_the_name() {
+        let mut rows = vec![entry("main", None), entry("Agent/Fix-Login", None)];
+        rows[1].path = b"/agent".to_vec();
+        assert_eq!(filter(&rows, "fIx").len(), 1);
+        assert_eq!(filter(&rows, "FIX")[0].name, "Agent/Fix-Login");
+        assert_eq!(filter(&rows, "").len(), 2);
+        assert_eq!(filter_indices(&rows, "nope"), Vec::<usize>::new());
+        assert_eq!(filter_indices(&rows, "main"), vec![0]);
+    }
+}

@@ -1496,6 +1496,13 @@ impl Commands {
                 Some("commands"),
                 false,
             ),
+            (
+                "desks.picker",
+                "open a worktree as a tab",
+                Some("worktrees"),
+                false,
+            ),
+            ("desks.close", "close this tab", Some("close tab"), false),
             ("settings", "change the settings", Some("settings"), false),
             ("settings.apply", "use the next value", None, false),
             ("back", "leave the innermost mode", Some("back"), false),

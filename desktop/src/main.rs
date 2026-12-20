@@ -8,6 +8,7 @@
 //! `--snap out.png`, `--tree out.json`, `--script steps.json`, `--scene
 //! NAME` (see `SCENES`). `scripts/shot.sh` wraps them.
 
+mod desks;
 mod diff;
 mod keys;
 mod screens;
@@ -40,6 +41,7 @@ fn main() {
         setup: Some(state::setup),
         scenes: SCENES,
         min_size: Some((1100.0, 640.0)),
+        on_key: Some(desks::command_key),
         ..AppSpec::new("gitten", (1440.0, 900.0), unreachable_init, shell::view)
     };
     let app = App::new(spec)

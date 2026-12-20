@@ -58,6 +58,7 @@ pub mod blobs;
 pub mod cli;
 pub mod clock;
 pub mod config;
+pub mod desks;
 pub mod dispatch;
 pub mod env;
 pub mod jobs;

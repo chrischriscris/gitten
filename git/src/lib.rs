@@ -359,6 +359,55 @@ fn chunk_end(paths: &[&[u8]], at: usize) -> usize {
 
 // ------------------------------------------------------------------- the seam
 
+/// One local branch's relation to the base it was measured against: commits
+/// on the branch not on the base, the other way round, and its tip's commit
+/// time in unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchActivity {
+    pub name: Vec<u8>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub when: i64,
+}
+
+/// Parses `git for-each-ref --format=%(refname:lstrip=2)%00%(ahead-behind:BASE)%00%(committerdate:unix)`:
+/// NUL-separated fields per line, the base's counts as `ahead behind`. A
+/// malformed line is skipped rather than failing the listing.
+fn parse_branch_activity(raw: &[u8]) -> Vec<BranchActivity> {
+    let mut out = Vec::new();
+    for line in raw.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.splitn(3, |&b| b == 0);
+        let (Some(name), Some(counts), Some(when)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let counts = String::from_utf8_lossy(counts);
+        let mut nums = counts.split_whitespace();
+        let (Some(ahead), Some(behind), None) = (nums.next(), nums.next(), nums.next()) else {
+            continue;
+        };
+        let (Ok(ahead), Ok(behind)) = (ahead.parse::<u32>(), behind.parse::<u32>()) else {
+            continue;
+        };
+        let Ok(when) = String::from_utf8_lossy(when).trim().parse::<i64>() else {
+            continue;
+        };
+        out.push(BranchActivity {
+            name: name.to_vec(),
+            ahead,
+            behind,
+            when,
+        });
+    }
+    out
+}
+
 /// One repository, as everything behind a client sees it.
 ///
 /// Reads only, for now — writes become verbs on this same trait when they
@@ -511,6 +560,13 @@ pub trait Repo: Send + Sync {
     /// counts. See [`gitten_core::refs`] for the model.
     fn branches(&self) -> Result<Vec<Branch>> {
         Err(unserved("branches"))
+    }
+
+    /// Every local branch's `(ahead, behind)` against `base` and its tip's
+    /// commit time, from one `for-each-ref` run. The default answers empty so
+    /// fakes that do not serve it keep compiling.
+    fn branch_activity(&self, _base: &[u8]) -> Result<Vec<BranchActivity>> {
+        Ok(Vec::new())
     }
 
     /// The branches as the remotes hold them, as of the last fetch. See
@@ -2307,6 +2363,18 @@ impl Repo for Binary {
             });
         }
         Ok(out)
+    }
+
+    fn branch_activity(&self, base: &[u8]) -> Result<Vec<BranchActivity>> {
+        let mut format = Vec::from(&b"%(refname:lstrip=2)%00%(ahead-behind:"[..]);
+        format.extend_from_slice(base);
+        format.extend_from_slice(b")%00%(committerdate:unix)");
+        let format_arg = [b"--format=".as_slice(), format.as_slice()].concat();
+        let raw = run_bytes(
+            &self.root,
+            &[b"for-each-ref", format_arg.as_slice(), b"refs/heads"],
+        )?;
+        Ok(parse_branch_activity(&raw))
     }
 
     fn worktree_branches(&self) -> Vec<String> {
@@ -14665,5 +14733,56 @@ mod tests {
             )
             .expect_err("a file that is not there is an error");
         assert!(err.contains("nope.md"), "the error names no file: {err}");
+    }
+
+    #[test]
+    fn branch_activity_parses_nul_separated_rows_and_skips_junk() {
+        let raw = b"main\0 0 0\0 1700000000\nagent/fix\0 3 2\0 1700000100\nbroken\0only one\0 1\0\nmain2\0 x y\0 1\0\n\n";
+        let rows = parse_branch_activity(raw);
+        assert_eq!(
+            rows,
+            vec![
+                BranchActivity {
+                    name: b"main".to_vec(),
+                    ahead: 0,
+                    behind: 0,
+                    when: 1_700_000_000,
+                },
+                BranchActivity {
+                    name: b"agent/fix".to_vec(),
+                    ahead: 3,
+                    behind: 2,
+                    when: 1_700_000_100,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn branch_activity_counts_ahead_behind_against_base() {
+        let repo = Scratch::new("branch-activity");
+        repo.write("a.txt", b"one\n");
+        repo.git(&["add", "a.txt"]);
+        repo.git(&["commit", "-q", "-m", "base"]);
+        repo.git(&["checkout", "-q", "-b", "feature"]);
+        repo.write("b.txt", b"two\n");
+        repo.git(&["add", "b.txt"]);
+        repo.git(&["commit", "-q", "-m", "feature"]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.write("c.txt", b"three\n");
+        repo.git(&["add", "c.txt"]);
+        repo.git(&["commit", "-q", "-m", "main moves on"]);
+        let rows = repo.open().branch_activity(b"main").expect("activity");
+        let feature = rows
+            .iter()
+            .find(|r| r.name == b"feature")
+            .expect("feature branch");
+        assert_eq!((feature.ahead, feature.behind), (1, 1));
+        let main = rows
+            .iter()
+            .find(|r| r.name == b"main")
+            .expect("main branch");
+        assert_eq!((main.ahead, main.behind), (0, 0));
+        assert!(main.when > 0);
     }
 }

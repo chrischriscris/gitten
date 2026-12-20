@@ -17,6 +17,7 @@ pub mod branchmap;
 pub mod clipboard;
 pub mod command;
 pub mod conflict;
+pub mod desks;
 pub mod differ;
 pub mod edit;
 pub mod font;

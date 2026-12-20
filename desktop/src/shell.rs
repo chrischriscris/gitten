@@ -5,12 +5,12 @@
 //! carries after the view switch, and its body. The shell owns everything
 //! around them, so switching screens never moves the chrome.
 
-use rune::{Align, Cx, El, Side, Tx, col, el, row};
+use rune::{Align, Cx, El, Side, Transition, Tx, col, el, icon, row};
 
 use crate::screens;
 use crate::state::{DeskKind, Screen, State};
 use crate::tokens as t;
-use crate::ui::{self, Button, ICON_MAP, ICON_OPERATIONS};
+use crate::ui::{self, Button, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let leading = cx.chrome_insets().leading.max(78.0);
@@ -19,7 +19,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t::bg())
-        .child(titlebar(s, leading));
+        .on_window_focus(|s: &mut State, focused, _tx: &mut Tx| s.focus_changed(focused));
+    // The picker mounts before the titlebar that holds its anchor, so Rune
+    // lifts the anchored overlay above the body painted after the strip.
+    if crate::desks::is_open(s) {
+        root = root.child(crate::desks::backdrop());
+        if let Some(picker) = crate::desks::overlay(s) {
+            root = root.child(picker);
+        }
+    }
+    root = root.child(titlebar(s, leading));
     if let Some(strip) = screens::strip(s) {
         root = root.child(strip);
     }
@@ -38,11 +47,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
-/// The title bar: room for the window's own controls, the desk tabs, the
-/// two cross-desk screens and Go to.
+/// The title bar: room for the window's own controls, the open desk tabs
+/// and `+`, the two cross-desk screens and Go to.
 fn titlebar(s: &State, leading: f32) -> El {
-    let mut tabs = row().gap(2.0).min_w(0.0);
-    for (i, desk) in s.desks.iter().enumerate() {
+    let open = s.opened.tabs();
+    let multiple = open.len() > 1;
+    let mut tabs = row().key("desk-tabs").gap(2.0).min_w(0.0).items_center();
+    for (i, path) in open.iter().enumerate() {
+        let Some(desk_index) = s.desks.iter().position(|d| d.raw_path == *path) else {
+            continue;
+        };
+        let desk = &s.desks[desk_index];
         let on = desk.here && Screen::VIEWS.contains(&s.screen);
         let mark = match desk.kind {
             DeskKind::Trunk => ui::dot(t::neutral(), 7.0),
@@ -50,7 +65,15 @@ fn titlebar(s: &State, leading: f32) -> El {
             DeskKind::Agent => ui::ring(t::ai(), 7.0),
         };
         let mut tab = row()
-            .key(format!("desk-{i}"))
+            .key(format!("desk:{}", String::from_utf8_lossy(path)))
+            .matched(format!("desk:{}", String::from_utf8_lossy(path)))
+            .matched_motion(t::motion::MOVE)
+            .transition(
+                Transition::scale(0.96)
+                    .combined(Transition::offset(0.0, -4.0))
+                    .combined(Transition::opacity()),
+            )
+            .transition_motion(t::motion::OPEN, t::motion::CLOSE)
             .h(t::TAB_H)
             .px(12.0)
             .gap(7.0)
@@ -62,6 +85,7 @@ fn titlebar(s: &State, leading: f32) -> El {
                 rune::Color::TRANSPARENT
             })
             .hover_fill(t::on())
+            .hover_group()
             .focusable(true)
             .child(mark)
             .child(ui::words(
@@ -75,8 +99,55 @@ fn titlebar(s: &State, leading: f32) -> El {
                 tab = tab.child(ui::bubble(changed.to_string(), t::key_text()));
             }
         }
-        tabs = tabs.child(tab.on_press(move |s: &mut State, _tx: &mut Tx| s.switch_desk(i)));
+        if multiple {
+            let close_path = path.clone();
+            let mut close = el()
+                .key(format!("desk-close-{i}"))
+                .label(format!("Close {}", desk.name))
+                .size(16.0, 16.0)
+                .items_center()
+                .justify_center()
+                .radius(4.0)
+                .hover_fill(t::on())
+                .on_press(move |s: &mut State, _tx: &mut Tx| s.close_desk(&close_path))
+                .child(
+                    icon(&ICON_CLOSE, 10.0)
+                        .color(t::muted())
+                        .group_color(t::text()),
+                );
+            if !desk.here {
+                close = close.group_opacity(0.0, 1.0);
+            }
+            tab = tab.child(close);
+        }
+        tabs =
+            tabs.child(tab.on_press(move |s: &mut State, _tx: &mut Tx| s.switch_desk(desk_index)));
     }
+    let mut add = row()
+        .key("desks-add")
+        .label("Open a worktree as a tab")
+        .h(t::TAB_H)
+        .min_w(26.0)
+        .px(6.0)
+        .gap(4.0)
+        .items_center()
+        .justify_center()
+        .radius(t::RADIUS_CONTROL)
+        .focusable(true)
+        .hover_fill(t::on())
+        .on_press(|s: &mut State, tx: &mut Tx| crate::desks::toggle(s, tx))
+        .child(icon(&ICON_PLUS, 14.0).color(t::idle()));
+    if s.desk_badge > 0 {
+        add = add.child(ui::bubble(s.desk_badge.to_string(), t::key_text()));
+    }
+    let desk_strip = row()
+        .key("desk-strip")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .items_center()
+        .child(tabs.min_w(0.0).shrink_by(1.0).clip_x())
+        .child(add.shrink_by(0.0));
     row()
         .key("titlebar")
         .w_full()
@@ -88,7 +159,7 @@ fn titlebar(s: &State, leading: f32) -> El {
         .fill(t::titlebar())
         .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
         .window_drag()
-        .child(tabs.grow(1.0).clip_x())
+        .child(desk_strip)
         .child(
             ui::icon_button("open-map", &ICON_MAP, s.screen == Screen::Map)
                 .on_press(|s: &mut State, _tx: &mut Tx| s.show(Screen::Map)),

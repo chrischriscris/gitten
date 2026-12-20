@@ -570,3 +570,21 @@ pub static ICON_MOVED: Icon = Icon::svg(
     "gitten-moved",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h9l-3-3M14 11H5l3 3"/></svg>"#,
 );
+
+/// The `+` that opens the worktree picker after the desk tabs.
+pub static ICON_PLUS: Icon = Icon::svg(
+    "gitten-plus",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"#,
+);
+
+/// The small close mark on a desk tab.
+pub static ICON_CLOSE: Icon = Icon::svg(
+    "gitten-close",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4"/></svg>"#,
+);
+
+/// The filter mark in the worktree picker's field.
+pub static ICON_FILTER: Icon = Icon::svg(
+    "gitten-filter",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4"/><path d="M10.2 10.2L13.5 13.5"/></svg>"#,
+);

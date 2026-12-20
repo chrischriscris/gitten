@@ -19,6 +19,13 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 |---|---|---|---|---|---|---|---|
 | `commands.palette` | `global: ctrl-k` |  | [shell/dispatch.rs](../gui/src/shell/dispatch.rs) | — | — | — | list every command, by mouse or by key |
 
+## desks
+
+| command | keys | writes | gui | desktop | tui | web | does |
+|---|---|---|---|---|---|---|---|
+| `desks.picker` |  |  | — | [desks.rs](../desktop/src/desks.rs) | — | — | open a worktree as a tab |
+| `desks.close` |  |  | — | [desks.rs](../desktop/src/desks.rs) | — | — | close this tab |
+
 ## settings
 
 | command | keys | writes | gui | desktop | tui | web | does |
