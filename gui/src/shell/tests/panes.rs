@@ -5,7 +5,7 @@ fn a_compiled_in_extension_registers_a_pane_without_a_screen_variant(cx: &mut Te
     let shell = shell(None, cx);
     let ran = Rc::new(Cell::new(false));
     let refreshed = Rc::new(Cell::new(Generation::default()));
-    let target = successful_generation();
+    let target = Generation::default().advance();
     shell.update(cx, |shell, cx| {
         cx.set_global(config::Active(Rc::new(Host::new())));
         shell.register_pane(

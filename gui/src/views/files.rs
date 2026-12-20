@@ -218,12 +218,6 @@ impl Files {
         self.model.changed()
     }
 
-    /// `(staged, total)` hunks across every counted path, for the sidebar's
-    /// footer sentence.
-    pub(crate) fn hunk_totals(&self) -> (u32, u32) {
-        self.model.hunk_totals()
-    }
-
     /// Staged files with their hunk counts, already converted for drawing.
     pub(crate) fn staged_summary(&self) -> Rc<Vec<StagedFile>> {
         self.staged.clone()

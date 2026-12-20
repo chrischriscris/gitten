@@ -3,8 +3,11 @@ use super::*;
 /// Milliseconds since the epoch, for the watcher's flag — its callback runs
 /// on notify's thread, where an `Instant` cannot be stamped atomically.
 pub(crate) fn epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    epoch_of(std::time::SystemTime::now())
+}
+
+pub(crate) fn epoch_of(at: std::time::SystemTime) -> u64 {
+    at.duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
@@ -132,7 +135,6 @@ impl DevShell {
                 }
                 JobEvent::Finished {
                     outcome: Err(error),
-                    generation,
                     name,
                     ..
                 } => {
@@ -153,14 +155,11 @@ impl DevShell {
                     // who cannot resolve what no pane shows. Nothing on this
                     // queue reads, so every finish schedules the same
                     // re-acquire wave a success does.
-                    if generation > self.generation {
-                        self.generation = generation;
-                        self.refresh_stale(cx);
-                    }
+                    self.generation = self.generation.advance();
+                    self.refresh_stale(cx);
                 }
                 JobEvent::Finished {
                     outcome: Ok(()),
-                    generation,
                     done,
                     name,
                     ..
@@ -196,10 +195,8 @@ impl DevShell {
                     } else if name.starts_with("push ") {
                         self.last_push = Some(Instant::now());
                     }
-                    if generation > self.generation {
-                        self.generation = generation;
-                        self.refresh_stale(cx);
-                    }
+                    self.generation = self.generation.advance();
+                    self.refresh_stale(cx);
                     // A job that named its finish gets its sentence in this
                     // band — the sync verbs' pushed/pulled/fetched. Said
                     // once, beside the facts the refresh above puts back on
@@ -224,7 +221,9 @@ impl DevShell {
         };
         self.sync_operation();
         self.invalidate_refresh();
-        self.refresh_since = self.repo_changed.load(Ordering::Relaxed);
+        // Less one: a change in the very millisecond the loads spawn may
+        // have missed them, and it stays owed.
+        self.refresh_since = epoch_ms().saturating_sub(1);
         let refresh_id = self.refresh_id;
         let host = config::host(cx);
         let target = self.generation;
@@ -385,8 +384,8 @@ impl DevShell {
             self.repo_watch_path = Some(path.clone());
             self.repo_watch = {
                 let flag = self.repo_changed.clone();
-                match gitten_app::watch::repo(&path, move || {
-                    flag.store(epoch_ms(), Ordering::Relaxed)
+                match gitten_app::watch::repo(&path, move |at| {
+                    flag.fetch_max(epoch_of(at), Ordering::Relaxed);
                 }) {
                     Ok(watch) => Some(watch),
                     Err(e) => {

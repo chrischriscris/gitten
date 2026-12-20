@@ -44,7 +44,18 @@ shot NAME           the frame as NAME.png
 state               the shell as JSON: destination, keyboard, focused pane, every
                     pane's label, the notice and error band, running job, open
                     overlays, the write generation, viewport size and scale
+sh COMMAND          a shell command in the repository's directory: a change the
+                    window did not make. Takes the rest of its line, `;`s too:
+                    sh echo b >> a.txt; git add a.txt
 ```
+
+**`sh` is the outside world.** A save in an editor, a commit in a terminal, an
+edit to `gitten.toml`: everything the window has to notice rather than do.
+Its settle waits for the repository watcher's wave too (the two-second floor
+included, so expect `busyMs` near 2000), and its JSON carries the command's
+`exit` and `output`. A nonzero exit fails the step. Point it at a scratch
+repository, and set `GITTEN_CONFIG` to a scratch file before editing a config
+with it; the default is the user's own.
 
 **Coordinates are logical pixels.** A shot is at the window's scale factor
 (`scale` in `state`, 2 on a Retina display), so a point measured on a 2560×1600
@@ -65,10 +76,26 @@ with `state` or `shot`.
 
 **Settling waits for the work a person would wait for.** After each step the run
 ticks simulated time and waits until no write is running, no refresh wave is in
-flight, no main-view load is pending and no repository change is owed a wave.
-It also waits until that has held for 150 ms of real time, because writes run on
-the job worker's own thread and the watcher on notify's. A step that is still
-busy after 10 s is marked `"unsettled": true` rather than hidden.
+flight and no main-view load is pending. It also waits until that has held for
+150 ms of real time, because writes run on the job worker's own thread and the
+watcher on notify's. A step that is still busy after 10 s is marked
+`"unsettled": true` rather than hidden.
+
+**Every settling step reports `busyMs`:** how long, in real milliseconds, the
+window stayed busy before it went quiet. It counts what runs off GPUI's
+executor, the job worker's thread and the watcher; a refresh's reads the test
+dispatcher finishes inside the settle's first tick read as 0. A write whose own
+refresh lands reads tens of milliseconds; a number near 2000 means something
+waited on the repository watcher, whose rate floor is two seconds of *real*
+time. That is
+also why `wait MS` cannot stand in for it: `wait` moves the simulated clock,
+and 3000 simulated milliseconds pass in a fraction of a real second.
+
+A change the watcher has stamped but not yet turned into a wave is not waited
+for, except after `sh`, which is the one step whose change arrives that way. A
+write's own index rename is heard a few milliseconds after the write's wave has
+started, but it is dated by the file and not by the hearing, so that wave covers
+it and no second one follows.
 
 The config is the user's `gitten.toml`, so shots match what they see. Set
 `GITTEN_CONFIG` to a file of your own when a run has to be independent of it. The

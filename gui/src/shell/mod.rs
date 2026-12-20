@@ -267,21 +267,22 @@ pub struct DevShell {
     /// the wave lands under a newer generation, which must read as spent
     /// rather than suppress the very re-aim the record was waiting for.
     pub(crate) queued_write: Option<u64>,
-    /// When the repository last changed on disk, stamped by the watcher's
-    /// callback as epoch milliseconds — an `AtomicU64` because that callback
-    /// runs on notify's thread, not ours. Window activation stamps it too:
-    /// coming back to the window is the same question as a file event. Zero
-    /// until anything fires.
+    /// When the repository last changed on disk, as epoch milliseconds: the
+    /// watcher dates each event by the file it reports, not by when notify
+    /// delivered it (`watch::repo` says why), and the newest date wins. An
+    /// `AtomicU64` because that callback runs on notify's thread, not ours.
+    /// Window activation stamps it too: coming back to the window is the
+    /// same question as a file event. Zero until anything fires.
     pub(crate) repo_changed: Arc<AtomicU64>,
     /// The stamp [`DevShell::note_repo_event`] last turned into a wave — the
     /// flag is read as `repo_changed > repo_seen`, never cleared, so an
     /// event that lands while a wave is in flight is still owed one.
     pub(crate) repo_seen: u64,
-    /// The flag's value at the moment the in-flight wave began. An event is
-    /// stamped after its write completed, so everything stamped before a
-    /// wave's loads spawned is read by that wave — including the churn our
-    /// own writes leave in the flag, which would otherwise buy a second,
-    /// identical wave 250ms after every one. When the wave lands,
+    /// The moment the in-flight wave began, as epoch milliseconds less one.
+    /// A change dated before a wave's loads spawned is read by that wave,
+    /// however late its event arrives — which is what keeps a write's own
+    /// index rename, heard a few milliseconds after the write's wave has
+    /// started, from buying a second, identical one. When the wave lands,
     /// `repo_seen` ratchets up to this.
     pub(crate) refresh_since: u64,
     /// The live watcher, and the root it points at. Held because dropping it

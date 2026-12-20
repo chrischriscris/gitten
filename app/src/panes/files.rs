@@ -544,12 +544,6 @@ impl Files {
         self.hunks.0
     }
 
-    /// `(staged, total)` hunks across every counted path, for the sidebar's
-    /// footer sentence.
-    pub fn hunk_totals(&self) -> (u32, u32) {
-        self.hunks
-    }
-
     /// The directory-grouped projection, when this pane was constructed with
     /// one (`with_grouped`).
     pub fn grouped(&self) -> Option<&GroupedRows> {
@@ -1357,7 +1351,6 @@ mod tests {
         assert_eq!(pane.changed(), 4);
         assert_eq!(pane.total_files(), 5);
         assert_eq!(pane.staged_hunks(), 3);
-        assert_eq!(pane.hunk_totals(), (3, 5));
         assert_eq!(pane.counts().get(b"src/main.rs".as_slice()), Some(&(1, 3)));
         let summary = pane.staged_summary();
         assert_eq!(summary.len(), 2);

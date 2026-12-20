@@ -3,7 +3,7 @@ use super::*;
 #[gpui::test]
 fn one_generation_refreshes_every_visible_repository_pane(cx: &mut TestAppContext) {
     let shell = shell(None, cx);
-    let generation = successful_generation();
+    let generation = Generation::default().advance();
     let calls = Arc::new(AtomicUsize::new(0));
     let path = PathBuf::from("/fake");
     let source = Source::Repo {
@@ -119,15 +119,17 @@ fn a_repository_event_raises_one_wave_and_the_silences_hold(cx: &mut TestAppCont
         shell.note_repo_event(cx);
         assert_eq!(shell.refresh_pending, 1, "a consumed stamp fired again");
 
-        // And a stamp that lands inside the wave stays owed — stamping
+        // And a change dated after the wave began stays owed — stamping
         // it here, before the wave is parked home.
-        shell.repo_changed.store(
-            (epoch_ms() - 1_000).max(shell.repo_seen + 1),
-            Ordering::Relaxed,
-        );
+        shell
+            .repo_changed
+            .fetch_max(shell.refresh_since + 1, Ordering::Relaxed);
     });
     cx.run_until_parked();
     assert_eq!(calls.load(Ordering::Relaxed), 1, "one stamp, one load");
+    // Past the debounce, which reads that fresh stamp as a burst still
+    // landing.
+    std::thread::sleep(Duration::from_millis(260));
 
     shell.update(cx, |shell, cx| {
         assert_eq!(shell.refresh_pending, 0);
@@ -141,6 +143,11 @@ fn a_repository_event_raises_one_wave_and_the_silences_hold(cx: &mut TestAppCont
             shell.refresh_pending >= 1,
             "an event inside a wave was lost with it"
         );
+        // A write's own echo: the index rename it made before this wave
+        // began, heard only now that the wave is running.
+        shell
+            .repo_changed
+            .fetch_max(shell.refresh_since, Ordering::Relaxed);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -148,11 +155,12 @@ fn a_repository_event_raises_one_wave_and_the_silences_hold(cx: &mut TestAppCont
         2,
         "the owed stamp got its wave"
     );
+    std::thread::sleep(Duration::from_millis(260));
 
     shell.update(cx, |shell, cx| {
-        // And that wave consumed the stamp that raised it: floor out of
-        // the way, a quiet tick still raises nothing — which is also why
-        // a write's own churn costs no second wave.
+        // And that wave covered both the stamp that raised it and the
+        // echo heard while it ran: floor and debounce out of the way, a
+        // quiet tick still raises nothing.
         shell.repo_wave_at = Instant::now() - Duration::from_secs(10);
         shell.note_repo_event(cx);
         assert_eq!(shell.refresh_pending, 0, "a covered stamp fired again");

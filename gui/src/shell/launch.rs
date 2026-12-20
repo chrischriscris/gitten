@@ -1022,7 +1022,7 @@ pub(crate) fn open_main_window(launch: Launch, cx: &mut App) {
                     // the wave so the same debounce and rate floor decide.
                     let sub = cx.observe_window_activation(window, |this, window, _| {
                         if window.is_window_active() {
-                            this.repo_changed.store(epoch_ms(), Ordering::Relaxed);
+                            this.repo_changed.fetch_max(epoch_ms(), Ordering::Relaxed);
                         }
                     });
                     shell._window_subs.push(sub);

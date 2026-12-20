@@ -8,7 +8,7 @@ use super::{
 use crate::views::commits::Commits;
 use crate::views::workspace;
 use gitten_app::cli::{Source, View};
-use gitten_app::jobs::{Event as JobEvent, Generation, Job, Runner, Submitter};
+use gitten_app::jobs::{Generation, Job, Runner, Submitter};
 use gitten_core::host::Host;
 use gitten_core::status::Status;
 use gitten_core::Commit;
@@ -116,29 +116,6 @@ impl Job for Succeed {
 
     fn run(self: Box<Self>) -> Result<(), String> {
         Ok(())
-    }
-}
-
-fn successful_generation() -> Generation {
-    let runner = Runner::new();
-    runner
-        .submitter()
-        .submit(Box::new(Succeed))
-        .unwrap_or_else(|_| panic!("runner rejected a job"));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        while let Some(event) = runner.try_next() {
-            if let JobEvent::Finished {
-                generation,
-                outcome: Ok(()),
-                ..
-            } = event
-            {
-                return generation;
-            }
-        }
-        assert!(Instant::now() < deadline, "job did not finish");
-        std::thread::yield_now();
     }
 }
 
@@ -1494,6 +1471,26 @@ impl Job for Fails {
     fn run(self: Box<Self>) -> Result<(), String> {
         Err("git commit: hook declined".into())
     }
+}
+
+/// A write's finish refreshes however far the window's own epoch has
+/// run ahead of the queue. A repository launch starts at the skeleton's
+/// wave target and every watcher wave advances it, while the worker has
+/// finished nothing; comparing the two once skipped the first write's
+/// refresh, and every one after an outside change, until the watcher
+/// caught up two seconds later.
+#[gpui::test]
+fn a_write_refreshes_after_the_window_moved_on_without_one(cx: &mut TestAppContext) {
+    let (shell, _repo, _handle) = files_shell(cx);
+    let submit = wire_runner(&shell, cx);
+    let ahead = Generation::default().advance().advance().advance();
+    shell.update(cx, |shell, _| shell.generation = ahead);
+    assert!(submit.submit(Box::new(Succeed)).is_ok());
+    pump_write(&shell, cx);
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.generation, ahead.advance());
+        assert_eq!(shell.refresh_pending, 0, "the wave never came home");
+    });
 }
 
 struct CommitJob {
