@@ -131,6 +131,8 @@ pub enum Reloaded {
         local: Vec<Branch>,
         /// A decorating read's failure, for the notice band or status line.
         warning: Option<String>,
+        /// Which branch is trunk, per [`gitten_core::refs::trunk`].
+        trunk: Option<String>,
     },
     Stashes {
         label: String,
@@ -287,6 +289,7 @@ pub fn load(
                 head: loaded.head,
                 local: loaded.local,
                 warning: loaded.warning,
+                trunk: loaded.trunk,
             })
         }
         Reload::Stashes => {

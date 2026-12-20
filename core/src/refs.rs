@@ -481,6 +481,25 @@ pub enum UndoKind {
     Move { selector: String },
 }
 
+/// Which local branch is trunk: the one the remote's HEAD names, when it is
+/// here; else `main`, else `master`; else the remote's choice even with no
+/// local copy, so a caller can still compare against `origin/<name>`.
+/// `None` when nothing says.
+///
+/// One rule for every client: review's base, the map's spine and a desk's
+/// kind all ask the same question and must get the same answer.
+pub fn trunk(local: &[Branch], remote_head: Option<&str>) -> Option<String> {
+    let has = |name: &str| local.iter().any(|b| b.name.as_bytes() == name.as_bytes());
+    if let Some(head) = remote_head.filter(|h| has(h)) {
+        return Some(head.to_string());
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|name| has(name))
+        .map(str::to_string)
+        .or_else(|| remote_head.map(str::to_string))
+}
+
 /// Classifies the step from `before` (`HEAD@{1}`) to `after` (`HEAD@{0}`),
 /// or `None` when there is nothing to walk back: outside a checkout, the
 /// two entries naming the same commit means the move was a no-op in terms
@@ -802,5 +821,32 @@ mod tests {
         };
         assert_ne!(gone, synced);
         assert_eq!(gone.ahead, None);
+    }
+
+    #[test]
+    fn trunk_takes_the_remotes_word_then_main_then_master() {
+        let local = |names: &[&str]| -> Vec<Branch> {
+            names
+                .iter()
+                .map(|n| Branch {
+                    name: RefName::from_bytes(n.as_bytes()),
+                    commit: String::new(),
+                    upstream: None,
+                    head: false,
+                })
+                .collect()
+        };
+        let both = local(&["master", "main", "develop"]);
+        assert_eq!(trunk(&both, Some("develop")).as_deref(), Some("develop"));
+        assert_eq!(trunk(&both, None).as_deref(), Some("main"));
+        assert_eq!(
+            trunk(&local(&["master"]), Some("gone")).as_deref(),
+            Some("master")
+        );
+        assert_eq!(
+            trunk(&local(&["x"]), Some("trunk")).as_deref(),
+            Some("trunk")
+        );
+        assert_eq!(trunk(&local(&["x"]), None), None);
     }
 }

@@ -519,6 +519,20 @@ pub trait Repo: Send + Sync {
         Err(unserved("remote branches"))
     }
 
+    /// How far `tip` has moved from `base` and `base` from `tip`, as
+    /// `(ahead, behind)`: commits on `tip` not on `base`, and the other way.
+    /// Exact, one `rev-list --left-right --count`, however far apart.
+    fn ahead_behind(&self, _base: &[u8], _tip: &[u8]) -> Result<(u32, u32)> {
+        Err(unserved("ahead and behind"))
+    }
+
+    /// The branch `origin/HEAD` names (`main`), or the first remote's when
+    /// there is no `origin`; `None` when no remote has the alias. A clone
+    /// writes it, so it is the remote's own word for trunk.
+    fn remote_head(&self) -> Result<Option<String>> {
+        Err(unserved("the remote's HEAD"))
+    }
+
     /// The local branches checked out in a **worktree other than this one** —
     /// the branches a checkout here would be refused for. A display garnish,
     /// so it is not fallible: a backend that cannot say (an old git, a
@@ -2420,6 +2434,29 @@ impl Repo for Binary {
         // Outside a bisection this is git's quiet no-op, and ours too —
         // ending nothing is not an error.
         run_bytes(&self.root, &[b"bisect", b"reset"]).map(|_| ())
+    }
+
+    fn ahead_behind(&self, base: &[u8], tip: &[u8]) -> Result<(u32, u32)> {
+        match self.counts(base, tip) {
+            (Some(ahead), Some(behind)) => Ok((ahead, behind)),
+            _ => Err(format!(
+                "cannot compare {} with {}",
+                String::from_utf8_lossy(tip),
+                String::from_utf8_lossy(base)
+            )),
+        }
+    }
+
+    fn remote_head(&self) -> Result<Option<String>> {
+        // The third thing the one ref listing says; asked beside `branches`
+        // and `remote_branches`, it shares their process.
+        let tables = self.ref_tables()?;
+        let pick = tables
+            .remote_heads
+            .iter()
+            .find(|(remote, _)| remote == b"origin")
+            .or_else(|| tables.remote_heads.first());
+        Ok(pick.map(|(_, branch)| lossy(branch)))
     }
 
     fn remote_branches(&self) -> Result<Vec<RemoteBranch>> {
@@ -4762,11 +4799,11 @@ fn tree_blob_oid(root: &Path, rev: &[u8], path: &[u8]) -> Result<Option<String>>
 const BRANCH_FORMAT: &str = concat!(
     "%(refname)%00%(objectname)%00%(upstream)",
     "%00%(upstream:remotename)%00%(upstream:remoteref)",
-    "%00%(upstream:track)%00%(HEAD)"
+    "%00%(upstream:track)%00%(HEAD)%00%(symref)"
 );
 
 /// Fields per [`BRANCH_FORMAT`] record.
-const BRANCH_ARITY: usize = 7;
+const BRANCH_ARITY: usize = 8;
 
 /// A full local ref starts here; whatever follows is the branch's own name.
 const HEADS_PREFIX: &[u8] = b"refs/heads/";
@@ -4875,6 +4912,10 @@ struct RefTables {
     heads: Vec<RawBranch>,
     /// The branches as the remotes hold them, in git's default refname order.
     remotes: Vec<RemoteBranch>,
+    /// Each remote's `<remote>/HEAD` alias, as `(remote, branch)`: the
+    /// branch a clone checked out first, which is the remote's own answer
+    /// to "which branch is trunk". Read off the same listing for free.
+    remote_heads: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The cell one in-flight ref listing runs against, shared by the reads that
@@ -4906,6 +4947,7 @@ type RefRead = std::sync::Arc<std::sync::OnceLock<Result<RefTables>>>;
 fn parse_ref_tables(raw: &[u8]) -> RefTables {
     let mut heads = Vec::new();
     let mut remotes = Vec::new();
+    let mut remote_heads = Vec::new();
     for line in raw.split(|b| *b == b'\n') {
         if line.is_empty() {
             continue;
@@ -4921,6 +4963,8 @@ fn parse_ref_tables(raw: &[u8]) -> RefTables {
             heads.push(branch_record(&f));
         } else if let Some(r) = remote_record(&f) {
             remotes.push(r);
+        } else if let Some(head) = remote_head_record(&f) {
+            remote_heads.push(head);
         }
     }
     remotes.sort_unstable_by(|a, b| {
@@ -4929,7 +4973,22 @@ fn parse_ref_tables(raw: &[u8]) -> RefTables {
             .cmp(b.remote.as_bytes())
             .then_with(|| a.branch.as_bytes().cmp(b.branch.as_bytes()))
     });
-    RefTables { heads, remotes }
+    RefTables {
+        heads,
+        remotes,
+        remote_heads,
+    }
+}
+
+/// The `<remote>/HEAD` alias out of one record: `(remote, branch)` when the
+/// refname is `refs/remotes/<remote>/HEAD` and its symref target sits under
+/// the same remote. A target elsewhere names no branch of that remote and is
+/// dropped rather than guessed at.
+fn remote_head_record(f: &[&[u8]]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let remote = f[0].strip_prefix(REMOTES_PREFIX)?.strip_suffix(b"/HEAD")?;
+    let target = f[7].strip_prefix(REMOTES_PREFIX)?;
+    let branch = target.strip_prefix(remote)?.strip_prefix(b"/")?;
+    (!remote.is_empty() && !branch.is_empty()).then(|| (remote.to_vec(), branch.to_vec()))
 }
 
 /// One [`BRANCH_FORMAT`] record over a local branch, fields already split.
@@ -7793,6 +7852,23 @@ mod tests {
         assert_eq!(got[0].remote.as_bytes(), b"origin");
         assert_eq!(got[0].branch.as_bytes(), b"main");
         assert_eq!(got[0].commit, r.rev_parse("refs/remotes/origin/main"));
+        assert_eq!(r.open().remote_head(), Ok(Some("main".to_string())));
+        assert_eq!(
+            r.open().ahead_behind(b"refs/remotes/origin/main", b"HEAD"),
+            Ok((0, 0))
+        );
+        r.write("local.txt", b"local\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "local"]);
+        assert_eq!(
+            r.open().ahead_behind(b"refs/remotes/origin/main", b"HEAD"),
+            Ok((1, 0)),
+            "ahead is the tip's own commits"
+        );
+        assert_eq!(
+            r.open().ahead_behind(b"HEAD", b"refs/remotes/origin/main"),
+            Ok((0, 1))
+        );
     }
 
     /// `for-each-ref` as the tests would run it themselves, refnames only —
@@ -8921,8 +8997,8 @@ mod tests {
         // itself. A warning line and a truncated tail are skipped whole,
         // never allowed to shift another record's fields.
         let raw = b"\
-            refs/heads/main\0abc\0\0\0\0\0*\n\
-            refs/heads/gone\0def\0refs/remotes/origin/main\0origin\0refs/heads/main\0[gone]\0 \n\
+            refs/heads/main\0abc\0\0\0\0\0*\0\n\
+            refs/heads/gone\0def\0refs/remotes/origin/main\0origin\0refs/heads/main\0[gone]\0 \0\n\
             warning: something git wanted to say\n\
             refs/heads/truncated\x00123";
 
@@ -8958,11 +9034,11 @@ mod tests {
         // are fed in the order that sort puts them (`origin-x` commits more
         // recently than `origin`), and refname order puts `origin` first.
         let raw = b"\
-            refs/heads/main\x00111\0\0\0\0\0*\n\
-            refs/remotes/origin-x/baz\x00444\0\0\0\0\0 \n\
-            refs/remotes/origin/foo\x00333\0\0\0\0\0 \n\
-            refs/remotes/origin/HEAD\x00555\0\0\0\0\0 \n\
-            refs/remotes/origin.bar\x00222\0\0\0\0\0 \n";
+            refs/heads/main\x00111\0\0\0\0\0*\0\n\
+            refs/remotes/origin-x/baz\x00444\0\0\0\0\0 \0\n\
+            refs/remotes/origin/foo\x00333\0\0\0\0\0 \0\n\
+            refs/remotes/origin/HEAD\x00555\0\0\0\0\0 \0refs/remotes/origin/foo\n\
+            refs/remotes/origin.bar\x00222\0\0\0\0\0 \0\n";
 
         let got = parse_ref_tables(raw);
         assert_eq!(got.heads.len(), 1, "{got:?}");
@@ -8983,6 +9059,11 @@ mod tests {
             "refname order, whatever order the shared sort handed them in"
         );
         assert_eq!(got.remotes[0].commit, "333", "fields stay positional");
+        assert_eq!(
+            got.remote_heads,
+            vec![(b"origin".to_vec(), b"foo".to_vec())],
+            "the HEAD alias is not a branch, but it names the remote's trunk"
+        );
     }
 
     #[test]

@@ -116,6 +116,9 @@ pub struct State {
     pub head: Option<HeadState>,
     /// Local branches, with their upstreams' ahead/behind counts.
     pub local: Vec<Branch>,
+    /// Which branch is trunk, per `gitten_core::refs::trunk`: review's base,
+    /// the map's spine, the desk tab drawn as trunk.
+    pub trunk: Option<String>,
     pub stashes: Vec<Stash>,
     pub diff: Option<ShownDiff>,
 
@@ -233,6 +236,7 @@ impl State {
             commits: Commits::new(Vec::new()),
             head: None,
             local: Vec::new(),
+            trunk: None,
             stashes: Vec::new(),
             diff: None,
             summary: TextEdit::new(""),
@@ -346,16 +350,25 @@ impl State {
                 prepared,
                 head,
                 local,
+                trunk,
                 ..
             } => {
                 self.branches.replace_rows(prepared.rows);
                 self.head = head;
                 self.local = local;
+                if self.trunk != trunk {
+                    self.trunk = trunk;
+                    let trunk = self.trunk.as_deref();
+                    for desk in &mut self.desks {
+                        desk.kind = desk_kind(&desk.name, trunk);
+                    }
+                    sort_desks(&mut self.desks);
+                }
             }
             Reloaded::Stashes { stashes, .. } => self.stashes = stashes,
             Reloaded::Worktrees {
                 worktrees, here, ..
-            } => self.desks = desks(&worktrees, &here),
+            } => self.desks = desks(&worktrees, &here, self.trunk.as_deref()),
             Reloaded::Commits { prepared, .. } => self.commits.replace_prepared(prepared),
             Reloaded::Diff { label, files } => {
                 if let Reload::Diff { source } = reload {
@@ -469,7 +482,7 @@ fn slot(reload: &Reload) -> &'static str {
 }
 
 /// The desks a worktree listing describes, this checkout first.
-fn desks(worktrees: &[Worktree], here: &[u8]) -> Vec<Desk> {
+fn desks(worktrees: &[Worktree], here: &[u8], trunk: Option<&str>) -> Vec<Desk> {
     let mut out: Vec<Desk> = worktrees
         .iter()
         .filter(|w| !w.bare)
@@ -478,13 +491,7 @@ fn desks(worktrees: &[Worktree], here: &[u8]) -> Vec<Desk> {
                 Some(b) => String::from_utf8_lossy(b).into_owned(),
                 None => w.head.chars().take(7).collect(),
             };
-            let kind = if name == "main" || name == "master" {
-                DeskKind::Trunk
-            } else if name.starts_with("agent/") {
-                DeskKind::Agent
-            } else {
-                DeskKind::Mine
-            };
+            let kind = desk_kind(&name, trunk);
             Desk {
                 name,
                 path: PathBuf::from(String::from_utf8_lossy(&w.path).into_owned()),
@@ -493,8 +500,23 @@ fn desks(worktrees: &[Worktree], here: &[u8]) -> Vec<Desk> {
             }
         })
         .collect();
-    out.sort_by_key(|d| (!d.here, d.kind != DeskKind::Trunk));
+    sort_desks(&mut out);
     out
+}
+
+fn desk_kind(name: &str, trunk: Option<&str>) -> DeskKind {
+    if trunk == Some(name) {
+        DeskKind::Trunk
+    } else if name.starts_with("agent/") {
+        DeskKind::Agent
+    } else {
+        DeskKind::Mine
+    }
+}
+
+/// This checkout first, then trunk, then the rest as listed.
+fn sort_desks(desks: &mut [Desk]) {
+    desks.sort_by_key(|d| (!d.here, d.kind != DeskKind::Trunk));
 }
 
 /// Startup hands the worker threads a way to wake the frame loop.

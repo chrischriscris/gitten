@@ -451,12 +451,10 @@ fn pull_preview(s: &State) -> El {
     };
     let remote = upstream.remote.to_string_lossy().into_owned();
     let target_branch = upstream.branch.to_string_lossy().into_owned();
-    let merge = upstream.ahead.unwrap_or(0) > 0;
-    let command_text = if merge {
-        "git pull"
-    } else {
-        "git pull --ff-only"
-    };
+    // Pull is `git pull --ff-only` (`Repo::pull`), so a branch with commits
+    // of its own cannot take one: say so instead of promising a merge.
+    let diverged = upstream.ahead.unwrap_or(0) > 0;
+    let command_text = "git pull --ff-only";
     if upstream.behind == Some(0) {
         return root
             .child(title_row("Nothing to pull", None))
@@ -508,7 +506,14 @@ fn pull_preview(s: &State) -> El {
         None => ui::muted("loading"),
     };
     let rows = vec![
-        ("Kind", ui::ui(if merge { "merge" } else { "fast-forward" })),
+        (
+            "Kind",
+            if diverged {
+                ui::words("diverged · not a fast-forward", t::ui(), t::warn())
+            } else {
+                ui::ui("fast-forward")
+            },
+        ),
         ("Conflicts", conflicts_el),
         ("Uncommitted work", uncommitted_el),
     ];

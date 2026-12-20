@@ -534,6 +534,8 @@ pub fn files(repo: &dyn Repo) -> Result<LoadedFiles, String> {
 #[derive(Debug)]
 pub struct LoadedBranches {
     pub label: String,
+    /// Which branch is trunk, per [`gitten_core::refs::trunk`].
+    pub trunk: Option<String>,
     /// The local branches, most recently committed first, the checked-out
     /// one first of all.
     pub local: Vec<Branch>,
@@ -569,14 +571,19 @@ pub fn branches(repo: &dyn Repo) -> Result<LoadedBranches, String> {
         let remotes = s.spawn(|| repo.remote_branches());
         let head = s.spawn(|| repo.head());
         let taken = s.spawn(|| repo.worktree_branches());
+        let remote_head = s.spawn(|| repo.remote_head());
         let local = joined(local).map_err(|e| format!("branch reads failed: {e}"))?;
         let remotes = joined(remotes).map_err(|e| format!("branch reads failed: {e}"))?;
         let (head, warning) = match joined(head) {
             Ok(head) => (Some(head), None),
             Err(e) => (None, Some(format!("branch reads failed: {e}"))),
         };
+        // Decorative: a backend that cannot say falls back to the names.
+        let remote_head = joined(remote_head).ok().flatten();
+        let trunk = gitten_core::refs::trunk(&local, remote_head.as_deref());
         Ok(LoadedBranches {
             label: joined(title),
+            trunk,
             local,
             remotes,
             head,

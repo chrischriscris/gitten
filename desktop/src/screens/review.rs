@@ -414,7 +414,8 @@ pub fn poll(s: &mut State) -> bool {
         if need {
             s.review.requested_head = head;
             let host = s.host.clone();
-            let rx = s.spawn_read(move |repo| load_review(repo, &host));
+            let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
+            let rx = s.spawn_read(move |repo| load_review(repo, &host, trunk));
             s.review.rx = Some(rx);
             changed = true;
         }
@@ -429,11 +430,7 @@ fn head_commit(s: &State) -> Option<String> {
     }
 }
 
-fn load_review(repo: &dyn gitten_git::Repo, host: &Host) -> Loaded {
-    let trunk = match repo.branches() {
-        Ok(branches) if branches.iter().any(|b| b.name.as_bytes() == b"main") => "main",
-        _ => "master",
-    };
+fn load_review(repo: &dyn gitten_git::Repo, host: &Host, trunk: String) -> Loaded {
     let diff = Reload::Diff {
         source: DiffSource::Revspec {
             arg: format!("{trunk}...HEAD"),
@@ -444,11 +441,11 @@ fn load_review(repo: &dyn gitten_git::Repo, host: &Host) -> Loaded {
         _ => Vec::new(),
     };
     let commits = repo
-        .log_at(format!("{trunk}..HEAD").as_bytes(), 500)
-        .map(|commits| commits.len())
+        .ahead_behind(trunk.as_bytes(), b"HEAD")
+        .map(|(ahead, _)| ahead as usize)
         .unwrap_or(0);
     Loaded {
-        trunk: trunk.to_string(),
+        trunk,
         files,
         commits,
     }

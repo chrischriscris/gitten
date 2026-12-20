@@ -340,16 +340,8 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn read_map(repo: &dyn Repo, locals: Vec<LocalSnap>) -> MapData {
+fn read_map(repo: &dyn Repo, locals: Vec<LocalSnap>, trunk_name: String) -> MapData {
     let names: HashSet<&str> = locals.iter().map(|l| l.name.as_str()).collect();
-    let trunk_name = if names.contains("main") {
-        "main"
-    } else if names.contains("master") {
-        "master"
-    } else {
-        "main"
-    }
-    .to_string();
 
     let trunk_raw = repo.log_at(trunk_name.as_bytes(), 40).unwrap_or_default();
     let trunk_commits: Vec<CommitView> = trunk_raw.iter().map(CommitView::from).collect();
@@ -433,14 +425,14 @@ fn read_branch(
         .last()
         .and_then(|c| c.parents.first().cloned())
         .filter(|sha| !sha.is_empty());
-    let behind = match fork.as_deref().and_then(|s| trunk_pos.get(s).copied()) {
-        Some(pos) => pos,
-        None => {
-            let behind_log = repo
-                .log_at(format!("{refname}..{trunk}").as_bytes(), 100)
-                .unwrap_or_default();
-            behind_log.len().min(99) as u32
-        }
+    // Exact, however long ago the branch forked; the trunk window's
+    // position is only the fallback for a backend that cannot count.
+    let behind = match repo.ahead_behind(trunk.as_bytes(), refname.as_bytes()) {
+        Ok((_, behind)) => behind,
+        Err(_) => fork
+            .as_deref()
+            .and_then(|s| trunk_pos.get(s).copied())
+            .unwrap_or(0),
     };
     Some(RawBranch {
         name,
@@ -610,7 +602,8 @@ pub fn poll(s: &mut State) -> bool {
                     .map(|u| (u.remote.to_string_lossy().into_owned(), u.ahead, u.behind)),
             })
             .collect();
-        let rx = s.spawn_read(move |repo| read_map(repo, locals));
+        let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
+        let rx = s.spawn_read(move |repo| read_map(repo, locals, trunk));
         s.map.rx = Some(rx);
         s.map.requested = true;
         changed = true;
