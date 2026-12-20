@@ -16,8 +16,8 @@ use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::{Commit, LineKind, assign_lanes};
 use rune::{
-    Color, El, GrowthSpec, Key, KeyEvent, LineCap, Path, ScrollPos, ScrollSpec, Shape, Tx, canvas,
-    col, el, row,
+    Color, El, GrowthSpec, KeyEvent, LineCap, Path, ScrollPos, ScrollSpec, Shape, Tx, canvas, col,
+    el, row,
 };
 
 use crate::shell;
@@ -372,28 +372,28 @@ fn list_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     s.commits.set_height(s.history.rows.max(1));
-    let moved = match ev.key {
-        Key::Down => {
+    let moved = match crate::keys::command(s, "commits", ev) {
+        Some("view.down") => {
             s.commits.move_by(1);
             true
         }
-        Key::Up => {
+        Some("view.up") => {
             s.commits.move_by(-1);
             true
         }
-        Key::PageDown => {
+        Some("view.page-down") => {
             s.commits.page(1);
             true
         }
-        Key::PageUp => {
+        Some("view.page-up") => {
             s.commits.page(-1);
             true
         }
-        Key::Home => {
+        Some("view.top") => {
             s.commits.to_top();
             true
         }
-        Key::End => {
+        Some("view.bottom") => {
             s.commits.to_bottom();
             true
         }

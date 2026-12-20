@@ -406,41 +406,23 @@ pub fn body(s: &State) -> El {
 }
 
 fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+    let Some(command) = crate::keys::command(s, "review", ev) else {
         return false;
-    }
-    match &ev.key {
-        Key::Text(text) if text.eq_ignore_ascii_case("j") => {
-            s.review.move_group(1);
-            scroll_current(s, tx);
-            true
-        }
-        Key::Text(text) if text.eq_ignore_ascii_case("k") => {
-            s.review.move_group(-1);
-            scroll_current(s, tx);
-            true
-        }
-        Key::Down => {
-            s.review.move_hunk(1);
-            scroll_current(s, tx);
-            true
-        }
-        Key::Up => {
-            s.review.move_hunk(-1);
-            scroll_current(s, tx);
-            true
-        }
-        Key::Text(text) if text.eq_ignore_ascii_case("v") => {
-            s.review.toggle_current();
-            scroll_current(s, tx);
-            true
-        }
-        Key::Text(text) if text.eq_ignore_ascii_case("c") => {
+    };
+    match command {
+        "review.next-group" => s.review.move_group(1),
+        "review.prev-group" => s.review.move_group(-1),
+        "view.down" => s.review.move_hunk(1),
+        "view.up" => s.review.move_hunk(-1),
+        "review.mark" => s.review.toggle_current(),
+        "review.comment" => {
             tx.focus("review-comment", true);
-            true
+            return true;
         }
-        _ => false,
+        _ => return false,
     }
+    scroll_current(s, tx);
+    true
 }
 
 fn scroll_current(s: &State, tx: &mut Tx) {
@@ -495,7 +477,7 @@ fn left_rail(s: &State) -> El {
         .py(12.0)
         .child(kind_switcher(m.by))
         .child(list.scroll(Default::default()).grow(1.0).min_h(0.0))
-        .child(hints())
+        .child(hints(s))
 }
 
 /// The tone a kind's card tag is drawn in. A colour choice, so it stays with
@@ -714,7 +696,8 @@ fn detail_line(text: String) -> El {
         .child(ui::words(text, t::mono_small(), t::muted()))
 }
 
-fn hints() -> El {
+fn hints(s: &State) -> El {
+    let cap = |command| crate::keys::cap(s, "review", command);
     col()
         .w_full()
         .gap(6.0)
@@ -722,20 +705,23 @@ fn hints() -> El {
         .pt(8.0)
         .pb(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t::line())
-        .child(hint_row("Next / previous group", &["J", "K"]))
-        .child(hint_row("Mark hunk reviewed", &["V"]))
-        .child(hint_row("Comment", &["C"]))
+        .child(hint_row(
+            "Next / previous group",
+            &[cap("review.next-group"), cap("review.prev-group")],
+        ))
+        .child(hint_row("Mark hunk reviewed", &[cap("review.mark")]))
+        .child(hint_row("Comment", &[cap("review.comment")]))
 }
 
-fn hint_row(label: &str, keys: &[&str]) -> El {
+fn hint_row(label: &str, keys: &[String]) -> El {
     let mut r = row()
         .w_full()
         .gap(4.0)
         .items_center()
         .child(ui::words(label, t::caption(), t::muted()))
         .child(ui::spring());
-    for keys in keys {
-        r = r.child(ui::kbd(keys));
+    for key in keys.iter().filter(|k| !k.is_empty()) {
+        r = r.child(ui::kbd(key));
     }
     r
 }
@@ -744,6 +730,7 @@ fn hint_row(label: &str, keys: &[&str]) -> El {
 
 fn main_pane(s: &State) -> El {
     let m = &s.review;
+    let mark = crate::keys::cap(s, "review", "review.mark");
     let mut main = col()
         .key("review-main")
         .grow(1.0)
@@ -764,16 +751,16 @@ fn main_pane(s: &State) -> El {
             .child(ui::muted(format!("no changes against {}", m.trunk_name())));
     } else if let Some(group) = m.group() {
         for item in &group.items {
-            main = main.child(hunk_card(m, item, &s.host.theme));
+            main = main.child(hunk_card(m, item, &mark, &s.host.theme));
         }
     }
     main.scroll(Default::default())
 }
 
-fn hunk_card(m: &Model, item: &HunkItem, theme: &Theme) -> El {
+fn hunk_card(m: &Model, item: &HunkItem, mark: &str, theme: &Theme) -> El {
     let reviewed = m.reviewed.contains(&item.id);
     if item.kind == Kind::Moved {
-        return moved_card(m, item, reviewed, theme);
+        return moved_card(m, item, reviewed, mark, theme);
     }
     let mut card = ui::card(format!("hunk-{}", item.index)).child(
         ui::card_head()
@@ -785,7 +772,7 @@ fn hunk_card(m: &Model, item: &HunkItem, theme: &Theme) -> El {
             )
             .child(ui::tag(item.kind.tag(), tone(item.kind)))
             .child(ui::spring())
-            .child(reviewed_button(item, reviewed)),
+            .child(reviewed_button(item, reviewed, mark)),
     );
     if !reviewed {
         card = card.children(painted_lines(m, item, theme));
@@ -793,7 +780,7 @@ fn hunk_card(m: &Model, item: &HunkItem, theme: &Theme) -> El {
     card
 }
 
-fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, theme: &Theme) -> El {
+fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, mark: &str, theme: &Theme) -> El {
     let expanded = m.shown.contains(&item.id) && !reviewed;
     let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
@@ -826,7 +813,7 @@ fn moved_card(m: &Model, item: &HunkItem, reviewed: bool, theme: &Theme) -> El {
                 }
             }),
         )
-        .child(reviewed_button(item, reviewed));
+        .child(reviewed_button(item, reviewed, mark));
     let mut card = ui::card(format!("hunk-{}", item.index)).child(head);
     if expanded {
         card = card.children(painted_lines(m, item, theme));
@@ -846,11 +833,12 @@ fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme) -> Vec<El> {
         .collect()
 }
 
-fn reviewed_button(item: &HunkItem, reviewed: bool) -> El {
+fn reviewed_button(item: &HunkItem, reviewed: bool, mark: &str) -> El {
     let id = item.id.clone();
-    let button = Button::new(format!("hunk-{}-reviewed", item.index), "Reviewed")
-        .small()
-        .keys("V");
+    let mut button = Button::new(format!("hunk-{}-reviewed", item.index), "Reviewed").small();
+    if !mark.is_empty() {
+        button = button.keys(mark);
+    }
     let button = if reviewed { button.primary() } else { button };
     button.build().on_press(move |s: &mut State, _tx: &mut Tx| {
         s.review.toggle(id.clone());

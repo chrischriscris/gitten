@@ -12,7 +12,7 @@ use gitten_core::host::Host;
 use gitten_core::oplog::{Filter, Kind, Log, Row};
 use gitten_core::refs::ReflogEntry;
 use gitten_core::time;
-use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
+use rune::{Color, El, KeyEvent, TextEdit, Tx, col, el, row, text_input};
 
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -334,9 +334,9 @@ fn op_row(raw: usize, shown: usize, op: &Row, selected: bool, now: i64) -> El {
 }
 
 fn table_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    let delta: isize = match ev.key {
-        Key::Down => 1,
-        Key::Up => -1,
+    let delta: isize = match crate::keys::command(s, "reflog", ev) {
+        Some("view.down") => 1,
+        Some("view.up") => -1,
         _ => return false,
     };
     let n = visible_count(s);

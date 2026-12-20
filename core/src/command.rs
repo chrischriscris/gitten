@@ -578,6 +578,14 @@ impl Keymap {
         bind("reflog", "space", "reflog.recover");
         bind("reflog", "/", "reflog.search");
 
+        // The review queue's verbs. j/k step a whole group, so the arrows
+        // the mode inherits keep stepping one hunk; v marks the hunk read
+        // and c writes on it.
+        bind("review", "j", "review.next-group");
+        bind("review", "k", "review.prev-group");
+        bind("review", "v", "review.mark");
+        bind("review", "c", "review.comment");
+
         // The worktrees panel's verbs, on lazygit's keys: n checks a
         // starting point out into a new checkout (two prompts — from,
         // then path), d forgets the row (twice-pressed, upgrading past a
@@ -2265,6 +2273,30 @@ impl Commands {
                 true,
             ),
             ("reflog.search", "search the reflog", Some("search"), false),
+            (
+                "review.next-group",
+                "the first hunk of the next group",
+                Some("next group"),
+                false,
+            ),
+            (
+                "review.prev-group",
+                "the first hunk of the previous group",
+                Some("previous group"),
+                false,
+            ),
+            (
+                "review.mark",
+                "mark the hunk reviewed, or not",
+                Some("reviewed"),
+                false,
+            ),
+            (
+                "review.comment",
+                "write a comment on the hunk",
+                Some("comment"),
+                false,
+            ),
             (
                 "history.undo",
                 "walk the last HEAD move back, keeping index and worktree",

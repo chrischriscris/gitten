@@ -9,6 +9,7 @@
 //! NAME` (see `SCENES`). `scripts/shot.sh` wraps them.
 
 mod diff;
+mod keys;
 mod screens;
 mod session;
 mod shell;

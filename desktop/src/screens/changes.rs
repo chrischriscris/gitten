@@ -204,28 +204,29 @@ fn section_slug(section: Section) -> &'static str {
 
 /// Keys while the files rail has focus: the shared verbs by name.
 fn files_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    let moved = match ev.key {
-        Key::Down => {
-            s.files.down();
-            true
-        }
-        Key::Up => {
-            s.files.up();
-            true
-        }
-        _ => false,
-    };
-    if moved {
-        s.show_current_file();
+    // ⌘⌫ is the platform's door to discard, as a menu item's would be.
+    if ev.key == Key::Backspace && ev.mods.cmd {
+        run(s, "files.discard");
         return true;
     }
-    let command = match &ev.key {
-        Key::Text(t) if t == " " => "files.stage",
-        Key::Text(t) if t == "a" && !ev.mods.cmd => "files.stage-all",
-        Key::Backspace if ev.mods.cmd => "files.discard",
+    // The names the rail answers, as statics so the borrow of the keymap
+    // ends before the state changes.
+    let command = match crate::keys::command(s, "files", ev) {
+        Some("view.down") => "view.down",
+        Some("view.up") => "view.up",
+        Some("files.stage") => "files.stage",
+        Some("files.stage-all") => "files.stage-all",
         _ => return false,
     };
-    run(s, command);
+    match command {
+        "view.down" => s.files.down(),
+        "view.up" => s.files.up(),
+        verb => {
+            run(s, verb);
+            return true;
+        }
+    }
+    s.show_current_file();
     true
 }
 
