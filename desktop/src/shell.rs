@@ -13,7 +13,7 @@ use crate::tokens as t;
 use crate::ui::{self, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let leading = cx.chrome_insets().leading.max(78.0);
+    let leading = cx.chrome_insets().leading.max(t::TITLEBAR_LEADING);
     let mut root = col()
         .key("root")
         .w_full()
@@ -69,6 +69,10 @@ fn titlebar(s: &State, leading: f32) -> El {
         // so the tab reports itself hovered and the width below follows.
         let hover_path = path.clone();
         let shown_close = desk.here || s.hovered_desk.as_deref() == Some(path.as_slice());
+        // An inactive tab hovers a step below the selected pill, so the two
+        // never read as a pair; the selected tab's hover is the pill colour
+        // itself, underneath the pill.
+        let hover = if on { t::on() } else { t::row_on() };
         let mut tab = row()
             .key(format!("desk:{}", String::from_utf8_lossy(path)))
             .matched(format!("desk:{}", String::from_utf8_lossy(path)))
@@ -83,12 +87,16 @@ fn titlebar(s: &State, leading: f32) -> El {
             .px(12.0)
             .items_center()
             .radius(t::RADIUS_CONTROL)
-            .hover_fill(t::on())
+            .hover_fill(hover)
             .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
             .press_scale(t::motion::PRESS_SCALE_WIDE)
             .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
             .hover_group()
             .focusable(true)
+            // Inset, unlike the kit's outside ring: `desk-tabs` is clip_x'd
+            // at its own edges, so an outside ring would be cut at the
+            // first and last tab.
+            .focus_ring(2.0, -2.0, t::accent())
             .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
                 let changed = if inside {
                     if s.hovered_desk.as_deref() == Some(hover_path.as_slice()) {
@@ -118,6 +126,9 @@ fn titlebar(s: &State, leading: f32) -> El {
                     .h_full()
                     .radius(t::RADIUS_CONTROL)
                     .fill(t::on())
+                    // The pill paints over the tab's inset ring, so the
+                    // selected tab wears its ring here instead.
+                    .focus_ring(2.0, -2.0, t::accent())
                     .matched("desk-pill")
                     .matched_in_place()
                     .matched_motion(t::motion::SLIDE),
@@ -186,7 +197,8 @@ fn titlebar(s: &State, leading: f32) -> El {
         .justify_center()
         .radius(t::RADIUS_CONTROL)
         .focusable(true)
-        .hover_fill(t::on())
+        .focus_ring(2.0, 1.0, t::accent())
+        .hover_fill(t::row_on())
         .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
         .press_scale(t::motion::PRESS_SCALE)
         .token_press_motion(t::motion::PRESS, t::motion::RELEASE)

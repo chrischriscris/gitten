@@ -492,6 +492,9 @@ pub mod motion {
 
 /// Title bar with the desk tabs.
 pub const TITLEBAR_H: f32 = 46.0;
+/// Minimum leading inset for the title bar: room for the traffic lights
+/// plus a gap, so a tab's fill or ring never touches them.
+pub const TITLEBAR_LEADING: f32 = 88.0;
 /// The view strip.
 pub const STRIP_H: f32 = 40.0;
 /// A button.

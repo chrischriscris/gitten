@@ -424,6 +424,7 @@ pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
         .press_scale(t::motion::PRESS_SCALE)
         .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
         .focusable(true)
+        .focus_ring(2.0, 1.0, t::accent())
         .child(icon(glyph, 16.0).color(fg))
 }
 
