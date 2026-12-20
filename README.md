@@ -85,8 +85,9 @@ git clone https://github.com/chrischriscris/gitten && cd gitten
 
 On Linux you can skip building: a version tag publishes a tarball and a
 `.deb` per architecture (x86_64, aarch64) — see
-[docs/releasing.md](docs/releasing.md) for artifacts, checksums and the
-runtime list.
+[docs/installing.md](docs/installing.md) for tarball, `.deb`, Arch and
+Fedora instructions, and
+[docs/releasing.md](docs/releasing.md) for checksums and the runtime list.
 
 `./dev` is the one way in. Run it bare for the full list; the ones you will
 reach for:
