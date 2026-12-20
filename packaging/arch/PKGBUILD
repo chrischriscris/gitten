@@ -1,0 +1,34 @@
+# Maintainer: gitten contributors <https://github.com/chrischriscris/gitten>
+pkgname=gitten-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native git client for reviewing and shaping changes: desktop window, terminal client and agent API"
+arch=('x86_64')
+url="https://github.com/chrischriscris/gitten"
+license=('MIT' 'Apache-2.0')
+depends=('git' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcb' 'vulkan-loader' 'fontconfig')
+provides=('gitten')
+conflicts=('gitten')
+install=gitten-bin.install
+source=("https://github.com/chrischriscris/gitten/releases/download/v${pkgver}/gitten-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('4b9544fdae8d6eef4973a5bf60d81ca109af99a980a45ec99068c1a80ea6ac29')
+
+package() {
+  local src="$srcdir/gitten-$pkgver-linux-x86_64"
+
+  install -Dm755 "$src/bin/gitten"         "$pkgdir/usr/bin/gitten"
+  install -Dm755 "$src/bin/gitten-desktop" "$pkgdir/usr/bin/gitten-desktop"
+  install -Dm755 "$src/bin/gitten-tui"     "$pkgdir/usr/bin/gitten-tui"
+
+  install -Dm644 "$src/share/applications/dev.gitten.desktop.desktop" \
+    "$pkgdir/usr/share/applications/dev.gitten.desktop.desktop"
+  sed -i 's|^Exec=gitten-desktop|Exec=/usr/bin/gitten-desktop|' \
+    "$pkgdir/usr/share/applications/dev.gitten.desktop.desktop"
+
+  install -dm755 "$pkgdir/usr/share/icons/hicolor"
+  cp -a "$src/share/icons/hicolor/." "$pkgdir/usr/share/icons/hicolor/"
+
+  install -Dm644 "$src/share/doc/gitten/LICENSE-MIT"    "$pkgdir/usr/share/doc/gitten/LICENSE-MIT"
+  install -Dm644 "$src/share/doc/gitten/LICENSE-APACHE" "$pkgdir/usr/share/doc/gitten/LICENSE-APACHE"
+  install -Dm644 "$src/share/doc/gitten/README.md"      "$pkgdir/usr/share/doc/gitten/README.md"
+}

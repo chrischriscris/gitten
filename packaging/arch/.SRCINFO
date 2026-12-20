@@ -1,0 +1,23 @@
+pkgbase = gitten-bin
+	pkgdesc = Native git client for reviewing and shaping changes: desktop window, terminal client and agent API
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/chrischriscris/gitten
+	arch = x86_64
+	license = MIT
+	license = Apache-2.0
+	provides = gitten
+	conflicts = gitten
+	depends = git
+	depends = wayland
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = libx11
+	depends = libxcb
+	depends = vulkan-loader
+	depends = fontconfig
+	install = gitten-bin.install
+	source = https://github.com/chrischriscris/gitten/releases/download/v0.1.0/gitten-0.1.0-linux-x86_64.tar.gz
+	sha256sums = 4b9544fdae8d6eef4973a5bf60d81ca109af99a980a45ec99068c1a80ea6ac29
+
+pkgname = gitten-bin
