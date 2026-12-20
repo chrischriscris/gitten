@@ -113,6 +113,8 @@ pub struct Host {
     /// this face cannot shear a table or a box rule. The diff rows never
     /// read it; they keep `font.family` whatever this says.
     pub chrome_family: String,
+    /// Reading guide command and its arguments. Empty disables Topic.
+    pub topics: Vec<String>,
 }
 
 impl Default for Host {
@@ -139,6 +141,9 @@ impl Host {
             theme: Theme::dark(),
             themes: Themes::builtin(),
             font: Font::default(),
+            topics: ["claude", "-p", "--model", "sonnet"]
+                .map(String::from)
+                .into(),
             chrome_family: String::from("SF Pro Text"),
         }
     }

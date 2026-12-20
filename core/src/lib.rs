@@ -45,6 +45,7 @@ pub mod sync;
 pub mod syntax;
 pub mod theme;
 pub mod time;
+pub mod topics;
 pub mod tree;
 pub mod view;
 pub mod worktrees;

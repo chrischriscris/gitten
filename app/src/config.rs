@@ -230,6 +230,26 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     if let Some(diff) = doc.get("diff") {
         apply_diff(host, diff, &mut warn);
     }
+    if let Some(review) = doc.get("review") {
+        if let Some(table) = review.as_table() {
+            for (key, value) in table {
+                if key != "topics" {
+                    warn.push(format!("config: unknown review.{key}"));
+                    continue;
+                }
+                match value.as_array().and_then(|args| {
+                    args.iter()
+                        .map(|v| v.as_str().map(String::from))
+                        .collect::<Option<Vec<_>>>()
+                }) {
+                    Some(args) => host.topics = args,
+                    None => warn.push("config: review.topics expects an array of strings".into()),
+                }
+            }
+        } else {
+            warn.push("config: [review] is not a table".into())
+        }
+    }
     if let Some(view) = doc.get("view") {
         apply_view(host, view, &mut warn);
     }
@@ -242,7 +262,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     for key in doc.keys() {
         if !matches!(
             key.as_str(),
-            "font" | "theme" | "diff" | "view" | "mouse" | "keys"
+            "font" | "theme" | "review" | "diff" | "view" | "mouse" | "keys"
         ) {
             warn.push(format!("config: unknown section [{key}]"));
         }
@@ -764,6 +784,20 @@ pub fn dump(host: &Host) -> String {
     out.push_str("# The window chrome's face (sidebar, inspector, toolbar, headers).\n");
     out.push_str("# A name only, never measured: diff rows keep `family` whatever this says.\n");
     out.push_str(&format!("chrome_family = {:?}\n\n", host.chrome_family));
+
+    out.push_str(
+        "[review]\n# Command reading the branch diff on stdin. Set to [] to disable Topic.\n",
+    );
+    out.push_str(&format!(
+        "topics = {}\n\n",
+        toml::Value::Array(
+            host.topics
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect()
+        )
+    ));
 
     out.push_str("# All of these apply on the next launch. The first five decide what the\n");
     out.push_str("# diff *is* and are read before a window exists; the last two are how it\n");
@@ -1448,6 +1482,19 @@ mod tests {
         assert!(warn.is_empty(), "{warn:?}");
         assert_eq!(h.font.family, "Iosevka");
         assert_eq!(h.font.size, 16.0);
+    }
+
+    #[test]
+    fn review_command_round_trip() {
+        let mut h = host();
+        assert_eq!(h.topics, ["claude", "-p", "--model", "sonnet"]);
+        assert!(apply(&mut h, "[review]\ntopics=['sh','my script']").is_empty());
+        let text = dump(&h);
+        assert!(apply(&mut h, "[review]\ntopics=[]").is_empty());
+        assert!(h.topics.is_empty());
+        assert!(apply(&mut h, &text).is_empty());
+        assert_eq!(h.topics, ["sh", "my script"]);
+        assert!(!apply(&mut h, "[review]\ntopics=[1]").is_empty());
     }
 
     #[test]

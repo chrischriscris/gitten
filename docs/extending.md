@@ -777,6 +777,34 @@ lives in `gitten-app`, a client builds it in its launch path and holds
 it beside the `Host`, and the desktop's Settings screen is its first
 drawing. A client with no settings screen never builds it.
 
+## 13. A reading guide for Review
+
+Choosing ✦ Topic sends a prompt and the branch diff to a command on stdin.
+The command runs in the working tree. It sees paths and counts for every file,
+plus up to about 60 KB of hunk headers and changed lines. Generated files
+contribute counts only. Choose a command you trust with this source.
+
+```toml
+[review]
+topics = ["claude", "-p", "--model", "sonnet"]
+```
+
+The list is an executable and its arguments. Try `["codex", "exec", "-"]`,
+`["pi", "-p"]` or `["sh", "/path/to/guide.sh"]`. An empty list disables Topic.
+Print one block per idea on stdout, in reading order.
+
+```text
+## File search
+why: Let readers find a file by part of its name.
+src/search.rs
+tests/search.rs
+```
+
+The first block naming a file gets all its hunks. Unlisted files follow in
+“Not in a topic”. Successful answers live under `<git-dir>/gitten/topics/`,
+keyed by the diff. Remove the matching answer to rerun a different command
+on the same diff.
+
 ## What a new seam owes
 
 If you are adding one, match what the existing four do:

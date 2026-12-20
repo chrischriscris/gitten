@@ -1,14 +1,16 @@
 //! Review: a branch's changes before they go into main — grouped by kind,
-//! file or commit, marked reviewed as you go, with the comments and
+//! file, commit or topic, marked reviewed as you go, with the comments and
 //! destination for them in the right rail.
 //!
 //! The reviewed set lives in this screen's [`Model`] for now; later it will be
 //! keyed by patch-id so it survives a rebase, and the AI summary and claims
 //! slot into the `In view` block.
 
+use gitten_core::topics::{self, Topic};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -106,6 +108,7 @@ struct Rise {
 
 /// What the background read brings back.
 struct Loaded {
+    fingerprint: u64,
     trunk: String,
     files: Vec<FileDiff>,
     /// The same files through core's syntax and intraline passes, made on
@@ -122,7 +125,12 @@ type CommitBatch = Result<Vec<(CommitDiff, Prepared)>, &'static str>;
 #[derive(Default)]
 pub struct Model {
     trunk: String,
-    files: Vec<FileDiff>,
+    files: Arc<Vec<FileDiff>>,
+    fingerprint: u64,
+    topics: Vec<Topic>,
+    topics_at: Option<u64>,
+    topic_rx: Option<Receiver<(u64, Result<Vec<Topic>, String>)>>,
+    topic_error: Option<String>,
     commits: usize,
     commit_diffs: Vec<CommitDiff>,
     commit_rx: Option<Receiver<CommitBatch>>,
@@ -281,7 +289,11 @@ impl Model {
         self.painted.clear();
         self.painted_at.clear();
         self.append_paint(&loaded.files, &loaded.prepared, None, theme);
-        self.files = loaded.files;
+        if self.fingerprint != loaded.fingerprint {
+            self.topic_error = None;
+        }
+        self.fingerprint = loaded.fingerprint;
+        self.files = Arc::new(loaded.files);
         self.commits = loaded.commits;
         self.loaded = true;
         self.rebuild();
@@ -319,16 +331,17 @@ impl Model {
             By::Kind => groups(),
             By::Commit => review::by_commit(&self.commit_diffs, &self.reviewed),
             By::File => review::by_file(groups()),
+            By::Topic => review::by_topic(groups(), &self.topics),
         };
         self.tree = match self.by {
-            By::Kind | By::Commit => Tree::default(),
+            By::Kind | By::Commit | By::Topic => Tree::default(),
             By::File => {
                 let paths: Vec<&str> = self
                     .groups
                     .iter()
                     .map(|g| match &g.key {
                         GroupKey::File(path) => path.as_str(),
-                        GroupKey::Kind(_) | GroupKey::Commit { .. } => "",
+                        GroupKey::Kind(_) | GroupKey::Commit { .. } | GroupKey::Topic { .. } => "",
                     })
                     .collect();
                 Tree::build(&paths)
@@ -599,11 +612,15 @@ impl Model {
         Some(crossed.saturating_sub(1).min(cache.tops.len() - 1))
     }
 
-    /// Regroups by kind or by file, keeping the hunk the person was on.
+    /// Regroups, keeping the hunk the person was on.
     fn group_by(&mut self, by: By) {
         if self.by == by {
             return;
         }
+        self.regroup(by);
+    }
+
+    fn regroup(&mut self, by: By) {
         let at = self.current_item().map(|item| item.id.clone());
         self.by = by;
         self.selected = None;
@@ -804,6 +821,24 @@ impl Model {
     }
 }
 
+fn start_topics(s: &mut State) {
+    let m = &s.review;
+    if m.topic_rx.is_some() || !m.loaded || s.host.topics.is_empty() {
+        return;
+    }
+    let files = m.files.clone();
+    let fingerprint = m.fingerprint;
+    let argv = s.host.topics.clone();
+    let root = s.repo_path.clone();
+    s.review.topic_error = None;
+    s.review.topic_rx = Some(s.spawn_read(move |_| {
+        (
+            fingerprint,
+            gitten_app::topics::for_repo(&root, &argv, &topics::prompt(&files), fingerprint),
+        )
+    }));
+}
+
 /// Folds in this screen's background answers; true only when visible state
 /// changed. A read still in flight needs no polling: its waker wakes the loop
 /// when the answer lands.
@@ -853,6 +888,46 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             changed = true;
         }
+    }
+    if let Some(rx) = &s.review.topic_rx {
+        let result = match rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some((s.review.fingerprint, Err("Topics command stopped".into())))
+            }
+        };
+        if let Some((id, answer)) = result {
+            let m = &mut s.review;
+            m.topic_rx = None;
+            match answer {
+                Ok(topics) => {
+                    m.topics = topics;
+                    m.topics_at = Some(id);
+                    if m.by == By::Topic {
+                        m.regroup(By::Topic)
+                    }
+                }
+                Err(e) if id == m.fingerprint => m.topic_error = Some(e),
+                Err(_) => {}
+            }
+            changed = true;
+        }
+    }
+    if s.review.by == By::Topic && s.host.topics.is_empty() {
+        s.review.group_by(By::Kind);
+        changed = true;
+    }
+    if s.screen == Screen::Review
+        && s.review.by == By::Topic
+        && s.review.topics_at.is_none()
+        && s.review.topic_error.is_none()
+        && s.review.topic_rx.is_none()
+        && s.review.loaded
+        && !s.host.topics.is_empty()
+    {
+        start_topics(s);
+        changed = true;
     }
     // The mark slide's backstop deadline (its animation completion
     // usually lands it first), and the rise's two beats: let go on the
@@ -974,6 +1049,7 @@ fn load_review(repo: &dyn gitten_git::Repo, host: &Host, trunk: String) -> Loade
         .unwrap_or(0);
     let prepared = diff::prepare(&files, host);
     Loaded {
+        fingerprint: topics::fingerprint(&files),
         trunk,
         files,
         prepared,
@@ -1304,6 +1380,9 @@ fn slug_of(key: &GroupKey) -> String {
     match key {
         GroupKey::Kind(kind) => kind.slug().to_string(),
         GroupKey::Commit { sha, .. } => format!("commit-{sha}"),
+        GroupKey::Topic { index, .. } => {
+            index.map_or_else(|| "topic-other".into(), |i| format!("topic-{i}"))
+        }
         GroupKey::File(path) => format!("file-{path}"),
     }
 }
@@ -1335,10 +1414,39 @@ fn left_rail(s: &State) -> El {
         .min_h(0.0)
         .scroll(Default::default())
         .child(list);
-    ui::rail("review-groups", LEFT_W, true)
-        .py(12.0)
-        .child(el().w_full().px(10.0).child(kind_switcher(m)))
-        .child(ui::bar(viewport))
+    let mut rail = ui::rail("review-groups", LEFT_W, true).py(12.0).child(
+        el().w_full()
+            .px(10.0)
+            .child(kind_switcher(m, !s.host.topics.is_empty())),
+    );
+    let mut content = ui::bar(viewport);
+    if m.by == By::Topic {
+        let status = col().w_full().px(16.0).py(10.0).gap(8.0);
+        let button = |label| {
+            Button::new("review-topics-run", label)
+                .small()
+                .build()
+                .on_press(|s: &mut State, _: &mut Tx| start_topics(s))
+        };
+        if m.topic_rx.is_some() || (m.topics_at.is_none() && m.topic_error.is_none()) {
+            content =
+                status
+                    .grow(1.0)
+                    .child(ui::words("Generating topics", t::caption(), t::muted()));
+        } else if let Some(error) = &m.topic_error {
+            content = status
+                .grow(1.0)
+                .child(
+                    ui::words(error.clone(), t::caption(), t::muted())
+                        .w_full()
+                        .wrap_anywhere(),
+                )
+                .child(button("Retry"));
+        } else if m.topics_at != Some(m.fingerprint) {
+            rail = rail.child(status.child(button("Regenerate")));
+        }
+    }
+    rail.child(content)
         .child(el().w_full().px(10.0).child(hints(s)))
 }
 
@@ -1428,7 +1536,7 @@ fn rail_row(s: &State, i: usize) -> El {
             // its detail lines whenever they were flattened in. A group
             // that is neither shows neither, chevron right.
             let showing = !folded && (selected || has_detail);
-            group_row(group, selected, showing)
+            group_row(group, &m.topics, selected, showing)
         }
         RailRow::Hunk(gi, pos, indent) => {
             let Some(group) = m.groups.get(gi) else {
@@ -1470,8 +1578,8 @@ fn tone(kind: Kind) -> Tone {
 /// none of which the shared control's plain text items carry.
 ///
 /// Commit becomes available after the branch's individual diffs land.
-/// Topic requires an AI extension.
-fn kind_switcher(m: &Model) -> El {
+/// Topic is offered when `gitten.toml` names a topics command.
+fn kind_switcher(m: &Model, topics: bool) -> El {
     let by = m.by;
     let commit = if !m.loaded || m.commit_rx.is_some() {
         (None, Some("Loading commits"))
@@ -1516,7 +1624,11 @@ fn kind_switcher(m: &Model) -> El {
         (Some(By::Kind), None),
         (Some(By::File), None),
         commit,
-        (None, Some("Needs an AI extension: not built yet")),
+        if topics {
+            (Some(By::Topic), None)
+        } else {
+            (None, Some("No topics command in gitten.toml"))
+        },
     ];
     for (i, (choice, help)) in choices.into_iter().enumerate() {
         let on = choice == Some(by);
@@ -1589,15 +1701,62 @@ fn marker(kind: Kind) -> El {
     }
 }
 
-/// A kind or commit group's heading. Its chevron reflects what is actually
+/// A kind, commit or topic group's heading. Its chevron reflects what is actually
 /// showing under it (`showing`: the group's hunks when selected, its
 /// detail lines whenever flattened in, neither while folded) — a group
 /// that is not selected shows no hunks, so its chevron points right
 /// until choosing it makes them show. Pressing the chevron folds what
 /// shows, or chooses the group when nothing shows; pressing the heading
 /// itself chooses the group (and opens it, in `select_group`).
-fn group_row(group: &Group, selected: bool, showing: bool) -> El {
+fn group_row(group: &Group, topics: &[Topic], selected: bool, showing: bool) -> El {
     let slug = slug_of(&group.key);
+    let label = match &group.key {
+        GroupKey::Kind(kind) => row()
+            .grow(1.0)
+            .items_center()
+            .gap(8.0)
+            .child(marker(*kind))
+            .child(ui::words(kind.name().to_string(), t::ui(), t::text())),
+        GroupKey::Topic { index, title } => {
+            let mut label = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(ui::words(title.clone(), t::ui(), t::text()).w_full().wrap());
+            if let Some(topic) = index.and_then(|i| topics.get(i))
+                && !topic.why.is_empty()
+            {
+                label = label.child(
+                    ui::words(topic.why.clone(), t::caption(), t::faint())
+                        .w_full()
+                        .wrap(),
+                );
+            }
+            label
+        }
+        GroupKey::Commit { sha, subject } => row()
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .child(
+                ui::words(subject.clone(), t::ui(), t::text())
+                    .w(0.0)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .help(subject.clone()),
+            )
+            .child(
+                ui::words(
+                    sha.chars().take(7).collect::<String>(),
+                    t::caption(),
+                    t::faint(),
+                )
+                .shrink_by(0.0),
+            ),
+        GroupKey::File(_) => unreachable!("file headings use the tree"),
+    };
     let key = group.key.clone();
     let toggle_key = group.key.clone();
     let chevron = ui::disclosure(format!("group-{slug}-toggle"), showing)
@@ -1615,7 +1774,7 @@ fn group_row(group: &Group, selected: bool, showing: bool) -> El {
                 s.review.select_group(toggle_key.clone());
             }
         });
-    let heading = row()
+    row()
         .key(format!("group-{slug}"))
         .w_full()
         .px(10.0)
@@ -1634,32 +1793,8 @@ fn group_row(group: &Group, selected: bool, showing: bool) -> El {
             finalize_leaving(s, tx, false);
             s.review.select_group(key.clone())
         })
-        .child(chevron);
-    let heading = match &group.key {
-        GroupKey::Kind(kind) => heading
-            .child(marker(*kind))
-            .child(ui::words(kind.name().to_string(), t::ui(), t::text()))
-            .child(ui::spring()),
-        GroupKey::Commit { sha, subject } => heading
-            .child(
-                ui::words(subject.clone(), t::ui(), t::text())
-                    .w(0.0)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate()
-                    .help(subject.clone()),
-            )
-            .child(
-                ui::words(
-                    sha.chars().take(7).collect::<String>(),
-                    t::caption(),
-                    t::faint(),
-                )
-                .shrink_by(0.0),
-            ),
-        GroupKey::File(_) => return el(),
-    };
-    heading
+        .child(chevron)
+        .child(label)
         .child(ui::words(group.items.len().to_string(), t::caption(), t::key_text()).shrink_by(0.0))
 }
 

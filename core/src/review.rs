@@ -102,6 +102,7 @@ pub enum By {
     Kind,
     File,
     Commit,
+    Topic,
 }
 
 impl By {
@@ -112,12 +113,13 @@ impl By {
     }
 }
 
-/// What a group is: one kind of change, one file, or one commit.
+/// What a group is: one kind of change, one file, one commit or one topic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupKey {
     Kind(Kind),
     File(String),
     Commit { sha: String, subject: String },
+    Topic { index: Option<usize>, title: String },
 }
 
 #[derive(Clone, Debug)]
@@ -131,7 +133,7 @@ impl Group {
     pub fn kind(&self) -> Option<Kind> {
         match self.key {
             GroupKey::Kind(kind) => Some(kind),
-            GroupKey::File(_) | GroupKey::Commit { .. } => None,
+            GroupKey::File(_) | GroupKey::Commit { .. } | GroupKey::Topic { .. } => None,
         }
     }
 }
@@ -172,6 +174,51 @@ pub fn by_commit(commits: &[CommitDiff], reviewed: &HashSet<HunkId>) -> Vec<Grou
         });
     }
     groups
+}
+
+/// The first topic naming either side of a rename owns the whole file.
+pub fn by_topic(groups: Vec<Group>, topics: &[crate::topics::Topic]) -> Vec<Group> {
+    let mut owners = crate::FxHashMap::default();
+    let mut out: Vec<_> = topics
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            for path in &t.paths {
+                owners.entry(path.as_str()).or_insert(i);
+            }
+            Group {
+                key: GroupKey::Topic {
+                    index: Some(i),
+                    title: t.title.clone(),
+                },
+                items: vec![],
+            }
+        })
+        .collect();
+    out.push(Group {
+        key: GroupKey::Topic {
+            index: None,
+            title: "Not in a topic".into(),
+        },
+        items: vec![],
+    });
+    for item in groups.into_iter().flat_map(|g| g.items) {
+        let path = item.id.path.as_str();
+        let mut owner = owners.get(path).copied().unwrap_or(topics.len());
+        if let Some((old, new)) = split_rename_path(path) {
+            for side in [old, new] {
+                if let Some(&i) = owners.get(side) {
+                    owner = owner.min(i)
+                }
+            }
+        }
+        out[owner].items.push(item);
+    }
+    out.retain(|g| !g.items.is_empty());
+    for g in &mut out {
+        g.items.sort_by_key(|i| i.index)
+    }
+    out
 }
 
 /// The classified hunks again, one group per file in diff order. Each hunk
@@ -639,6 +686,21 @@ mod tests {
         assert_eq!(kinds(&groups), vec![(Kind::Renamed, 2)]);
         assert_eq!(groups[0].items[0].detail.as_deref(), Some("foo → bar"));
         assert_eq!(groups[0].items[1].detail.as_deref(), Some("foo → bar"));
+    }
+
+    #[test]
+    fn topics_follow_answer_order_then_diff_order() {
+        let files = ["x → y", "a → b", "c → d", "e → f"].map(|p| file(p, vec![]));
+        let topics = crate::topics::parse("## A\nf\nb\n## B\na\nx\n## Empty\nz").unwrap();
+        let groups = by_topic(classify(&files, &HashSet::new()), &topics);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| g.items.iter().map(|i| i.index).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec![1, 3], vec![0], vec![2]]
+        );
+        assert!(matches!(groups[2].key, GroupKey::Topic { index: None, .. }));
     }
 
     #[test]

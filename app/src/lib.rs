@@ -68,6 +68,7 @@ pub mod projects;
 pub mod refresh;
 pub mod session;
 pub mod settings;
+pub mod topics;
 pub mod verbs;
 pub mod watch;
 
