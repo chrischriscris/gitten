@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::acquire::branch_map;
+use gitten_core::agent::{Agents, Identity};
 use gitten_core::branchmap::{BranchView, Filter, Kind, LocalSnap, MapData, default_selection};
 use gitten_core::branchmap::{Group, ListRow, Sort, matches};
+use gitten_core::host::Host;
 use rune::tok::TextStyle;
 use rune::{Color, El, LineCap, Path, ScrollPos, Shape, Tx, canvas, col, el, row};
 use rune::{GrowthSpec, Key, KeyEvent, TextEdit, text_input};
@@ -76,6 +78,10 @@ pub struct Model {
     requested: bool,
     data: Option<MapData>,
     scene: RefCell<Option<(SceneKey, Scene)>>,
+    /// The configured agent's identity, resolved from the host once per
+    /// distinct (ask, notes, registry) — the pill labels an agent branch
+    /// with it, and resolving it per frame would allocate per frame.
+    agent: RefCell<Option<AgentCache>>,
     view: View,
     pub show_mine: bool,
     pub show_agent: bool,
@@ -123,6 +129,7 @@ impl Default for Model {
             rx: None,
             data: None,
             scene: RefCell::default(),
+            agent: RefCell::default(),
             view: View {
                 origin: [0.; 2],
                 size: [CANVAS_W, CANVAS_H],
@@ -154,12 +161,25 @@ impl Default for Model {
     }
 }
 
+/// The host facts the configured agent identity was resolved from, beside
+/// the identity: a cache hit is three comparisons, a miss re-resolves.
+struct AgentCache {
+    ask: Vec<String>,
+    notes: Vec<String>,
+    agents: Agents,
+    identity: Identity,
+}
+
 #[derive(PartialEq)]
 struct SceneKey {
     filters: [bool; 6],
     spacing: SpaceBy,
     scale: f32,
     selected: Option<String>,
+    /// The configured agent's id and name: a config change that renames
+    /// the agent re-lays the pills out under the new name.
+    agent_id: String,
+    agent_name: String,
 }
 
 // Keep a band on either side of the viewport so normal scrolling stays
@@ -172,7 +192,42 @@ struct View {
 }
 
 impl Model {
-    fn scene(&self, data: &MapData) -> Ref<'_, Scene> {
+    /// Brings the cached configured-agent identity up to date with the
+    /// host: resolved through core's registry only when the ask or notes
+    /// command or the registry itself changed since the last resolve, so
+    /// the per-frame path compares three fields and allocates nothing.
+    fn ensure_agent(&self, host: &Host) {
+        let mut cached = self.agent.borrow_mut();
+        let stale = cached
+            .as_ref()
+            .is_none_or(|c| c.ask != host.ask || c.notes != host.notes || c.agents != host.agents);
+        if stale {
+            let command: &[String] = if host.ask.is_empty() {
+                &host.notes
+            } else {
+                &host.ask
+            };
+            let mut identity = host.agents.resolve(command);
+            if identity.name.is_empty() {
+                identity = host.agents.resolve_name("claude");
+            }
+            *cached = Some(AgentCache {
+                ask: host.ask.clone(),
+                notes: host.notes.clone(),
+                agents: host.agents.clone(),
+                identity,
+            });
+        }
+    }
+
+    /// The configured agent identity, for the on-demand paths (Fit) that
+    /// are not per frame; `scene` reads the cache under its borrow instead.
+    fn agent_identity(&self, host: &Host) -> Identity {
+        self.ensure_agent(host);
+        self.agent.borrow().as_ref().unwrap().identity.clone()
+    }
+
+    fn scene(&self, data: &MapData, host: &Host) -> Ref<'_, Scene> {
         let filters = [
             self.show_mine,
             self.show_agent,
@@ -181,12 +236,21 @@ impl Model {
             self.show_stale,
             self.show_merged,
         ];
+        // The identity the pills carry, resolved once per distinct host
+        // config (see `ensure_agent`); the scene key holds its id and
+        // name so a changed agent re-lays the pills out. Read under the
+        // cache's borrow: cloning it here would allocate per frame.
+        self.ensure_agent(host);
+        let agent = self.agent.borrow();
+        let identity = &agent.as_ref().unwrap().identity;
         let mut cache = self.scene.borrow_mut();
         if !cache.as_ref().is_some_and(|(k, _)| {
             k.filters == filters
                 && k.spacing == self.space_by
                 && k.scale == self.scale
                 && k.selected == self.selected
+                && k.agent_id == identity.id
+                && k.agent_name == identity.name
         }) {
             *cache = Some((
                 SceneKey {
@@ -194,11 +258,14 @@ impl Model {
                     spacing: self.space_by,
                     scale: self.scale,
                     selected: self.selected.clone(),
+                    agent_id: identity.id.clone(),
+                    agent_name: identity.name.clone(),
                 },
-                layout(data, self),
+                layout(data, self, &host.agents, identity),
             ));
         }
         drop(cache);
+        drop(agent);
         Ref::map(self.scene.borrow(), |c| &c.as_ref().unwrap().1)
     }
 
@@ -293,9 +360,9 @@ impl Model {
     }
 
     /// Scales the whole map into the pane.
-    fn fit(&mut self) {
+    fn fit(&mut self, host: &Host) {
         if let Some(data) = &self.data {
-            self.scale = fit_scale(data, self);
+            self.scale = fit_scale(data, self, host);
             self.reveal = true;
         }
     }
@@ -317,7 +384,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     .unwrap_or(0);
                 tx.scroll_to_instant("map-list", 0., (index as f32 * 32. - 160.).max(0.));
             } else {
-                let scene = m.scene(data);
+                let scene = m.scene(data, &s.host);
                 if let Some(p) = scene
                     .pills
                     .iter()
@@ -425,7 +492,10 @@ struct PillDraw {
     trunk: bool,
     kind: Option<Kind>,
     selected: bool,
-    agent: bool,
+    /// Whose work this branch is, when it is an agent's: the agent its
+    /// name prefix names (`claude/…`), else the configured agent. `None`
+    /// off agent branches.
+    agent: Option<Identity>,
     days: Option<i64>,
     stacked_on: Option<String>,
     equals_upstream: Option<String>,
@@ -447,8 +517,9 @@ fn est_pill_width(pill: &PillDraw) -> f32 {
     if let Some(remote) = &pill.equals_upstream {
         w += 6.0 + (4 + remote.chars().count()) as f32 * 5.4;
     }
-    if pill.agent {
-        w += 6.0 + 8.0 * 5.6;
+    if let Some(agent) = &pill.agent {
+        // The gap before the segment, its 12pt mark, a 4pt gap, the name.
+        w += 6.0 + 12.0 + 4.0 + agent.name.chars().count() as f32 * 5.6;
     }
     if let Some(days) = pill.days {
         w += 6.0 + format!("· {days} days").chars().count() as f32 * 5.6;
@@ -459,11 +530,25 @@ fn est_pill_width(pill: &PillDraw) -> f32 {
     w
 }
 
+/// Whose work an agent branch is: the agent its name prefix names through
+/// the registry (`claude/…` → Claude, whichever agent is configured),
+/// else the configured agent — an `agent/…` branch names no agent of its
+/// own. Resolved at layout, which is cached with the scene.
+fn branch_agent(name: &str, agents: &Agents, configured: &Identity) -> Identity {
+    let prefix = name.split('/').next().unwrap_or("");
+    let by_prefix = agents.resolve_name(prefix);
+    if by_prefix.known() {
+        by_prefix
+    } else {
+        configured.clone()
+    }
+}
+
 /// The scene at the model's zoom, moved so its whole drawing sits inside
 /// `width` × `height` with a margin, and centred when smaller than the pane.
 /// The pane scrolls both ways, so nothing a branch draws is out of reach.
-fn layout(data: &MapData, model: &Model) -> Scene {
-    let mut scene = layout_at(data, model, model.scale);
+fn layout(data: &MapData, model: &Model, agents: &Agents, agent: &Identity) -> Scene {
+    let mut scene = layout_at(data, model, model.scale, agents, agent);
     let (x0, y0, x1, y1) = bounds(&scene);
     let width = (x1 - x0 + 2.0 * MARGIN).max(CANVAS_W);
     let height = (y1 - y0 + 2.0 * MARGIN).max(CANVAS_H);
@@ -497,10 +582,12 @@ const MARGIN: f32 = 32.0;
 ///
 /// Pills keep their size at every zoom while the lanes shrink, so one
 /// measurement undershoots; a few rounds at the zoom it lands on converge.
-fn fit_scale(data: &MapData, model: &Model) -> f32 {
+fn fit_scale(data: &MapData, model: &Model, host: &Host) -> f32 {
+    let agents = &host.agents;
+    let agent = model.agent_identity(host);
     let mut scale: f32 = 1.0;
     for _ in 0..6 {
-        let (x0, y0, x1, y1) = bounds(&layout_at(data, model, scale));
+        let (x0, y0, x1, y1) = bounds(&layout_at(data, model, scale, agents, &agent));
         let w = x1 - x0 + 2.0 * MARGIN;
         let h = y1 - y0 + 2.0 * MARGIN;
         let room = (CANVAS_W / w).min(CANVAS_H / h);
@@ -567,7 +654,13 @@ fn translate(scene: &mut Scene, dx: f32, dy: f32) {
     }
 }
 
-fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
+fn layout_at(
+    data: &MapData,
+    model: &Model,
+    scale: f32,
+    agents: &Agents,
+    agent: &Identity,
+) -> Scene {
     let mut visible: Vec<usize> = data
         .branches
         .iter()
@@ -727,7 +820,7 @@ fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
             trunk: true,
             kind: None,
             selected: trunk_selected,
-            agent: false,
+            agent: None,
             days: None,
             stacked_on: None,
             equals_upstream: data.trunk.equals_upstream.clone(),
@@ -747,7 +840,8 @@ fn layout_at(data: &MapData, model: &Model, scale: f32) -> Scene {
             trunk: false,
             kind: Some(branch.kind.clone()),
             selected: draw.selected,
-            agent: matches!(&branch.kind, Kind::Agent),
+            agent: matches!(&branch.kind, Kind::Agent)
+                .then(|| branch_agent(&branch.name, agents, agent)),
             days: branch.stale.then_some(branch.age_days),
             stacked_on: branch.stacked_on.clone(),
             equals_upstream: None,
@@ -1179,7 +1273,7 @@ fn canvas_pane(s: &State) -> El {
             .justify_center()
             .child(ui::muted("loading"));
     };
-    let scene = s.map.scene(data);
+    let scene = s.map.scene(data, &s.host);
     let width = scene.width.max(10.0);
     let height = scene.height.max(10.0);
     let shape = scene_shape(&scene, s.map.scale, s.map.view);
@@ -1276,8 +1370,14 @@ fn pill_el(target: El, pill: &PillDraw) -> El {
     if let Some(remote) = &pill.equals_upstream {
         r = r.child(ui::words(format!("= {remote}"), t::caption(), t::muted()));
     }
-    if pill.agent {
-        r = r.child(ui::words("✦ Claude", t::caption(), t::ai()));
+    if let Some(agent) = &pill.agent {
+        r = r.child(
+            row()
+                .gap(4.0)
+                .items_center()
+                .child(ui::agent_mark(&agent.id, 12.0, t::ai()))
+                .child(ui::words(agent.name.clone(), t::caption(), t::ai())),
+        );
     }
     if let Some(days) = pill.days {
         r = r.child(ui::words(
@@ -1333,7 +1433,7 @@ fn zoom_controls(s: &State) -> El {
         .child(
             Button::new("map-fit", "Fit")
                 .build()
-                .on_press(|s: &mut State, _tx: &mut Tx| s.map.fit()),
+                .on_press(|s: &mut State, _tx: &mut Tx| s.map.fit(&s.host)),
         )
 }
 
@@ -1765,6 +1865,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pill_names_the_agent_its_branch_prefix_names() {
+        let agents = Agents::builtin();
+        let configured = agents.resolve(&["codex".into()]);
+        // A `claude/…` branch is Claude's whoever is configured now.
+        let claude = branch_agent("claude/refactor", &agents, &configured);
+        assert_eq!(
+            (claude.id.as_str(), claude.name.as_str()),
+            ("claude", "Claude")
+        );
+        // An `agent/…` branch names no agent: the configured one answers.
+        let other = branch_agent("agent/fix", &agents, &configured);
+        assert_eq!((other.id.as_str(), other.name.as_str()), ("codex", "Codex"));
+    }
+
+    #[test]
     fn filters_hide_stale_by_default_and_pick_newest_trunk_branch() {
         let now = 1_000_000_000;
         let day = 86_400;
@@ -1809,12 +1924,13 @@ mod tests {
         assert!(model.branch_visible(&data.branches[1]));
         assert!(!model.branch_visible(&data.branches[2]));
 
-        let lanes = model.scene(&data).branches.as_ptr();
+        let host = gitten_core::host::Host::new();
+        let lanes = model.scene(&data, &host).branches.as_ptr();
         model.view.origin[1] += BAND;
-        assert_eq!(model.scene(&data).branches.as_ptr(), lanes);
-        assert_eq!(model.scene(&data).branches.len(), 2);
+        assert_eq!(model.scene(&data, &host).branches.as_ptr(), lanes);
+        assert_eq!(model.scene(&data, &host).branches.len(), 2);
         model.toggle(Filter::Stale);
-        assert_eq!(model.scene(&data).branches.len(), 3);
+        assert_eq!(model.scene(&data, &host).branches.len(), 3);
         assert!(model.show_stale);
         assert!(model.branch_visible(&data.branches[2]));
 
@@ -1865,7 +1981,9 @@ mod tests {
             data: Some(data.clone()),
             ..Model::default()
         };
-        let scene = layout(&data, &model);
+        let agents = Agents::builtin();
+        let agent = agents.resolve_name("claude");
+        let scene = layout(&data, &model, &agents, &agent);
         let trunk_y = scene.trunk_y;
         let ys: Vec<f32> = scene
             .branches

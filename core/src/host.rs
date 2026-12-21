@@ -11,6 +11,7 @@
 //! client's, because which modes are active is a property of what is on screen
 //! rather than of the configuration.
 
+use crate::agent::Agents;
 use crate::command::{Commands, Keymap};
 use crate::differ::Differs;
 use crate::font::Font;
@@ -143,6 +144,14 @@ pub struct Host {
     /// be fetched from. A registry like `wrap`'s, because a host, a
     /// noun and a refspec are text facts core holds without a window.
     pub forges: Forges,
+    /// The agents this client knows by their binaries' names: which
+    /// program wrote an AI message, resolved from the configured command
+    /// by [`Agents::resolve`] once, at load. A registry like `forges`' —
+    /// an id, a display name and the executables that claim it are text
+    /// facts core holds without a window, and `gitten.toml`'s `[[agents]]`
+    /// registers beside the built-ins. What a client draws for an id (a
+    /// mark) is the client's; core hands over the id.
+    pub agents: Agents,
 }
 
 impl Default for Host {
@@ -185,6 +194,7 @@ impl Host {
             chrome_family: String::from("SF Pro Text"),
             worktrees_dir: crate::desks::DEFAULT_WORKTREES_DIR.into(),
             forges: Forges::builtin(),
+            agents: Agents::builtin(),
         }
     }
 
@@ -238,6 +248,12 @@ mod tests {
         host.commands
             .register("blame.toggle", "show blame beside the diff");
         host.keys.bind("diff", "b", "blame.toggle").unwrap();
+        host.agents
+            .register(crate::agent::Agent::new("aider", "Aider", &["aider"]));
+        assert_eq!(
+            host.agents.resolve(&["/home/x/bin/aider".into()]).name,
+            "Aider"
+        );
 
         let got = host
             .syntax

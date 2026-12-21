@@ -273,6 +273,9 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
             warn.push("config: [commit] is not a table".into())
         }
     }
+    if let Some(agents) = doc.get("agents") {
+        apply_agents(host, agents, &mut warn);
+    }
     if let Some(view) = doc.get("view") {
         apply_view(host, view, &mut warn);
     }
@@ -306,6 +309,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
                 | "theme"
                 | "review"
                 | "commit"
+                | "agents"
                 | "diff"
                 | "view"
                 | "mouse"
@@ -351,6 +355,74 @@ pub fn relaunch(running: &Host, next: &Host) -> Vec<String> {
     .filter(|(_, moved)| *moved)
     .map(|(field, _)| format!("config: {field} applies on the next launch"))
     .collect()
+}
+
+/// `[[agents]]` — an agent Review can name its AI messages by.
+///
+/// One table per agent: an `id` (the stable name a client keys its mark
+/// on), a display `name`, and the `executables` that identify it, which
+/// default to the id when omitted. Each registers over the built-ins
+/// through the same call an extension makes, so a table under a built-in's
+/// id corrects it — a renamed `claude`, or `codex` under a different
+/// display name — rather than shadowing it. A table missing its id or
+/// name, or spelling its executables as anything but strings, warns and
+/// is skipped: the rest of the file still applies.
+fn apply_agents(host: &mut Host, value: &toml::Value, warn: &mut Vec<String>) {
+    let Some(tables) = value.as_array() else {
+        warn.push("config: [agents] is not a list of tables".into());
+        return;
+    };
+    for table in tables {
+        let Some(t) = table.as_table() else {
+            warn.push("config: an [[agents]] entry is not a table".into());
+            continue;
+        };
+        let mut bad = false;
+        for key in t.keys() {
+            if !matches!(key.as_str(), "id" | "name" | "executables") {
+                warn.push(format!("config: unknown agents.{key}"));
+                bad = true;
+            }
+        }
+        let mut text = |key: &str| match t.get(key).and_then(toml::Value::as_str) {
+            Some(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            _ => {
+                warn.push(format!(
+                    "config: an [[agents]] entry needs a non-empty {key}"
+                ));
+                None
+            }
+        };
+        let (Some(id), Some(name)) = (text("id"), text("name")) else {
+            continue;
+        };
+        let mut executables: Vec<String> = vec![id.clone()];
+        if let Some(v) = t.get("executables") {
+            let list = v.as_array().and_then(|args| {
+                args.iter()
+                    .map(|a| {
+                        a.as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.trim().to_string())
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+            match list {
+                Some(list) if !list.is_empty() => executables = list,
+                _ => {
+                    warn.push(
+                        "config: agents.executables must be a list of non-empty strings".into(),
+                    );
+                    bad = true;
+                }
+            }
+        }
+        if !bad {
+            let refs: Vec<&str> = executables.iter().map(String::as_str).collect();
+            host.agents
+                .register(gitten_core::agent::Agent::new(&id, &name, &refs));
+        }
+    }
 }
 
 /// `[view]` — how far a scroll goes, and how much lead the cursor keeps.
@@ -883,6 +955,25 @@ pub fn dump(host: &Host) -> String {
                 .collect()
         )
     ));
+
+    out.push_str("# The agents Review names its AI messages by: the mark beside a message is\n");
+    out.push_str("# keyed on `id`, and a command matching an executable resolves to the\n");
+    out.push_str("# agent. Written in full, built-ins included: a table under a built-in's\n");
+    out.push_str("# id corrects it.\n");
+    for a in host.agents.agents() {
+        out.push_str(&format!(
+            "[[agents]]\nid = {:?}\nname = {:?}\nexecutables = {}\n\n",
+            a.id,
+            a.name,
+            toml::Value::Array(
+                a.executables
+                    .iter()
+                    .cloned()
+                    .map(toml::Value::String)
+                    .collect()
+            )
+        ));
+    }
 
     out.push_str("# All of these apply on the next launch. The first five decide what the\n");
     out.push_str("# diff *is* and are read before a window exists; the last two are how it\n");
@@ -1610,6 +1701,42 @@ mod tests {
         assert!(apply(&mut h, &text).is_empty());
         assert_eq!(h.topics, ["sh", "my script"]);
         assert!(!apply(&mut h, "[review]\ntopics=[1]").is_empty());
+    }
+
+    #[test]
+    fn agents_register_from_the_file_and_round_trip() {
+        let mut h = host();
+        let warn = apply(
+            &mut h,
+            "[[agents]]\nid = \"aider\"\nname = \"Aider\"\nexecutables = [\"aider\", \"aider.exe\"]\n\n\
+             [[agents]]\nid = \"codex\"\nname = \"OpenAI Codex\"\n",
+        );
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!(
+            h.agents.resolve(&["/home/x/bin/aider".into()]).name,
+            "Aider"
+        );
+        // A table under a built-in's id corrects it, executables defaulting
+        // to the id.
+        let codex = h.agents.resolve(&["codex".into()]);
+        assert_eq!(codex.name, "OpenAI Codex");
+        assert_eq!(codex.id, "codex");
+
+        // Written out in full and read back, built-ins included.
+        let text = dump(&h);
+        let mut fresh = host();
+        assert!(apply(&mut fresh, &text).is_empty());
+        assert_eq!(fresh.agents, h.agents);
+
+        // A table missing its name, or spelling executables as non-strings,
+        // warns and registers nothing.
+        let before = h.agents.agents().len();
+        let warn = apply(
+            &mut h,
+            "[[agents]]\nid = \"nope\"\n\n[[agents]]\nid = \"bad\"\nname = \"Bad\"\nexecutables = [1]\n",
+        );
+        assert_eq!(warn.len(), 2, "{warn:?}");
+        assert_eq!(h.agents.agents().len(), before);
     }
 
     #[test]

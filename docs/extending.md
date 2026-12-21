@@ -927,6 +927,52 @@ example that matters: it parses links but its `head_ref` is `None`, so
 its row draws disabled with `no_head_reason` — "Bitbucket publishes no
 pull request refs — open its branch" — instead of failing after a click.
 
+## 15. An agent
+
+An agent is what an AI message's author resolves to: a stable `id`, the
+display `name`, and the executable names that identify it — data, in
+`core/src/agent.rs`:
+
+```rust
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub executables: Vec<String>,
+}
+
+let mut host = Host::new();
+host.agents.register(Agent::new("aider", "Aider", &["aider"]));
+let who = host.agents.resolve(&host.ask);   // an Identity: id + name
+```
+
+The registry is on `Host` (`host.agents`), registering under an id
+replaces it, and `resolve` matches the *file name* of the command's first
+word, case aside — `/opt/homebrew/bin/claude` is Claude — looking through
+a generic launcher (`sh`, `env`, `npx`, …: data beside the built-ins, not
+a match arm) for the first word naming a known agent. An unknown command
+resolves to itself: its file name as the name, an empty id, which is how
+a client knows to draw its generic mark. The mark itself is the client's
+— core hands over the id, the window maps id to logo — because a logo is
+drawing, and drawing is what a client is. `codex` and `chatgpt` are two
+entries, not one with two names: they are different commands a reader
+chose between, and registering one must not replace the other; the window
+draws the OpenAI mark for both ids.
+
+`gitten.toml` reaches the registry the way it reaches the other data
+seams, one table per agent:
+
+```toml
+[[agents]]
+id = "aider"
+name = "Aider"
+executables = ["aider"]   # optional; defaults to the id
+```
+
+A table under a built-in's id corrects it. The worked example is the swap
+test in `core/src/agent.rs`: an agent nobody built in registers and
+resolves, launcher and all, like a built-in, and registering under its
+own id again corrects it rather than doubling it.
+
 ## What a new seam owes
 
 If you are adding one, match what the existing four do:

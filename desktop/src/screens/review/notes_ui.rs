@@ -53,14 +53,24 @@ pub(super) struct Discussion {
     flash: Option<f64>,
     focus: Option<(usize, f64)>,
     order: Vec<usize>,
-    ai: String,
+    /// Who the AI messages are by, resolved once in [`restore`] from the
+    /// configured ask command through core's agent registry — the id keys
+    /// the avatar's mark, the name heads each AI message. Never resolved
+    /// on the draw path.
+    agent: gitten_core::agent::Identity,
     enabled: bool,
     /// Message bodies rendered once, by `(thread, message)` index: the rows
     /// [`card`] walks. The body string rides along so [`Discussion::sync`]
     /// can tell a changed body from an unchanged one — bodies are only ever
     /// appended to, but a regenerate re-indexes threads, and an index that
     /// now names a different body must not draw the old one's rows.
-    parsed: HashMap<(usize, usize), (String, Rc<[MsgRow]>)>,
+    parsed: HashMap<(usize, usize), ParsedBody>,
+}
+
+/// One parsed body: the string it came from, and the rows it made.
+struct ParsedBody {
+    body: String,
+    rows: Rc<[MsgRow]>,
 }
 
 impl Discussion {
@@ -73,16 +83,14 @@ impl Discussion {
         let mut next = HashMap::with_capacity(old.len() + 4);
         for (k, t) in self.threads.iter().enumerate() {
             for (i, m) in t.messages.iter().enumerate() {
-                let hit = old.remove(&(k, i)).filter(|(body, _)| body == &m.body);
-                let entry = hit.unwrap_or_else(|| {
-                    (
-                        m.body.clone(),
-                        gitten_core::markdown::prose(&m.body)
-                            .into_iter()
-                            .map(MsgRow::from)
-                            .collect::<Vec<_>>()
-                            .into(),
-                    )
+                let hit = old.remove(&(k, i)).filter(|p| p.body == m.body);
+                let entry = hit.unwrap_or_else(|| ParsedBody {
+                    body: m.body.clone(),
+                    rows: gitten_core::markdown::prose(&m.body)
+                        .into_iter()
+                        .map(MsgRow::from)
+                        .collect::<Vec<_>>()
+                        .into(),
                 });
                 next.insert((k, i), entry);
             }
@@ -194,7 +202,8 @@ impl Model {
                     .map(|(i, m)| match d.parsed.get(&(k, i)) {
                         // The rendered rows, wrapped at the same rough
                         // measure, with a fence's well padding on its run.
-                        Some((_, rows)) => {
+                        Some(p) => {
+                            let rows = &p.rows;
                             let mut h = 34. + 2. * rows.len() as f32;
                             let mut code = false;
                             for r in rows.iter() {
@@ -274,16 +283,19 @@ pub(super) fn restore(s: &mut State, stored: Stored) {
     let d = &mut m.discussion;
     d.initial = initial;
     d.enabled = !s.host.ask.is_empty();
-    d.ai = match s
-        .host
-        .ask
-        .first()
-        .or(s.host.notes.first())
-        .map(String::as_str)
-    {
-        Some("claude") | None => "Claude".into(),
-        Some(x) => x.into(),
+    let command: &[String] = if s.host.ask.is_empty() {
+        &s.host.notes
+    } else {
+        &s.host.ask
     };
+    let mut agent = s.host.agents.resolve(command);
+    if agent.name.is_empty() {
+        // Neither command configured: the shipped default's author, which
+        // is what the generic mark-and-name pair said before identities
+        // were resolved.
+        agent = s.host.agents.resolve_name("claude");
+    }
+    d.agent = agent;
     for t in &mut d.threads {
         t.reanchor(&m.files)
     }
@@ -699,7 +711,7 @@ fn code_block(lines: &[Rc<str>]) -> El {
 /// wells, blanks as paragraph breath. Falls back to the raw body only if
 /// the cache somehow missed — drawing never parses.
 fn message_body(d: &Discussion, k: usize, i: usize, msg: &Message) -> El {
-    let Some((_, rows)) = d.parsed.get(&(k, i)) else {
+    let Some(rows) = d.parsed.get(&(k, i)).map(|p| &p.rows) else {
         return ui::words(msg.body.clone(), t::ui(), t::text_soft())
             .w_full()
             .pl(t::MSG_INSET)
@@ -783,18 +795,22 @@ fn card(d: &Discussion, k: usize) -> El {
             .justify_center()
             .radius(11.)
             .fill(if ai { t::ai_well() } else { t::selected() })
-            .child(ui::words(
-                if ai { "✦" } else { &d.initial },
-                t::caption(),
-                if ai { t::ai() } else { t::selected_text() },
-            ));
+            .child(if ai {
+                ui::agent_mark(&d.agent.id, 13.0, t::ai())
+            } else {
+                ui::words(&d.initial, t::caption(), t::selected_text())
+            });
         let mut head = row()
             .w_full()
             .min_w(0.)
             .gap(6.)
             .items_center()
             .child(avatar)
-            .child(ui::ui(if ai { &d.ai } else { "You" }).min_w(0.).truncate());
+            .child(
+                ui::ui(if ai { d.agent.name.as_str() } else { "You" })
+                    .min_w(0.)
+                    .truncate(),
+            );
         if i == 0 {
             head = head
                 .child(ui::tag(kind, tone))
@@ -861,8 +877,10 @@ fn card(d: &Discussion, k: usize) -> El {
                 .key(format!("thinking-{k}"))
                 .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                 .items_center()
+                .gap(6.)
+                .child(ui::agent_mark(&d.agent.id, 12.0, t::ai()))
                 .child(
-                    ui::muted(format!("✦ {} is thinking…", d.ai))
+                    ui::muted(format!("{} is thinking…", d.agent.name))
                         .truncate()
                         .min_w(0.),
                 )
@@ -907,7 +925,7 @@ fn card(d: &Discussion, k: usize) -> El {
                         })
                         .on_edit(move |s: &mut State| &mut s.review.discussion.edit[k])
                         .single_line()
-                        .placeholder(format!("Reply to {}…", d.ai), t::muted())
+                        .placeholder(format!("Reply to {}…", d.agent.name), t::muted())
                         .w_full()
                         .color(t::text_strong())
                         .on_input_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| {

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 pub use crate::source::DiffSource;
 
+pub mod agent;
 pub mod align;
 pub mod bisect;
 pub mod blob;
