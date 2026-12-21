@@ -23,6 +23,7 @@
 //! | `GITTEN_STATS` | `0` off, anything else on | off | overlays: the frame/row/heap readout |
 //! | `GITTEN_START_LOG` | `0` off, anything else on | off | `Startup`: per-stage startup timings on stderr |
 //! | `GITTEN_START_QUIT` | `0` off, anything else on | off | shell: quit once the first rows are drawn — a headless end to a time-to-interactive run |
+//! | `GITTEN_HOLD_LOADING` | `0` off, anything else on | off | desktop: a headless run sleeps 4 ms a frame while a background read is in flight |
 //! | `ROUNDS` | `usize` | 7 (`tti`) | `tti`: runs per side, ABBA-interleaved, median reported |
 //! | `SETTLE` | seconds (`f64`) | 1 | `tti`: the gap between two timed runs |
 //! | `GITTEN_BASELINE` | path | unset (single side) | `tti`: an older `gitten-tui` to ABBA against |
@@ -177,6 +178,17 @@ pub fn start_log() -> bool {
 /// takes.
 pub fn start_quit() -> bool {
     enabled("GITTEN_START_QUIT")
+}
+
+/// Whether a headless run of the desktop gives its background reads wall
+/// time. `GITTEN_HOLD_LOADING`, anything but `"0"`.
+///
+/// An offscreen frame at rest costs microseconds, so ten script-seconds pass
+/// before a real diff has been read and a script drives an empty screen. With
+/// this on, a frame drawn while a read is in flight sleeps first. Never set it
+/// for a real window.
+pub fn hold_loading() -> bool {
+    enabled("GITTEN_HOLD_LOADING")
 }
 
 /// How many runs per side a measurement interleaves. `ROUNDS`, default

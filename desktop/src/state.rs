@@ -344,6 +344,10 @@ pub struct State {
     landed_tx: Sender<Landed>,
     landed_rx: Receiver<Landed>,
     pub(crate) waker: Option<Waker>,
+    /// Background reads started and not yet answered, for `hold_loading`.
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// `GITTEN_HOLD_LOADING`: a headless run gives its reads wall time.
+    hold_loading: bool,
 }
 
 /// What the command line asked for: the shared words (`commits [REPO]
@@ -493,6 +497,8 @@ impl State {
             landed_tx,
             landed_rx,
             waker: None,
+            reads: Default::default(),
+            hold_loading: gitten_app::env::hold_loading(),
         };
         for reload in state.all_reloads() {
             let answer = refresh::load(&reload, &*state.repo, &state.host, &Overrides::default());
@@ -575,7 +581,9 @@ impl State {
         let overrides = self.changes.overrides.clone();
         let tx = self.landed_tx.clone();
         let waker = self.waker.clone();
+        let reads = InFlight::new(&self.reads);
         std::thread::spawn(move || {
+            let _reads = reads;
             for reload in reloads {
                 let answer = refresh::load(&reload, &*repo, &host, &overrides);
                 let prepared = match &answer {
@@ -603,7 +611,9 @@ impl State {
         let (tx, rx) = channel();
         let repo = self.repo.clone();
         let waker = self.waker.clone();
+        let reads = InFlight::new(&self.reads);
         std::thread::spawn(move || {
+            let _reads = reads;
             let _ = tx.send(read(&*repo));
             if let Some(wake) = waker {
                 wake();
@@ -1366,6 +1376,22 @@ impl State {
     }
 }
 
+/// One background read, counted from its start to its answer.
+struct InFlight(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl InFlight {
+    fn new(count: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        InFlight(count.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Which kind of read a reload is, for staleness.
 fn slot(reload: &Reload) -> &'static str {
     match reload {
@@ -1595,6 +1621,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         s.show_current_file();
     }
     let screens = crate::screens::poll(s, tx);
+    if s.hold_loading && s.reads.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
     changed || screens || s.pending_jobs > 0 || s.loading > 0
 }
 
