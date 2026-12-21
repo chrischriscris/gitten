@@ -120,12 +120,20 @@ pub fn save(path: &Path, threads: &[Thread]) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 #[test]
-fn roundtrip() {
+fn ask_config() {
     let mut host = gitten_core::host::Host::new();
     assert_eq!(host.ask, host.notes);
     assert!(crate::config::apply(&mut host, "[review]\nask=[]").is_empty());
     assert!(host.ask.is_empty());
-    let t = Thread::new(
+    assert!(crate::config::apply(&mut host, "[review]\nask=['tool','--reply']").is_empty());
+    assert_eq!(host.ask, ["tool", "--reply"]);
+    let mut restored = gitten_core::host::Host::new();
+    crate::config::apply(&mut restored, &crate::config::dump(&host));
+    assert_eq!(restored.ask, host.ask);
+}
+#[test]
+fn roundtrip() {
+    let mut t = Thread::new(
         Anchor {
             side: Side::Old,
             path: "abc".into(),
@@ -136,8 +144,16 @@ fn roundtrip() {
         "Hello\nworld".into(),
         &[],
     );
+    t.messages.push(Message {
+        author: Author::Ai,
+        body: "Answer with \"quotes\"".into(),
+    });
+    t.state = State::Resolved;
+    t.pending = true;
+    t.source = vec!["one".into(), "two".into()];
+    t.outdated = false;
     let p = std::env::temp_dir().join(format!("threads-{}.toml", std::process::id()));
     save(&p, std::slice::from_ref(&t)).unwrap();
-    assert_eq!(load(&p)[0].messages, t.messages);
+    assert_eq!(load(&p), [t]);
     fs::remove_file(p).unwrap();
 }

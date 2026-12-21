@@ -1,8 +1,3 @@
-//! The ✦ notes' drawing: the inline row a note takes in its hunk card
-//! and the In view block that lists them. Split out of `review` when the
-//! screen passed 3,000 lines — a descendant of the screen module, so it
-//! reads the Model's private state the way the screen itself does.
-
 use super::*;
 
 /// The tone a note's tag and bar are drawn in, by kind: a question is a
@@ -16,201 +11,912 @@ fn note_tone(kind: NoteKind) -> Tone {
         NoteKind::Finding => Tone::Bad,
     }
 }
-
-/// One AI note inline in its card: a kind-coloured bar down its left
-/// edge, the kind's tag and its anchor over a short body, and a dismiss
-/// ×. It sits at the anchored lines (see `painted_lines`), inside the
-/// body that folds when the hunk is marked reviewed, so marking a hunk
-/// read folds its notes with it.
-pub(super) fn note_row(gi: usize, note: &Note, inert: bool) -> El {
-    let tone = note_tone(note.kind);
-    let mut dismiss = Button::new(format!("note-dismiss-{gi}"), "×")
-        .small()
-        .ghost()
-        .build();
-    if inert {
-        dismiss = dismiss.focusable(false);
-    } else {
-        let key = Model::note_key(note);
-        dismiss = dismiss.on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.review.dismiss_note(key.clone());
-        });
+use gitten_app::threads as storage;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[derive(Default)]
+pub(super) struct Discussion {
+    pub threads: Vec<Thread>,
+    edit: Vec<TextEdit>,
+    selection: Option<Anchor>,
+    active: Option<usize>,
+    pub(super) peek: Option<HunkId>,
+    initial: String,
+    filter: usize,
+    path: Option<PathBuf>,
+    jobs: HashMap<usize, Job>,
+    errors: HashMap<usize, String>,
+    flash: Option<f64>,
+    focus: Option<(usize, f64)>,
+    order: Vec<usize>,
+    ai: String,
+    enabled: bool,
+}
+struct Job {
+    stop: Arc<AtomicBool>,
+    rx: Receiver<Result<String, String>>,
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed)
     }
-    row()
-        .key(format!("note-{gi}"))
+}
+fn here(a: &Anchor, i: &HunkItem) -> bool {
+    a.path == i.id.path && i.lines.iter().any(|l| a.side.number(l) == Some(a.end))
+}
+impl Model {
+    pub(super) fn peek(&self, i: &HunkItem) -> bool {
+        self.discussion.peek.as_ref() == Some(&i.id)
+    }
+    fn resize(&mut self) {
+        self.estimates_version = self.estimates_version.wrapping_add(1);
+        self.rows_version = self.rows_version.wrapping_add(1)
+    }
+    fn save(&mut self) {
+        self.resize();
+        self.discussion.order = order(self);
+        let d = &mut self.discussion;
+        d.edit.resize_with(d.threads.len(), Default::default);
+        if let Some(p) = &d.path
+            && let Err(e) = storage::save(p, &d.threads)
+        {
+            self.notes_error = Some(e.to_string())
+        }
+    }
+    pub(super) fn merge_notes(&mut self, notes: Vec<Note>) {
+        for n in notes {
+            let t = Thread::from_note(n, &self.files);
+            if !self.discussion.threads.iter().any(|x| {
+                x.anchor == t.anchor && x.origin == t.origin && x.messages[0] == t.messages[0]
+            }) {
+                self.discussion.threads.push(t)
+            }
+        }
+        self.save()
+    }
+    fn visible<'a>(&'a self, i: &'a HunkItem) -> impl Iterator<Item = (usize, &'a Thread)> {
+        self.discussion
+            .threads
+            .iter()
+            .enumerate()
+            .filter(move |(_, t)| {
+                here(&t.anchor, i)
+                    || (t.outdated
+                        && t.anchor.path == i.id.path
+                        && t.anchor.hunk(&self.files).is_none()
+                        && self
+                            .files
+                            .iter()
+                            .find(|f| f.path == i.id.path)
+                            .and_then(|f| f.hunks.first())
+                            .is_some_and(|h| h.header == i.header))
+            })
+    }
+    pub(super) fn notes_height(&self, i: &HunkItem) -> f32 {
+        let d = &self.discussion;
+        let width = ((self.width - 200.) / 7.).max(32.) as usize;
+        let mut height = if d.selection.as_ref().is_some_and(|a| here(a, i)) {
+            134.
+        } else {
+            0.
+        };
+        for (k, t) in self.visible(i) {
+            height += if t.state == Status::Resolved && d.active != Some(k) {
+                48.
+            } else {
+                90. + t
+                    .messages
+                    .iter()
+                    .map(|m| {
+                        34. + 17.
+                            * m.body
+                                .lines()
+                                .map(|l| l.chars().count().div_ceil(width).max(1))
+                                .sum::<usize>() as f32
+                    })
+                    .sum::<f32>()
+            }
+        }
+        height
+    }
+}
+pub(super) struct Stored {
+    path: Option<PathBuf>,
+    threads: Vec<Thread>,
+    initial: String,
+}
+pub(super) fn load(root: &std::path::Path, branch: &[u8], base: &str) -> Stored {
+    let path = storage::path(root, branch, base);
+    let threads = path.as_deref().map(storage::load).unwrap_or_default();
+    let initial = std::env::var("GIT_AUTHOR_NAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .and_then(|s| s.trim().chars().next())
+        .unwrap_or('Y')
+        .to_uppercase()
+        .collect();
+    Stored {
+        path,
+        threads,
+        initial,
+    }
+}
+pub(super) fn restore(s: &mut State, stored: Stored) {
+    let m = &mut s.review;
+    let Stored {
+        path,
+        threads,
+        initial,
+    } = stored;
+    if path != m.discussion.path {
+        m.notes_rx = None;
+        m.discussion = Discussion {
+            threads,
+            path,
+            ..Default::default()
+        };
+        m.comment.clear();
+        m.notes_at = None;
+    }
+    let d = &mut m.discussion;
+    d.initial = initial;
+    d.enabled = !s.host.ask.is_empty();
+    d.ai = match s
+        .host
+        .ask
+        .first()
+        .or(s.host.notes.first())
+        .map(String::as_str)
+    {
+        Some("claude") | None => "Claude".into(),
+        Some(x) => x.into(),
+    };
+    for t in &mut d.threads {
+        t.reanchor(&m.files)
+    }
+    d.edit.resize_with(d.threads.len(), Default::default);
+    m.discussion.order = order(m);
+}
+fn ask(s: &mut State, k: usize) {
+    let argv = s.host.ask.clone();
+    if argv.is_empty() {
+        return;
+    }
+    let root = s.repo_path.clone();
+    let t = &s.review.discussion.threads[k];
+    let prompt = gitten_core::threads::reply_prompt(t, &s.review.files);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let rx = s.spawn_read(move |_| {
+        gitten_app::topics::spawn_cancelable(
+            &argv,
+            &prompt,
+            &gitten_app::topics::worktree(&root),
+            Duration::from_secs(120),
+            "Ask",
+            &flag,
+        )
+        .and_then(|x| {
+            if x.trim().is_empty() {
+                Err("Empty answer".into())
+            } else {
+                Ok(x.trim().into())
+            }
+        })
+    });
+    let d = &mut s.review.discussion;
+    d.errors.remove(&k);
+    d.jobs.insert(k, Job { stop, rx });
+}
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let m = &mut s.review;
+    let d = &mut m.discussion;
+    let mut changed = false;
+    if let Some((k, when)) = d.focus
+        && tx.clock() >= when
+    {
+        d.focus = None;
+        tx.scroll_center_in_instant("review-main", format!("thread-{k}"));
+        if d.enabled {
+            tx.focus(format!("reply-{k}"), true);
+        }
+        changed = true
+    }
+    if d.flash.is_some_and(|f| tx.clock() >= f) {
+        d.flash = None;
+        changed = true
+    }
+    if d.jobs.is_empty() {
+        return changed;
+    }
+    let mut done = false;
+    d.jobs.retain(|&k, j| {
+        match j.rx.try_recv() {
+            Ok(Ok(body)) => d.threads[k].messages.push(Message {
+                author: Author::Ai,
+                body,
+            }),
+            Err(TryRecvError::Empty) => return true,
+            Ok(Err(e)) => {
+                d.errors.insert(k, e);
+            }
+            _ => {
+                d.errors.insert(k, "Ask stopped".into());
+            }
+        }
+        done = true;
+        false
+    });
+    if done {
+        m.save()
+    }
+    changed || done
+}
+pub(super) fn follow(m: &mut Model, tx: &mut Tx) {
+    let active = m.current_item().and_then(|i| {
+        m.visible(i)
+            .find(|(_, t)| matches_filter(t, m.discussion.filter))
+            .map(|(k, _)| k)
+    });
+    if let Some(k) = active {
+        tx.scroll_into_view(format!("jump-{k}"))
+    }
+    m.discussion.active = active;
+}
+fn jump(s: &mut State, k: usize, tx: &mut Tx) {
+    finalize_leaving(s, tx, false);
+    let m = &mut s.review;
+    if m.by == By::Commit
+        && !m
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .any(|i| here(&m.discussion.threads[k].anchor, i))
+    {
+        m.group_by(By::File);
+    }
+    let target = m.groups.iter().find_map(|g| {
+        g.items
+            .iter()
+            .find(|i| m.visible(i).any(|(j, _)| j == k))
+            .map(|i| (g.key.clone(), i.id.clone()))
+    });
+    let Some((key, id)) = target else {
+        m.discussion.active = Some(k);
+        return;
+    };
+    m.select_item(key, &id);
+    m.shown.insert(id.clone());
+    let d = &mut m.discussion;
+    d.peek = Some(id);
+    if !matches_filter(&d.threads[k], d.filter) {
+        d.filter = if d.threads[k].state == Status::Resolved {
+            6
+        } else {
+            0
+        }
+    }
+    tx.scroll_into_view(format!("jump-{k}"));
+    d.active = Some(k);
+    // Re-centre after Rune mounts and measures a previously folded virtual card.
+    d.focus = Some((k, tx.clock() + 0.32));
+    d.flash = Some(tx.clock() + 0.8);
+    m.resize();
+    tx.settle();
+    scroll_current(s, tx, false);
+    tx.scroll_center_in_instant("review-main", format!("thread-{k}"));
+    if s.review.discussion.enabled {
+        tx.focus_when_shown(format!("reply-{k}"), true);
+    }
+    tx.wake_after_key(WakeKey::new(883822), Duration::from_millis(800));
+    tx.wake_after_key(WakeKey::new(883821), Duration::from_millis(325));
+}
+fn order(m: &Model) -> Vec<usize> {
+    let mut ids: Vec<_> = (0..m.discussion.threads.len()).collect();
+    ids.sort_by_key(|&k| {
+        let a = &m.discussion.threads[k].anchor;
+        (
+            m.files.iter().position(|f| f.path == a.path),
+            &a.path,
+            a.start,
+        )
+    });
+    ids
+}
+pub(super) fn step(s: &mut State, tx: &mut Tx, next: bool) {
+    let ids = &s.review.discussion.order;
+    let n = ids.len();
+    if n == 0 {
+        return;
+    }
+    let pos = ids
+        .iter()
+        .position(|k| Some(*k) == s.review.discussion.active);
+    let k = if next {
+        pos.map_or(0, |p| (p + 1) % n)
+    } else {
+        pos.map_or(n - 1, |p| (p + n - 1) % n)
+    };
+    jump(s, ids[k], tx)
+}
+pub(super) fn compose(s: &mut State, tx: &mut Tx) {
+    let m = &mut s.review;
+    let Some(i) = m.current_item() else { return };
+    let side = if i.lines.iter().any(|l| l.new_no.is_some()) {
+        Face::New
+    } else {
+        Face::Old
+    };
+    let mut ns = i.lines.iter().filter_map(|l| side.number(l));
+    let Some(start) = ns.next() else { return };
+    let a = Anchor {
+        path: i.id.path.clone(),
+        side,
+        start,
+        end: ns.next_back().unwrap_or(start),
+    };
+    let id = i.id.clone();
+    m.discussion.peek = Some(id.clone());
+    m.shown.insert(id);
+    m.discussion.selection = Some(a);
+    m.resize();
+    tx.scroll_center_in_instant("review-main", "review-comment");
+    tx.focus("review-comment", true)
+}
+fn submit(s: &mut State, query: bool) {
+    let m = &mut s.review;
+    let body = m.comment.text.trim().to_owned();
+    if body.is_empty() || query && s.host.ask.is_empty() {
+        return;
+    }
+    let Some(a) = m.discussion.selection.take() else {
+        return;
+    };
+    let mut t = Thread::new(a, Origin::You, body, &m.files);
+    t.pending = !query;
+    let k = m.discussion.threads.len();
+    m.discussion.threads.push(t);
+    m.discussion.active = Some(k);
+    m.comment.clear();
+    m.save();
+    if query {
+        ask(s, k)
+    }
+}
+fn reply(s: &mut State, k: usize) {
+    let m = &mut s.review;
+    let d = &mut m.discussion;
+    let body = d.edit[k].text.trim().to_owned();
+    if body.is_empty() || s.host.ask.is_empty() {
+        return;
+    }
+    d.edit[k].clear();
+    d.threads[k].messages.push(Message {
+        author: Author::You,
+        body,
+    });
+    d.threads[k].state = Status::Open;
+    d.active = Some(k);
+    m.save();
+    ask(s, k)
+}
+fn label(t: &Thread) -> (&'static str, Tone) {
+    match t.origin {
+        Origin::You => ("You", Tone::Info),
+        Origin::Ai(k) => (k.short(), note_tone(k)),
+    }
+}
+fn range(a: &Anchor) -> String {
+    let side = if a.side == Face::Old { "old " } else { "" };
+    if a.start == a.end {
+        format!("{side}line {}", a.start)
+    } else {
+        format!("{side}lines {}–{}", a.start, a.end)
+    }
+}
+fn button(key: String, label: &str) -> El {
+    Button::new(key, label).small().ghost().build()
+}
+fn panel(inner: El, flash: bool) -> El {
+    col().w_full().pl(106.).pr(14.).py(6.).child(
+        inner
+            .w_full()
+            .min_w(0.)
+            .px(12.)
+            .py(9.)
+            .gap(7.)
+            .radius(10.)
+            .fill(t::card_head())
+            .border(
+                1.,
+                if flash {
+                    t::selected_bar()
+                } else {
+                    t::line_card()
+                },
+            ),
+    )
+}
+fn composer(m: &Model, a: &Anchor) -> El {
+    let mut actions = row()
         .w_full()
-        .pl(106.0)
-        .pr(14.0)
-        .py(5.0)
-        .gap(8.0)
         .items_center()
+        .gap(6.)
+        .child(ui::mono_muted(range(a)))
+        .child(ui::spring())
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .pl(10.0)
-                .border_sides([0.0, 0.0, 0.0, 3.0], tone.fg())
+            button("cancel-comment".into(), "Cancel").on_press(|s: &mut State, _: &mut Tx| {
+                s.review.discussion.selection = None;
+                s.review.comment.clear();
+                s.review.resize()
+            }),
+        )
+        .child(
+            button("add-comment".into(), "Comment")
+                .on_press(|s: &mut State, _: &mut Tx| submit(s, false)),
+        );
+    if m.discussion.enabled {
+        actions = actions.child(
+            Button::new("ask-comment", "✦ Ask  ⌘↵")
+                .small()
+                .ai()
+                .build()
+                .on_press(|s: &mut State, _: &mut Tx| submit(s, true)),
+        )
+    }
+    panel(
+        col()
+            .child(
+                text_input(&m.comment, t::ui())
+                    .key("review-comment")
+                    .label("Review comment")
+                    .on_edit(|s: &mut State| &mut s.review.comment)
+                    .placeholder("Write a comment or ask a question…", t::muted())
+                    .w_full()
+                    .h(62.)
+                    .color(t::text_strong())
+                    .on_input_key(|s: &mut State, e: &KeyEvent, _: &mut Tx| {
+                        if e.key == Key::Enter && e.mods.cmd {
+                            submit(s, true);
+                            true
+                        } else {
+                            false
+                        }
+                    }),
+            )
+            .child(actions),
+        true,
+    )
+}
+fn card(d: &Discussion, k: usize) -> El {
+    let th = &d.threads[k];
+    let (kind, tone) = label(th);
+    let mut box_ = col().key(format!("thread-{k}"));
+    if th.state == Status::Resolved && d.active != Some(k) {
+        return panel(
+            box_.child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.)
+                    .child(ui::ui("✓"))
+                    .child(ui::tag(kind, tone))
+                    .child(ui::muted(th.summary()).min_w(0.).truncate().grow(1.))
+                    .child(
+                        button(format!("show-{k}"), "Show")
+                            .on_press(move |s: &mut State, tx: &mut Tx| jump(s, k, tx)),
+                    ),
+            ),
+            false,
+        );
+    }
+    for (i, msg) in th.messages.iter().enumerate() {
+        let ai = msg.author == Author::Ai;
+        let avatar = el()
+            .w(22.)
+            .h(22.)
+            .items_center()
+            .justify_center()
+            .radius(11.)
+            .fill(if ai { t::ai_well() } else { t::selected() })
+            .child(ui::words(
+                if ai { "✦" } else { &d.initial },
+                t::caption(),
+                if ai { t::ai() } else { t::selected_text() },
+            ));
+        let mut head = row()
+            .w_full()
+            .min_w(0.)
+            .gap(6.)
+            .items_center()
+            .child(avatar)
+            .child(ui::ui(if ai { &d.ai } else { "You" }).min_w(0.).truncate());
+        if i == 0 {
+            head = head
+                .child(ui::tag(kind, tone))
+                .child(ui::mono_muted(range(&th.anchor)).min_w(0.).truncate());
+            if th.outdated {
+                head = head.child(ui::tag("Outdated", Tone::Warn))
+            }
+            head = head
+                .child(ui::spring())
+                .child(button(format!("resolve-{k}"), "Resolve").on_press(
+                    move |s: &mut State, _: &mut Tx| {
+                        let m = &mut s.review;
+                        m.discussion.threads[k].state = Status::Resolved;
+                        m.discussion.active = None;
+                        m.save()
+                    },
+                ))
                 .child(
-                    row()
-                        .gap(6.0)
-                        .items_center()
-                        .child(ui::words("✦", t::caption(), t::ai()))
-                        .child(ui::tag(note.kind.short(), tone))
-                        .child(ui::mono_muted(note.place())),
+                    button(
+                        format!("pending-{k}"),
+                        if th.pending {
+                            "✓ Pending"
+                        } else {
+                            "Add to review"
+                        },
+                    )
+                    .on_press(move |s: &mut State, _: &mut Tx| {
+                        let m = &mut s.review;
+                        m.discussion.threads[k].pending ^= true;
+                        m.save()
+                    }),
                 )
+        }
+        box_ = box_.child(head).child(
+            ui::words(msg.body.clone(), t::ui(), t::text_soft())
+                .w_full()
+                .pl(28.)
+                .wrap_anywhere(),
+        )
+    }
+    if d.jobs.contains_key(&k) {
+        box_ = box_.child(
+            row()
+                .items_center()
                 .child(
-                    ui::words(note.body.clone(), t::ui(), t::text_soft())
+                    ui::muted(format!("✦ {} is thinking…", d.ai))
+                        .truncate()
+                        .min_w(0.),
+                )
+                .child(button(format!("stop-{k}"), "Stop").on_press(
+                    move |s: &mut State, _: &mut Tx| {
+                        s.review.discussion.jobs.remove(&k);
+                    },
+                )),
+        )
+    } else if d.enabled {
+        if let Some(e) = d.errors.get(&k) {
+            box_ = box_.child(
+                row()
+                    .w_full()
+                    .child(
+                        ui::words(e.clone(), t::caption(), t::bad())
+                            .min_w(0.)
+                            .grow(1.)
+                            .wrap_anywhere(),
+                    )
+                    .child(
+                        button(format!("retry-{k}"), "Retry")
+                            .on_press(move |s: &mut State, _: &mut Tx| ask(s, k)),
+                    ),
+            )
+        }
+        box_ = box_.child(
+            row()
+                .w_full()
+                .fill(t::well())
+                .radius(6.)
+                .px(9.)
+                .py(6.)
+                .child(
+                    text_input(&d.edit[k], t::ui())
+                        .key(format!("reply-{k}"))
+                        .label("Reply")
+                        .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                            if on {
+                                s.review.discussion.active = Some(k)
+                            }
+                        })
+                        .on_edit(move |s: &mut State| &mut s.review.discussion.edit[k])
+                        .single_line()
+                        .placeholder(format!("Reply to {}…", d.ai), t::muted())
                         .w_full()
-                        .wrap(),
+                        .color(t::text_strong())
+                        .on_input_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| {
+                            if e.key == Key::Enter {
+                                reply(s, k);
+                                true
+                            } else {
+                                false
+                            }
+                        }),
                 ),
         )
-        .child(dismiss)
-}
-
-/// One of the current hunk's notes as the In view rail lists it: its
-/// kind and anchor over its body, the anchor pressable to land on the
-/// hunk, and a dismiss × of its own. The inline card carries the same
-/// note at its lines; this is the skimmable list beside them.
-fn note_summary_row(gi: usize, note: &Note, target: Option<(GroupKey, HunkId)>) -> El {
-    let tone = note_tone(note.kind);
-    let mut place = row()
-        .gap(6.0)
-        .items_center()
-        .child(ui::words("✦", t::caption(), t::ai()))
-        .child(ui::tag(note.kind.short(), tone));
-    match target {
-        Some((key, id)) => {
-            place = place.child(
-                Button::new(format!("review-note-open-{gi}"), note.place())
-                    .small()
-                    .ghost()
-                    .build()
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        finalize_leaving(s, tx, false);
-                        s.review.select_item(key.clone(), &id);
-                        scroll_current(s, tx, false);
-                    }),
-            );
-        }
-        None => place = place.child(ui::mono_muted(note.place())),
     }
-    let key = Model::note_key(note);
-    let dismiss = Button::new(format!("review-note-dismiss-{gi}"), "×")
-        .small()
-        .ghost()
-        .build()
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.review.dismiss_note(key.clone());
-        });
-    row()
-        .key(format!("review-note-{gi}"))
-        .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t::RADIUS_CONTROL)
-        .border(1.0, t::line_card())
-        .child(
-            col().grow(1.0).min_w(0.0).gap(3.0).child(place).child(
-                ui::words(note.body.clone(), t::ui(), t::text_soft())
-                    .w_full()
-                    .wrap(),
-            ),
-        )
-        .child(dismiss)
+    panel(box_, d.flash.is_some() && d.active == Some(k))
 }
-
-/// The AI summary the In view block has reserved room for: the notes'
-/// state (asked, asking, failed, answered), a count by kind when there
-/// are notes, and the current hunk's notes as a skimmable list. The
-/// button that asks is here rather than in a strip because the answers
-/// are read here — beside the hunk they anchor to, above the comments.
-pub(super) fn inview_block(s: &State) -> El {
+fn number(r: &diff::Row, side: Face) -> Option<u32> {
+    let old = side == Face::Old;
+    match r {
+        diff::Row::Unified(l) => l.number(old),
+        diff::Row::Split(pair) => if old { &pair.0 } else { &pair.1 }.as_ref()?.number(old),
+    }
+}
+pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bool) -> Vec<El> {
+    let Some(&(f, h)) = m.painted_at.get(&item.id) else {
+        return vec![];
+    };
+    let rows = m.painted[f].hunks[h].lines();
+    let d = &m.discussion;
+    let selection = d.selection.as_ref().filter(|a| !inert && here(a, item));
+    let notes: Vec<_> = m.visible(item).collect();
+    let mut inserts: Vec<_> = notes
+        .iter()
+        .map(|(k, t)| (&t.anchor, Some(*k)))
+        .chain(selection.map(|a| (a, None)))
+        .map(|(a, k)| {
+            (
+                rows.iter()
+                    .position(|r| number(r, a.side).is_some_and(|n| n > a.end))
+                    .unwrap_or(rows.len()),
+                k,
+            )
+        })
+        .collect();
+    inserts.sort_by_key(|p| p.0);
+    let mut pending = inserts.into_iter().peekable();
+    let mut out = Vec::with_capacity(rows.len() + notes.len() + 1);
+    // Continuations have no numbers. Insert before the next greater number on the same side.
+    let mut last = [None, None];
+    for idx in 0..=rows.len() {
+        while let Some((_, k)) = pending.next_if(|p| p.0 == idx) {
+            let inserted = match k {
+                Some(k) => card(d, k),
+                None => composer(m, selection.unwrap()),
+            };
+            out.push(if inert { inserted.inert() } else { inserted })
+        }
+        let Some(r) = rows.get(idx) else { break };
+        let nums = [number(r, Face::Old), number(r, Face::New)];
+        if nums != [None, None] {
+            last = nums
+        }
+        let hit =
+            |a: &Anchor| last[usize::from(a.side == Face::New)].is_some_and(|n| a.contains(n));
+        let selected = selection.is_some_and(hit);
+        let mut line = diff::line(r, theme, selected).hover_group_pointer();
+        if let Some(color) = if selected {
+            Some(t::selected_bar())
+        } else {
+            notes
+                .iter()
+                .find(|(_, t)| hit(&t.anchor))
+                .map(|(_, t)| label(t).1.fg())
+        } {
+            line = line.child(el().absolute(0., 0.).w(3.).h(t::LINE_H).fill(color))
+        }
+        if !inert {
+            for (j, n) in nums.into_iter().enumerate() {
+                let Some(n) = n else { continue };
+                let side = if j == 0 { Face::Old } else { Face::New };
+                let x = if j == 1 && matches!(r, diff::Row::Unified(_)) {
+                    44.
+                } else {
+                    0.
+                };
+                let gutter = el()
+                    .w(44.)
+                    .h(t::LINE_H)
+                    .items_center()
+                    .child(ui::words("+", t::ui_strong(), t::accent()).group_opacity(0., 1.))
+                    .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
+                        let m = &mut s.review;
+                        let rows = m.painted[f].hunks[h].lines();
+                        let to = idx
+                            .saturating_add_signed((e.dy / t::LINE_H).round() as isize)
+                            .min(rows.len() - 1);
+                        let end = rows[..=to]
+                            .iter()
+                            .rev()
+                            .find_map(|r| number(r, side))
+                            .unwrap_or(n);
+                        let path = m.painted[f].path.clone();
+                        let start = m
+                            .discussion
+                            .selection
+                            .as_ref()
+                            .filter(|a| tx.mods().shift && a.path == path && a.side == side)
+                            .map_or(n, |a| a.start);
+                        m.discussion.selection = Some(Anchor {
+                            path,
+                            side,
+                            start: start.min(end),
+                            end: start.max(end),
+                        });
+                        if matches!(e.phase, rune::Phase::Up) {
+                            m.resize();
+                            tx.focus("review-comment", true)
+                        }
+                    });
+                line = line.child(if j == 1 && matches!(r, diff::Row::Split(_)) {
+                    gutter.absolute_frac(0.5, 0.)
+                } else {
+                    gutter.absolute(x, 0.)
+                })
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+const FILTERS: [&str; 7] = [
+    "Open", "finding", "clarify", "explain", "decision", "You", "Resolved",
+];
+fn matches_filter(t: &Thread, f: usize) -> bool {
+    match f {
+        6 => t.state == Status::Resolved,
+        0 => t.state == Status::Open,
+        _ => t.state == Status::Open && label(t).0 == FILTERS[f],
+    }
+}
+pub(super) fn rail(s: &State) -> El {
     let m = &s.review;
-    let mut block = col().key("review-inview").w_full().pt(10.0).gap(6.0);
-    let run_button = |key: &str, label: &str, force: bool| {
-        Button::new(key, label)
+    let d = &m.discussion;
+    let mut head = row()
+        .w_full()
+        .items_center()
+        .child(ui::section("Threads"))
+        .child(ui::spring());
+    if m.notes_rx.is_some() {
+        head = head.child(ui::muted("✦ generating…"))
+    } else if !s.host.notes.is_empty() {
+        let force = m.notes_at.is_some() || !d.threads.is_empty();
+        head = head.child(
+            Button::new(
+                "review-notes-run",
+                if m.notes_error.is_some() {
+                    "Retry"
+                } else if force {
+                    "✦ Regenerate"
+                } else {
+                    "✦ Notes"
+                },
+            )
             .small()
             .ai()
             .build()
-            .on_press(move |s: &mut State, _tx: &mut Tx| start_notes(s, force))
-    };
-    if m.notes_rx.is_some() {
-        block = block.child(ui::words("✦ generating notes", t::caption(), t::ai()));
-    } else if let Some(error) = &m.notes_error {
-        block = block
-            .child(ui::words(error.clone(), t::caption(), t::bad()).wrap_anywhere())
-            .child(row().child(run_button("review-notes-run", "Retry", false)));
-    } else if m.notes_at == Some(m.fingerprint) {
-        let total = m.visible_note_count();
-        if total == 0 {
-            block = block.child(ui::words("no notes", t::ui(), t::muted()));
-        } else {
-            let mut kinds: Vec<String> = Vec::new();
-            for kind in [
-                NoteKind::Clarify,
-                NoteKind::Explain,
-                NoteKind::Decision,
-                NoteKind::Finding,
-            ] {
-                let n = m
-                    .notes
-                    .iter()
-                    .filter(|note| {
-                        note.kind == kind && !m.notes_dismissed.contains(&Model::note_key(note))
-                    })
-                    .count();
-                if n > 0 {
-                    let noun = match (kind, n) {
-                        (NoteKind::Clarify, 1) => "question",
-                        (NoteKind::Clarify, _) => "questions",
-                        (NoteKind::Explain, 1) => "explanation",
-                        (NoteKind::Explain, _) => "explanations",
-                        (NoteKind::Decision, 1) => "decision",
-                        (NoteKind::Decision, _) => "decisions",
-                        (NoteKind::Finding, 1) => "finding",
-                        (NoteKind::Finding, _) => "findings",
-                    };
-                    kinds.push(format!("{n} {noun}"));
-                }
-            }
-            block = block.child(
+            .on_press(move |s: &mut State, _: &mut Tx| start_notes(s, force)),
+        )
+    }
+    let mut panel = col()
+        .w_full()
+        .min_w(0.)
+        .min_h(0.)
+        .grow(1.)
+        .gap(6.)
+        .pb(10.)
+        .child(head);
+    if let Some(e) = &m.notes_error {
+        panel = panel.child(
+            ui::words(e.clone(), t::caption(), t::bad())
+                .w_full()
+                .truncate()
+                .help(e.clone()),
+        )
+    }
+    for group in [0..3, 3..5, 5..7] {
+        let mut chips = row().w_full().gap(4.);
+        for f in group {
+            let count = d.threads.iter().filter(|t| matches_filter(t, f)).count();
+            chips = chips.child(
                 row()
-                    .gap(6.0)
-                    .items_center()
-                    .child(ui::words("✦", t::caption(), t::ai()))
-                    .child(ui::words(
-                        format!("{} · {}", ui::count(total, "note"), kinds.join(" · ")),
-                        t::caption(),
-                        t::muted(),
-                    )),
-            );
+                    .key(format!("filter-{f}"))
+                    .min_w(0.)
+                    .shrink()
+                    .radius(9.)
+                    .px(7.)
+                    .py(3.)
+                    .fill(if d.filter == f {
+                        t::selected()
+                    } else {
+                        t::well()
+                    })
+                    .hover_fill(t::row_on())
+                    .child(
+                        ui::words(
+                            format!("{} {count}", FILTERS[f]),
+                            t::caption(),
+                            t::text_soft(),
+                        )
+                        .min_w(0.)
+                        .truncate(),
+                    )
+                    .on_press(move |s: &mut State, _: &mut Tx| s.review.discussion.filter = f),
+            )
         }
-        block = block.child(row().child(run_button("review-notes-run", "Regenerate notes", true)));
-    } else if s.host.notes.is_empty() {
-        block = block.child(ui::words("no notes command", t::ui(), t::muted()));
-    } else {
-        block = block
-            .child(ui::words("no notes", t::ui(), t::muted()))
-            .child(row().child(run_button("review-notes-run", "✦ Notes", false)));
+        panel = panel.child(chips)
     }
-    if let Some(item) = m.current_item() {
-        let target = m.group().map(|g| (g.key.clone(), item.id.clone()));
-        let here = m.visible_notes(item);
-        let here_count = here.len();
-        for (gi, note) in here {
-            block = block.child(note_summary_row(gi, note, target.clone()));
+    let mut list = col().key("thread-list").w_full().min_w(0.).gap(3.);
+    let current = m.current_item().and_then(|i| {
+        m.visible(i)
+            .map(|(k, _)| k)
+            .min_by_key(|&k| Some(k) != d.active)
+    });
+    let mut path = None;
+    for &k in &d.order {
+        let th = &d.threads[k];
+        if !matches_filter(th, d.filter) {
+            continue;
         }
-        let elsewhere = m.visible_note_count().saturating_sub(here_count);
-        if here_count == 0 && elsewhere > 0 {
-            block = block.child(ui::words(
-                format!("{} elsewhere", ui::count(elsewhere, "note")),
-                t::caption(),
-                t::muted(),
-            ));
+        let a = &th.anchor;
+        if path != Some(&a.path) {
+            path = Some(&a.path);
+            list = list.child(
+                ui::words(a.path.clone(), t::mono_small(), t::text_soft())
+                    .w_full()
+                    .min_w(0.)
+                    .pt(7.)
+                    .truncate()
+                    .help(a.path.clone()),
+            )
         }
+        if th.outdated && !m.files.iter().any(|f| f.path == a.path) && d.active == Some(k) {
+            for msg in &th.messages {
+                list = list.child(
+                    ui::words(msg.body.clone(), t::caption(), t::text_soft())
+                        .min_w(0.)
+                        .w_full()
+                        .wrap_anywhere(),
+                )
+            }
+        }
+        let status = if d.jobs.contains_key(&k) {
+            "✦ answering".into()
+        } else if th.outdated {
+            "Outdated".into()
+        } else {
+            ui::count(th.messages.len() - 1, "reply")
+        };
+        list = list.child(
+            row()
+                .key(format!("jump-{k}"))
+                .focusable(true)
+                .w_full()
+                .min_w(0.)
+                .gap(7.)
+                .px(7.)
+                .py(6.)
+                .radius(7.)
+                .fill(if current == Some(k) {
+                    t::selected()
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover_fill(if current == Some(k) {
+                    t::selected()
+                } else {
+                    t::row_on()
+                })
+                .child(ui::dot(label(th).1.fg(), 7.))
+                .child(
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .gap(3.)
+                        .child(
+                            row()
+                                .w_full()
+                                .min_w(0.)
+                                .child(ui::mono_muted(range(a)).min_w(0.).truncate())
+                                .child(ui::spring())
+                                .child(ui::words(status, t::caption(), t::muted())),
+                        )
+                        .child(ui::ui(th.summary()).w_full().min_w(0.).truncate()),
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| jump(s, k, tx)),
+        )
     }
-    block
+    panel.child(ui::bar(list.scroll(Default::default()).grow(1.).min_h(0.)))
 }

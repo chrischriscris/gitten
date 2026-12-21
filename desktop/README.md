@@ -104,3 +104,11 @@ task; match them.
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |
 | Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
 | Push / Pull previews | `changes.rs` strip | task 5 |
+
+### Review threads
+
+Click a line number, drag a range or Shift-click to extend it. Press `c`
+for the current hunk. Comment queues a draft, and ⌘↵ asks the configured
+command. Use `[` and `]` to visit threads across the review. The Threads
+rail filters by kind and resolution. A jump can reveal a reviewed hunk
+without changing its mark. Send is still a placeholder.
