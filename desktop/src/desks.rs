@@ -4,7 +4,7 @@
 use gitten_app::clock;
 use rune::{Align, El, Key, KeyEvent, Side, Tx, col, el, icon, row, text_input};
 
-use crate::state::{DeskKind, Popover, State, desk_kind};
+use crate::state::{DeskKind, DeskPickerItem, Popover, State, desk_kind};
 use crate::tokens as t;
 use crate::ui::{self, Tone};
 
@@ -106,11 +106,12 @@ pub fn overlay(s: &State) -> Option<El> {
         .on_edit(|s: &mut State| &mut s.desks_filter)
         .on_input_change(|s: &mut State, _tx: &mut Tx| {
             s.desks_selected = 0;
+            s.refresh_desk_picker();
         })
         .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| filter_key(s, ev, tx))
         .single_line()
-        .label_static("Filter worktrees")
-        .placeholder("Filter worktrees", t::muted())
+        .label_static("Worktrees and branches")
+        .placeholder("Worktrees and branches", t::muted())
         .w_full()
         .min_w(0.0)
         .color(t::text())
@@ -128,32 +129,46 @@ pub fn overlay(s: &State) -> Option<El> {
         .child(icon(&ui::ICON_FILTER, 13.0).color(t::muted()))
         .child(field);
 
-    let matches = s.desk_matches();
-    let selected = if matches.is_empty() {
+    let items = &s.desk_picker_items;
+    let selected = if items.is_empty() {
         0
     } else {
-        s.desks_selected.min(matches.len() - 1)
+        s.desks_selected.min(items.len() - 1)
     };
     // The 8 pt inset rides inside the scroll viewport, so its bar hugs
     // the picker's border instead of sitting inside the padding.
     let mut list = col().key("desks-list").w_full().gap(1.0).px(8.0);
     let mut section_shown = false;
-    for (shown, &entry_index) in matches.iter().enumerate() {
-        let e = &s.desk_entries[entry_index];
-        if e.done() && !section_shown {
-            section_shown = true;
-            list = list.child(el().key("desks-in-trunk").pt(10.0).pb(4.0).px(8.0).child(
-                ui::words(
-                    format!("In {}", s.trunk.as_deref().unwrap_or("trunk")),
-                    t::section(),
-                    t::label(),
-                ),
-            ));
+    let mut branches_shown = false;
+    for (shown, &item) in items.iter().enumerate() {
+        match item {
+            DeskPickerItem::Desk(entry_index) => {
+                let e = &s.desk_entries[entry_index];
+                if e.done() && !section_shown {
+                    section_shown = true;
+                    list = list.child(section_heading(
+                        "desks-in-trunk",
+                        format!("In {}", s.trunk.as_deref().unwrap_or("trunk")),
+                    ));
+                }
+                list = list.child(picker_row(s, e, entry_index, shown == selected, now));
+            }
+            DeskPickerItem::Branch(branch_index) => {
+                if !branches_shown {
+                    branches_shown = true;
+                    list = list.child(section_heading("desks-branches", "Branches"));
+                }
+                list = list.child(branch_row(s, branch_index, shown == selected));
+            }
         }
-        list = list.child(picker_row(s, e, entry_index, shown == selected, now));
     }
-    if matches.is_empty() {
-        list = list.child(el().px(8.0).py(10.0).child(ui::muted("no worktrees")));
+    if items.is_empty() {
+        let empty = if s.desks_filter.text.trim().is_empty() {
+            "no worktrees"
+        } else {
+            "no matches"
+        };
+        list = list.child(el().px(8.0).py(10.0).child(ui::muted(empty)));
     }
     let list = ui::bar(list.scroll(Default::default()).max_h(380.0));
 
@@ -166,6 +181,104 @@ pub fn overlay(s: &State) -> Option<El> {
             .on_escape(|s: &mut State, _tx: &mut Tx| s.close_desk_picker())
             .child(el().w_full().px(8.0).child(search))
             .child(list),
+    )
+}
+
+fn section_heading(key: &str, label: impl Into<String>) -> El {
+    el().key(key.to_string())
+        .pt(10.0)
+        .pb(4.0)
+        .px(8.0)
+        .child(ui::words(label, t::section(), t::label()))
+}
+
+/// One branch row: the branch's name, and — unless a worktree already
+/// holds it, when opening is only a switch — the two ways to open it,
+/// as buttons and as ↵ / ⌘↵ on the selection. The row itself takes no
+/// press: the buttons are the actions, spelled out.
+fn branch_row(s: &State, branch_index: usize, selected: bool) -> El {
+    let row = &s.desk_branch_rows[branch_index];
+    let branch_name = String::from_utf8_lossy(row.branch_name()).into_owned();
+    let kind = desk_kind(&branch_name, s.trunk.as_deref());
+    let mark = match kind {
+        DeskKind::Trunk => ui::dot(t::neutral(), 7.0),
+        DeskKind::Mine => ui::dot(t::accent(), 7.0),
+        DeskKind::Agent => ui::ring(t::ai(), 7.0),
+    };
+    let mut title = row_title(row.display.clone());
+    if row.is_open() {
+        title = title.child(ui::words("open", t::small(), t::muted()));
+    }
+    let info = col().grow(1.0).min_w(0.0).child(title);
+    let mut r = rune::row()
+        .key(format!("branch-pick-{branch_index}"))
+        .w_full()
+        .min_w(0.0)
+        .px(8.0)
+        .gap(9.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .fill(if selected {
+            t::on()
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover_fill(t::on())
+        .child(mark);
+    if let Some(path) = &row.open_path {
+        let path = path.clone();
+        r = r
+            .h(46.0)
+            .focusable(true)
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.pick_desk(&path))
+            .child(info);
+    } else {
+        let checkout_label = if s.main_dirty {
+            "Stash and check out"
+        } else {
+            "Check out"
+        };
+        let checkout = ui::Button::new(format!("branch-checkout-{branch_index}"), checkout_label)
+            .small()
+            .keys("↵")
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.checkout_branch_row(branch_index));
+        let worktree = ui::Button::new(format!("branch-worktree-{branch_index}"), "New worktree")
+            .small()
+            .keys("⌘↵")
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.new_worktree_for_branch_row(branch_index)
+            });
+        // Two lines: the name full width, the actions under it at the
+        // right — one line would squeeze a long branch name to fit
+        // beside two labelled buttons.
+        r = r.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(5.0)
+                .py(7.0)
+                .child(info)
+                .child(
+                    rune::row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(ui::spring())
+                        .child(checkout)
+                        .child(worktree),
+                ),
+        );
+    }
+    r
+}
+
+fn row_title(name: String) -> El {
+    row().w_full().min_w(0.0).gap(6.0).items_center().child(
+        ui::words(name, t::ui(), t::text())
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
     )
 }
 
@@ -230,6 +343,10 @@ fn picker_row(
 }
 
 fn filter_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.key == Key::Enter && ev.mods.cmd {
+        s.activate_desk_picker(true);
+        return true;
+    }
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
@@ -247,9 +364,7 @@ fn filter_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             true
         }
         Key::Enter => {
-            if let Some(path) = s.selected_desk_path() {
-                s.pick_desk(&path);
-            }
+            s.activate_desk_picker(false);
             true
         }
         _ => false,

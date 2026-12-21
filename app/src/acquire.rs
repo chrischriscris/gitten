@@ -544,6 +544,12 @@ pub struct LoadedBranches {
     pub local: Vec<Branch>,
     /// The remote-tracking branches, as of the last fetch.
     pub remotes: Vec<RemoteBranch>,
+    /// The remotes by name with their URLs, beside the tracking
+    /// branches: a picker that opens a remote-only branch or a pull
+    /// request needs both halves, and a second read for the URLs alone
+    /// would re-ask a question this load already asked. Decorative like
+    /// `head`: empty when the read fails, never the load's failure.
+    pub urls: Vec<Remote>,
     /// Where HEAD points — the one read here that only decorates, so it
     /// degrades per the module's policy: `None` on a failed read and
     /// `warning` says why. The listings stay true; only the detached row
@@ -575,6 +581,7 @@ pub fn branches(repo: &dyn Repo) -> Result<LoadedBranches, String> {
         let head = s.spawn(|| repo.head());
         let taken = s.spawn(|| repo.worktree_branches());
         let remote_head = s.spawn(|| repo.remote_head());
+        let urls = s.spawn(|| repo.remotes().unwrap_or_default());
         let local = joined(local).map_err(|e| format!("branch reads failed: {e}"))?;
         let remotes = joined(remotes).map_err(|e| format!("branch reads failed: {e}"))?;
         let (head, warning) = match joined(head) {
@@ -591,6 +598,7 @@ pub fn branches(repo: &dyn Repo) -> Result<LoadedBranches, String> {
             remotes,
             head,
             worktree_branches: joined(taken),
+            urls: joined(urls),
             warning,
         })
     })

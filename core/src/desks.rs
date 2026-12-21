@@ -8,6 +8,7 @@
 
 use std::cmp::Reverse;
 
+use crate::refs::{Branch, RemoteBranch, Target};
 use crate::worktrees::Worktree;
 
 /// The worktrees the user opened as tabs, in the order opened, plus the HEAD
@@ -252,6 +253,184 @@ pub fn filter<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
         .collect()
 }
 
+// ---------------------------------------------------------------- branches
+
+/// How many branch rows the picker offers at once. A repository can hold
+/// hundreds of branches and the picker is a popover, not a panel: past
+/// this the answer is a narrower filter, not a taller list.
+pub const MAX_BRANCH_ROWS: usize = 12;
+
+/// One branch the picker can open: a local branch checked out in place, or
+/// a remote-only branch — one with no local namesake — checked out (which
+/// creates its local tracking branch) or given a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRow {
+    /// What the row shows: `feature-x`, or `origin/feature-x`.
+    pub display: String,
+    /// The verb target: a local name, or the remote half and branch half
+    /// kept apart (a remote's name may contain a slash, so the join in
+    /// `display` is never parsed back).
+    pub target: Target,
+    /// The worktree holding this branch, when one does — opening the row
+    /// then only switches, exactly as a worktree row does.
+    pub open_path: Option<Vec<u8>>,
+}
+
+impl BranchRow {
+    /// The branch name alone — what a new local branch is called, and what
+    /// a worktree for it is slugged from.
+    pub fn branch_name(&self) -> &[u8] {
+        match &self.target {
+            Target::Local(name) => name.as_bytes(),
+            Target::Remote { branch, .. } => branch.as_bytes(),
+            Target::Detached => b"",
+        }
+    }
+
+    /// Whether opening this row is only a tab switch.
+    pub fn is_open(&self) -> bool {
+        self.open_path.is_some()
+    }
+}
+
+/// The branch rows matching `query`: locals first, in the order the
+/// listing gave them, then remote-only branches — `origin`'s first, the
+/// rest in listing order. An empty query matches nothing: at rest the
+/// picker lists worktrees only, and branches appear once the reader
+/// asks for them by name. Matching is a case-insensitive substring on
+/// the display name (`origin/feature-x`) or the branch name alone, so
+/// `feature` finds both halves.
+pub fn branch_rows(
+    local: &[Branch],
+    remote: &[RemoteBranch],
+    worktrees: &[Worktree],
+    query: &str,
+) -> Vec<BranchRow> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<BranchRow> = Vec::new();
+    for branch in local {
+        let display = branch.name.to_string_lossy().into_owned();
+        if !matches_query(&display, branch.name.as_bytes(), &query) {
+            continue;
+        }
+        out.push(BranchRow {
+            open_path: open_path_for(worktrees, branch.name.as_bytes()),
+            display,
+            target: Target::Local(branch.name.clone()),
+        });
+        if out.len() >= MAX_BRANCH_ROWS {
+            return out;
+        }
+    }
+    // Remote-only: a local namesake already offered the branch above, and
+    // checking the remote out would only be refused as taken.
+    let mut remote_only: Vec<&RemoteBranch> = remote
+        .iter()
+        .filter(|r| {
+            !local
+                .iter()
+                .any(|l| l.name.as_bytes() == r.branch.as_bytes())
+                && matches_query(
+                    &format!(
+                        "{}/{}",
+                        r.remote.to_string_lossy(),
+                        r.branch.to_string_lossy()
+                    ),
+                    r.branch.as_bytes(),
+                    &query,
+                )
+        })
+        .collect();
+    // `origin` first among equals, stable for the rest: it is the remote
+    // a clone made, and the one a reader means by a bare branch name.
+    remote_only.sort_by_key(|r| r.remote.as_bytes() != b"origin");
+    for r in remote_only {
+        out.push(BranchRow {
+            display: format!(
+                "{}/{}",
+                r.remote.to_string_lossy(),
+                r.branch.to_string_lossy()
+            ),
+            target: Target::Remote {
+                remote: r.remote.clone(),
+                branch: r.branch.clone(),
+            },
+            open_path: open_path_for(worktrees, r.branch.as_bytes()),
+        });
+        if out.len() >= MAX_BRANCH_ROWS {
+            break;
+        }
+    }
+    out
+}
+
+fn matches_query(display: &str, branch: &[u8], query: &str) -> bool {
+    display.to_lowercase().contains(query)
+        || String::from_utf8_lossy(branch)
+            .to_lowercase()
+            .contains(query)
+}
+
+fn open_path_for(worktrees: &[Worktree], branch: &[u8]) -> Option<Vec<u8>> {
+    worktrees
+        .iter()
+        .find(|w| !w.bare && w.branch.as_deref() == Some(branch))
+        .map(|w| w.path.clone())
+}
+
+/// The main checkout: git's own first worktree — the checkout the
+/// repository was cloned into, bare entries skipped because a bare
+/// repository has no working tree to check a branch out in. Every other
+/// checkout is a linked worktree a reader chose to make.
+pub fn main_worktree(worktrees: &[Worktree]) -> Option<&Worktree> {
+    worktrees.iter().find(|w| !w.bare)
+}
+
+/// A branch name as a directory name: `agent/fix-login` becomes
+/// `agent-fix-login`. Anything a path cannot blandly hold — a slash, a
+/// space, a colon — becomes `-`, runs of `-` collapse, and leading or
+/// trailing `-`/`.` are trimmed so the result is never a flag, a parent
+/// reference or an empty name. An all-punctuation branch (git refuses
+/// most, but a name like `---` through plumbing exists) slugs to ``,
+/// and the caller falls back.
+pub fn slug(branch: &str) -> String {
+    let mut out = String::with_capacity(branch.len());
+    for c in branch.chars() {
+        let c = if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(c);
+    }
+    out.trim_matches(['-', '.']).to_string()
+}
+
+/// Where a new worktree for `branch` lives under the configured root:
+/// `<dir>/<repo>/<slug>`, spelled with `/` — the root is a config string
+/// and a client turns it into its own path type. `repo` is the main
+/// checkout's directory name, slugged the same way, so two repositories
+/// sharing a leaf name still nest under their own directory rather than
+/// colliding at the root; a repo name that slugs to nothing (a root
+/// checkout at `/`) falls back to `repo`.
+pub fn worktree_path(dir: &str, repo: &str, branch: &str) -> String {
+    let repo = slug(repo);
+    let repo = if repo.is_empty() { "repo" } else { &repo };
+    let branch = slug(branch);
+    let branch = if branch.is_empty() { "branch" } else { &branch };
+    format!("{}/{repo}/{branch}", dir.trim_end_matches('/'))
+}
+
+/// The default root new worktrees are created under, as the config
+/// spells it before a client expands `~`.
+pub const DEFAULT_WORKTREES_DIR: &str = "~/.gitten/worktrees";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +611,101 @@ mod tests {
         assert_eq!(filter(&rows, "").len(), 2);
         assert_eq!(filter_indices(&rows, "nope"), Vec::<usize>::new());
         assert_eq!(filter_indices(&rows, "main"), vec![0]);
+    }
+
+    fn local(name: &str) -> Branch {
+        Branch {
+            name: crate::refs::RefName::from(name),
+            commit: String::new(),
+            upstream: None,
+            head: false,
+        }
+    }
+
+    fn remote(remote: &str, branch: &str) -> RemoteBranch {
+        RemoteBranch {
+            remote: crate::refs::RefName::from(remote),
+            branch: crate::refs::RefName::from(branch),
+            commit: String::new(),
+        }
+    }
+
+    #[test]
+    fn branch_rows_are_empty_at_rest_and_locals_come_before_remote_only() {
+        let local = vec![local("main"), local("feature-local")];
+        let remote = vec![
+            remote("upstream", "feature-up"),
+            remote("origin", "feature-x"),
+            remote("origin", "main"), // local namesake: not remote-only
+        ];
+        let trees = vec![wt("/repo", "h", Some("main"))];
+        assert!(branch_rows(&local, &remote, &trees, "").is_empty());
+        assert!(branch_rows(&local, &remote, &trees, "  ").is_empty());
+        let rows = branch_rows(&local, &remote, &trees, "FEATURE");
+        let shown: Vec<_> = rows.iter().map(|r| r.display.as_str()).collect();
+        // Locals first, then origin's remote-only before upstream's,
+        // whatever the listing order was.
+        assert_eq!(
+            shown,
+            vec!["feature-local", "origin/feature-x", "upstream/feature-up"]
+        );
+        assert_eq!(rows[1].branch_name(), b"feature-x");
+        assert!(!rows[0].is_open());
+        // `origin/` in the query matches the display spelling.
+        let rows = branch_rows(&local, &remote, &trees, "origin/feature");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display, "origin/feature-x");
+    }
+
+    #[test]
+    fn a_branch_held_by_a_worktree_is_open_at_that_path() {
+        let local = vec![local("main"), local("held")];
+        let trees = vec![
+            wt("/repo", "h", Some("main")),
+            wt("/elsewhere", "h2", Some("held")),
+        ];
+        let rows = branch_rows(&local, &[], &trees, "held");
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_open());
+        assert_eq!(rows[0].open_path.as_deref(), Some(b"/elsewhere".as_slice()));
+    }
+
+    #[test]
+    fn branch_rows_cap_at_the_picker_limit() {
+        let local: Vec<_> = (0..30).map(|i| local(&format!("topic-{i}"))).collect();
+        let rows = branch_rows(&local, &[], &[], "topic");
+        assert_eq!(rows.len(), MAX_BRANCH_ROWS);
+    }
+
+    #[test]
+    fn the_main_worktree_is_the_first_non_bare_checkout() {
+        let trees = vec![
+            wt("/srv/repo.git", "h", None),
+            wt("/repo", "h", Some("main")),
+            wt("/repo/linked", "h", Some("x")),
+        ];
+        // The bare listing entry is not a checkout anything can happen in.
+        let mut trees = trees;
+        trees[0].bare = true;
+        assert_eq!(main_worktree(&trees).unwrap().path, b"/repo");
+        assert!(main_worktree(&[]).is_none());
+    }
+
+    #[test]
+    fn slugs_and_worktree_paths_are_plain_directory_names() {
+        assert_eq!(slug("agent/fix-login"), "agent-fix-login");
+        assert_eq!(slug("feat: a b/c"), "feat-a-b-c");
+        assert_eq!(slug("../escape"), "escape");
+        assert_eq!(slug("---"), "");
+        assert_eq!(slug("release_1.2"), "release_1.2");
+        assert_eq!(
+            worktree_path("~/.gitten/worktrees", "gitten", "agent/fix"),
+            "~/.gitten/worktrees/gitten/agent-fix"
+        );
+        assert_eq!(
+            worktree_path("/tmp/wt/", "my repo", "pr/7"),
+            "/tmp/wt/my-repo/pr-7"
+        );
+        assert_eq!(worktree_path("/wt", "/", "x"), "/wt/repo/x");
     }
 }

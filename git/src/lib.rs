@@ -2470,6 +2470,20 @@ impl Repo for Binary {
         let mut held: Vec<Vec<u8>> = Vec::new();
         if let Some(name) = branch {
             refuse_dashes(name)?;
+            // A new branch started from a remote-tracking ref tracks it
+            // explicitly. Git does this by default
+            // (`branch.autoSetupMerge`), but that is a user setting a
+            // reader who asked for `origin/x` in a new worktree should
+            // not have to know about: `--track` against a local base
+            // would track the local branch instead, so it is spelled
+            // only when the base resolves under `refs/remotes/`.
+            if !base.is_empty() {
+                let mut tracking = b"refs/remotes/".to_vec();
+                tracking.extend_from_slice(base);
+                if run_bytes(&self.root, &[b"rev-parse", b"-q", b"--verify", &tracking]).is_ok() {
+                    argv.push(b"--track");
+                }
+            }
             argv.push(b"-b");
             held.push(name.to_vec());
             argv.push(&held[0]);
@@ -8894,6 +8908,29 @@ mod tests {
         seed(&r);
         let err = r.open().worktree_add(b"-oops", b"main", None).unwrap_err();
         assert!(err.contains("'-'"), "our refusal, not git's: {err}");
+    }
+
+    #[test]
+    fn worktree_add_from_a_remote_ref_tracks_it_even_without_auto_setup_merge() {
+        let (r, _origin) = upstream_fixture("wt-track");
+        r.git(&["push", "-q", "origin", "main:feature-x"]);
+        r.git(&["fetch", "-q", "origin"]);
+        r.git(&["config", "branch.autoSetupMerge", "false"]);
+        let g = r.open();
+        let wt = worktree_sibling("wt-track-wt");
+        let path = wt.as_os_str().as_encoded_bytes().to_vec();
+        g.worktree_add(&path, b"origin/feature-x", Some(b"feature-x"))
+            .unwrap();
+        let branches = g.branches().unwrap();
+        let made = branches
+            .iter()
+            .find(|b| b.name.as_bytes() == b"feature-x")
+            .expect("the new branch");
+        let up = made.upstream.as_ref().expect("it tracks");
+        assert_eq!(up.remote.as_bytes(), b"origin");
+        assert_eq!(up.branch.as_bytes(), b"feature-x");
+        g.worktree_remove(&path, false).unwrap();
+        let _ = std::fs::remove_dir_all(&wt);
     }
 
     #[test]

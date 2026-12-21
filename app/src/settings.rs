@@ -318,6 +318,28 @@ impl Registry {
             save: ("mouse", "copy_on_select"),
             show: Some(|ctx| ctx.copy_on_select_live),
         });
+        r.defs.push(Def {
+            section: "general",
+            section_title: "General",
+            section_desc: "How the window behaves",
+            id: "worktrees_dir",
+            label: "Worktree directory",
+            desc: "Where new worktrees are created",
+            kind: |_, _| Kind::Text,
+            get: |h| Value::Text(h.worktrees_dir.clone()),
+            set: |h, v| {
+                let dir = v.as_text().unwrap_or_default().trim();
+                match dir.is_empty() {
+                    true => Err("worktree directory must not be empty".into()),
+                    false => {
+                        h.worktrees_dir = dir.into();
+                        Ok(())
+                    }
+                }
+            },
+            save: ("worktrees", "dir"),
+            show: None,
+        });
 
         r.defs.push(Def {
             section: "appearance",
@@ -851,6 +873,7 @@ mod tests {
         for want in [
             "motion",
             "copy_on_select",
+            "worktrees_dir",
             "theme",
             "font_family",
             "font_size",
@@ -873,16 +896,16 @@ mod tests {
             titles,
             ["General", "Appearance", "Diff", "Scrolling", "Shortcuts"]
         );
-        assert_eq!(len(&sections), 16);
+        assert_eq!(len(&sections), 17);
         assert_eq!(
             at(&sections, 0).map(|(s, r)| sections[s].rows[r].id.as_str()),
             Some("motion")
         );
         assert_eq!(
-            at(&sections, 15).map(|(s, r)| sections[s].rows[r].id.as_str()),
+            at(&sections, 16).map(|(s, r)| sections[s].rows[r].id.as_str()),
             Some("sidebar")
         );
-        assert_eq!(at(&sections, 16), None);
+        assert_eq!(at(&sections, 17), None);
     }
 
     #[test]
@@ -1031,7 +1054,14 @@ mod tests {
                 "{absent} was built for a client that cannot draw it"
             );
         }
-        for present in ["motion", "theme", "font_family", "font_size", "algorithm"] {
+        for present in [
+            "motion",
+            "worktrees_dir",
+            "theme",
+            "font_family",
+            "font_size",
+            "algorithm",
+        ] {
             assert!(ids.contains(&present), "{present} missing");
         }
         // Scrolling held only rows that client cannot draw, so the
@@ -1043,7 +1073,7 @@ mod tests {
         // terminal's shape — builds every row again: hiding is a
         // `Ctx` answer, not a deletion.
         let full = reg.build(&Host::new(), &Ctx::default());
-        assert_eq!(len(&full), 16);
+        assert_eq!(len(&full), 17);
     }
 
     #[test]

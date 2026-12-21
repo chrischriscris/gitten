@@ -25,7 +25,9 @@ use gitten_core::conflict::ConflictFile;
 use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
 use gitten_core::list;
-use gitten_core::refs::{Branch, HeadState, RefName, ReflogEntry, Remote, Stash, Tag};
+use gitten_core::refs::{
+    Branch, HeadState, RefName, ReflogEntry, Remote, RemoteBranch, Stash, Tag,
+};
 use gitten_core::source::DiffSource;
 use gitten_core::status::PathBytes;
 use gitten_core::worktrees::Worktree;
@@ -129,6 +131,12 @@ pub enum Reloaded {
         /// reason: the window's `HeadInfo` reads upstream details the shared
         /// row model does not keep.
         local: Vec<Branch>,
+        /// The remote-tracking branches and the remotes' URLs, beside the
+        /// locals for the same reason: a client that opens branches by
+        /// name (the desks picker) needs all three listings, and they
+        /// are one read.
+        remote_branches: Vec<RemoteBranch>,
+        remotes: Vec<Remote>,
         /// A decorating read's failure, for the notice band or status line.
         warning: Option<String>,
         /// Which branch is trunk, per [`gitten_core::refs::trunk`].
@@ -288,6 +296,8 @@ pub fn load(
                 prepared,
                 head: loaded.head,
                 local: loaded.local,
+                remote_branches: loaded.remotes,
+                remotes: loaded.urls,
                 warning: loaded.warning,
                 trunk: loaded.trunk,
             })
