@@ -82,6 +82,7 @@ impl NoteKind {
 /// old side for a pure deletion, which is all a deletion has).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
+    pub side: crate::threads::Side,
     pub path: String,
     pub start: u32,
     pub end: u32,
@@ -114,7 +115,7 @@ A note is one anchored block. Its kind is one of:
 Use a kind only where it earns its place. Fewer, sharper notes beat a note
 per hunk; a diff with nothing worth pausing on gets no notes at all.
 Anchor every note to an exact path and the new-side lines it is about
-(the old-side lines for a pure deletion). Keep each body to one or two
+(for removed lines use old:path:55-67 with old-side numbers). Keep each body to one or two
 short sentences on what to look at or decide, not a restatement of the code.
 Repeat this format and print nothing else:
 
@@ -155,6 +156,7 @@ pub fn parse(text: &str) -> Vec<Note> {
                 .collect();
             if !body.is_empty() {
                 notes.push(Note {
+                    side: Default::default(),
                     path,
                     start,
                     end,
@@ -188,6 +190,12 @@ pub fn parse(text: &str) -> Vec<Note> {
         }
     }
     flush(&mut notes, &mut current);
+    for n in &mut notes {
+        if let Some(p) = n.path.strip_prefix("old:") {
+            n.path = p.into();
+            n.side = crate::threads::Side::Old;
+        }
+    }
     notes
 }
 
@@ -218,6 +226,7 @@ fn parse_line_note(line: &str) -> Option<Note> {
         return None;
     }
     Some(Note {
+        side: Default::default(),
         path,
         start,
         end,
@@ -358,6 +367,7 @@ mod tests {
     #[test]
     fn anchors_match_hunks_by_path_and_overlap() {
         let note = |path: &str, start: u32, end: u32| Note {
+            side: Default::default(),
             path: path.into(),
             start,
             end,

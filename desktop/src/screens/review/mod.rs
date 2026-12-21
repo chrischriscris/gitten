@@ -1,10 +1,6 @@
 //! Review: a branch's changes against its selected base — grouped by kind,
-//! file, commit or topic, marked reviewed as you go, with the comments and
-//! destination for them in the right rail.
-//!
-//! The reviewed set lives in this screen's [`Model`] for now; later it will be
-//! keyed by patch-id so it survives a rebase, and the AI summary and claims
-//! slot into the `In view` block.
+//! file, commit or topic. Inline conversations persist per branch and base.
+//! Reviewed marks are local to the screen.
 
 use gitten_core::notes::{self as ai_notes, Note, NoteKind};
 use gitten_core::topics::{self, Topic};
@@ -37,6 +33,7 @@ use crate::tokens as t;
 use crate::ui::{self, Button, Tone};
 
 mod notes_ui;
+use notes_ui::painted_lines;
 
 /// The left rail's width on this screen.
 const LEFT_W: f32 = 286.0;
@@ -54,14 +51,9 @@ const MAIN_PT: f32 = 16.0;
 const LEAVE_KEY: WakeKey = WakeKey::new(0x5245_4c41);
 const RISE_KEY: WakeKey = WakeKey::new(0x5249_5345);
 
-/// A draft comment attached to the hunk it was written on.
-#[derive(Clone, Debug)]
-struct Comment {
-    path: String,
-    line: u32,
-    text: String,
-}
-
+use gitten_core::threads::{
+    Anchor, Author, Message, Origin, Side as Face, State as Status, Thread,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Target {
     #[default]
@@ -140,17 +132,10 @@ pub struct Model {
     topics_at: Option<u64>,
     topic_rx: Option<Receiver<(u64, TopicBatch)>>,
     topic_error: Option<String>,
-    /// The ✦ notes for `fingerprint`'s diff, and the generation in
-    /// flight for them. Asked for by the In view rail's button (or the
-    /// `review.notes` key), cached beside the topics by diff.
-    notes: Vec<Note>,
+    discussion: notes_ui::Discussion,
     notes_at: Option<u64>,
     notes_rx: Option<Receiver<(u64, NoteBatch)>>,
     notes_error: Option<String>,
-    /// Notes the reader dismissed, by identity. Session state like the
-    /// reviewed set: a fresh diff starts un-dismissed, and a regenerate
-    /// clears the set with the answer it replaces.
-    notes_dismissed: HashSet<String>,
     commits: usize,
     commit_diffs: Vec<CommitDiff>,
     commit_rx: Option<Receiver<CommitBatch>>,
@@ -158,7 +143,7 @@ pub struct Model {
     loaded: bool,
     loaded_head: Option<HeadState>,
     requested_head: Option<HeadState>,
-    rx: Option<Receiver<Loaded>>,
+    rx: Option<Receiver<(Loaded, notes_ui::Stored)>>,
     groups: Vec<Group>,
     reviewed: HashSet<HunkId>,
     by: By,
@@ -166,7 +151,7 @@ pub struct Model {
     current: usize,
     /// Moved hunks the person opened with `Show`.
     shown: HashSet<HunkId>,
-    comments: Vec<Comment>,
+
     comment: TextEdit,
     target: Target,
     /// What the cards draw: the loaded files coloured by the theme, and
@@ -326,9 +311,8 @@ impl Model {
             // diff's notes anchored to lines that may mean something
             // else here — they go with the old fingerprint.
             self.notes_error = None;
-            self.notes.clear();
+
             self.notes_at = None;
-            self.notes_dismissed.clear();
         }
         self.fingerprint = loaded.fingerprint;
         self.files = Arc::new(loaded.files);
@@ -576,55 +560,6 @@ impl Model {
         self.group()?.items.get(self.current)
     }
 
-    /// A note's identity for the dismissed set: where it anchors, what
-    /// kind it is and what it says. The same note regenerated for the
-    /// same diff dismisses again; a reworded one is a new note.
-    fn note_key(note: &Note) -> String {
-        format!(
-            "{}:{}-{}:{:?}:{}",
-            note.path, note.start, note.end, note.kind, note.body
-        )
-    }
-
-    /// The notes still showing on `item`, by their index in `notes` —
-    /// the index is the inline row's key, stable while the answer stands.
-    fn visible_notes<'a>(&'a self, item: &HunkItem) -> Vec<(usize, &'a Note)> {
-        self.notes
-            .iter()
-            .enumerate()
-            .filter(|(_, note)| {
-                !self.notes_dismissed.contains(&Self::note_key(note))
-                    && ai_notes::on_hunk(note, &item.path, item.line_start, item.line_end)
-            })
-            .collect()
-    }
-
-    /// Every note not dismissed, whatever hunk it anchors to.
-    fn visible_note_count(&self) -> usize {
-        self.notes
-            .iter()
-            .filter(|note| !self.notes_dismissed.contains(&Self::note_key(note)))
-            .count()
-    }
-
-    /// Roughly what `item`'s notes add to its card, for the height
-    /// estimate a card is measured by before it mounts: a head row and
-    /// a body line or two per note, which is what `note_row` draws.
-    fn notes_height(&self, item: &HunkItem) -> f32 {
-        self.visible_notes(item)
-            .iter()
-            .map(|(_, note)| 44.0 + (note.body.chars().count() / 52) as f32 * 17.0)
-            .sum()
-    }
-
-    /// Dismisses one note and re-measures the cards it stood on.
-    fn dismiss_note(&mut self, key: String) {
-        if self.notes_dismissed.insert(key) {
-            self.estimates_version = self.estimates_version.wrapping_add(1);
-            self.rows_version = self.rows_version.wrapping_add(1);
-        }
-    }
-
     /// The settled head, cached visual rows and trailing gap. The same
     /// painted rows supply both the virtual estimate and mounted layout.
     fn card_height(&self, item: &HunkItem) -> f32 {
@@ -635,6 +570,7 @@ impl Model {
     /// measures: the leaving snapshot is drawn unreviewed, at the height
     /// it occupied the frame before the mark.
     fn height_of(&self, item: &HunkItem, reviewed: bool) -> f32 {
+        let reviewed = reviewed && !self.peek(item);
         let lines = self
             .painted_at
             .get(&item.id)
@@ -790,6 +726,7 @@ impl Model {
     }
 
     fn toggle(&mut self, id: HunkId) {
+        self.discussion.peek = None;
         if !self.reviewed.remove(&id) {
             self.reviewed.insert(id.clone());
         }
@@ -895,23 +832,6 @@ impl Model {
             self.current.saturating_sub(1)
         };
     }
-
-    fn add_comment(&mut self) {
-        let text = self.comment.text.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        let Some(item) = self.current_item() else {
-            return;
-        };
-        let comment = Comment {
-            path: item.path.clone(),
-            line: item.line_start,
-            text,
-        };
-        self.comments.push(comment);
-        self.comment.clear();
-    }
 }
 
 fn start_topics(s: &mut State) {
@@ -964,7 +884,7 @@ fn start_notes(s: &mut State, force: bool) {
 /// changed. A read still in flight needs no polling: its waker wakes the loop
 /// when the answer lands.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = notes_ui::poll(s, tx);
     let answer = match &s.review.rx {
         Some(rx) => match rx.try_recv() {
             Ok(loaded) => Some(Some(loaded)),
@@ -975,8 +895,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     };
     if let Some(answer) = answer {
         s.review.rx = None;
-        if let Some(loaded) = answer {
+        if let Some((loaded, stored)) = answer {
             s.review.apply(loaded, &s.host);
+            notes_ui::restore(s, stored);
         }
         s.review.loaded_head = s.review.requested_head.take();
         changed = true;
@@ -1047,17 +968,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             let m = &mut s.review;
             m.notes_rx = None;
             match answer {
-                Ok(notes) => {
-                    m.notes = notes;
+                Ok(notes) if id == m.fingerprint => {
+                    m.merge_notes(notes);
                     m.notes_at = Some(id);
-                    m.notes_dismissed.clear();
                     // The cards grew (or shrank) by their notes, so the
                     // height estimates and row keys are owed a rebuild.
                     m.estimates_version = m.estimates_version.wrapping_add(1);
                     m.rows_version = m.rows_version.wrapping_add(1);
                 }
                 Err(e) if id == m.fingerprint => m.notes_error = Some(e),
-                Err(_) => {}
+                _ => {}
             }
             changed = true;
         }
@@ -1125,6 +1045,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 .cloned();
             let (tx, rx) = std::sync::mpsc::channel();
             let wake = s.waker.clone();
+            let root = s.repo_path.clone();
+            let branch_id = match &s.head {
+                Some(HeadState::Detached { commit }) => format!("detached:{commit}").into_bytes(),
+                head => branch(head).unwrap_or_default().to_vec(),
+            };
             s.review.commit_error = None;
             s.review.commit_rx = Some(s.spawn_read(move |repo| {
                 let candidates = gitten_app::acquire::review_bases(repo, &host.review_bases);
@@ -1134,7 +1059,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     .unwrap_or_default();
                 let combined = load_review(repo, &host, &overrides, base.clone(), candidates);
                 let count = combined.commits;
-                tx.send(combined).map_err(|_| "Review closed")?;
+                let stored = notes_ui::load(&root, &branch_id, &base);
+                tx.send((combined, stored)).map_err(|_| "Review closed")?;
                 if let Some(wake) = wake {
                     wake();
                 }
@@ -1374,6 +1300,9 @@ fn presentation(m: &Model, item: &HunkItem, inert: bool) -> Option<El> {
 }
 
 fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.text_focused() {
+        return false;
+    }
     if diff::key(s, ev) {
         return true;
     }
@@ -1424,7 +1353,11 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         "review.comment" => {
-            tx.focus("review-comment", true);
+            notes_ui::compose(s, tx);
+            return true;
+        }
+        "review.next-thread" | "review.prev-thread" => {
+            notes_ui::step(s, tx, command == "review.next-thread");
             return true;
         }
         "review.notes" => {
@@ -2311,6 +2244,7 @@ fn cards_scrolled(s: &mut State, pos: ScrollPos, tx: &mut Tx) {
         return;
     }
     m.current = candidate;
+    notes_ui::follow(m, tx);
     // The hunk the reader landed on shows in the rail, folded or not,
     // as it does for a pressed row (`select_item` opens its group the
     // same way; in File view `expand` opens the file's folders).
@@ -2563,7 +2497,7 @@ fn hunk_card(
         col()
             .key(format!("hunk-{}-body", item.index))
             .w_full()
-            .animated_height_auto(!reviewed, t::motion::FOLD)
+            .animated_height_auto(!reviewed || m.peek(item), t::motion::FOLD)
             .children(painted_lines(m, item, theme, inert)),
     )
 }
@@ -2576,7 +2510,7 @@ fn moved_card(
     theme: &Theme,
     inert: bool,
 ) -> El {
-    let expanded = m.shown.contains(&item.id) && !reviewed;
+    let expanded = m.shown.contains(&item.id) && (!reviewed || m.peek(item));
     let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
     // The hunk card's flattened row, with the detail and the line count as
@@ -2643,57 +2577,6 @@ fn moved_card(
     )
 }
 
-/// The line number a painted row names, for anchoring notes between
-/// rows: a split row names two, and either side's number places the
-/// note after the pair.
-fn row_number(row: &diff::Row) -> Option<u32> {
-    match row {
-        diff::Row::Unified(line) => line.number(),
-        diff::Row::Split(pair) => {
-            let (left, right) = &**pair;
-            left.as_ref()
-                .and_then(|l| l.number())
-                .or_else(|| right.as_ref().and_then(|l| l.number()))
-        }
-    }
-}
-
-/// A hunk's rows, coloured, with its notes interleaved at their anchors:
-/// a note follows the last row of the range it names, so a range note
-/// lands under the lines it is about, and a note naming lines the card
-/// does not show (a deletion's old numbers, a wrapped row's number)
-/// lands at the card's end rather than vanishing.
-fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bool) -> Vec<El> {
-    let Some(&(f, h)) = m.painted_at.get(&item.id) else {
-        return Vec::new();
-    };
-    let rows = m.painted[f].hunks[h].lines();
-    let notes = m.visible_notes(item);
-    let mut out = Vec::with_capacity(rows.len() + notes.len());
-    let mut inserted = vec![false; notes.len()];
-    let mut last_no: Option<u32> = None;
-    for row in rows {
-        if let Some(no) = row_number(row) {
-            last_no = Some(no);
-        }
-        out.push(diff::line(row, theme, false));
-        if let Some(no) = last_no {
-            for (k, (gi, note)) in notes.iter().enumerate() {
-                if !inserted[k] && note.end <= no {
-                    inserted[k] = true;
-                    out.push(notes_ui::note_row(*gi, note, inert));
-                }
-            }
-        }
-    }
-    for (k, (gi, note)) in notes.iter().enumerate() {
-        if !inserted[k] {
-            out.push(notes_ui::note_row(*gi, note, inert));
-        }
-    }
-    out
-}
-
 fn reviewed_button(item: &HunkItem, reviewed: bool, mark: &str, inert: bool) -> El {
     let id = item.id.clone();
     let mut button = Button::new(format!("hunk-{}-reviewed", item.index), "Reviewed").small();
@@ -2739,76 +2622,7 @@ fn range_text(item: &HunkItem) -> Option<String> {
 fn right_rail(s: &State) -> El {
     let m = &s.review;
     let mut rail = ui::rail("review-side", RIGHT_W, false).px(16.0).py(14.0);
-    rail = rail.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_baseline()
-            .child(ui::section("In view"))
-            .child(ui::words("✦ Claude", t::small(), t::ai()))
-            .child(ui::spring())
-            .child(ui::words("follows scroll", t::small(), t::muted())),
-    );
-    // The hunk the summary would be about: the current one, which the
-    // scroll now keeps in step with the card at the pane's top.
-    if let Some(item) = m.current_item() {
-        let place = if item.line_start > 0 {
-            format!("{}:{}", item.path, item.line_start)
-        } else {
-            item.path.clone()
-        };
-        rail = rail.child(
-            el().key("review-inview-hunk").w_full().pt(10.0).child(
-                ui::words(place.clone(), t::mono_small(), t::text_soft())
-                    .min_w(0.0)
-                    .truncate()
-                    .help(place),
-            ),
-        );
-    }
-    rail = rail.child(notes_ui::inview_block(s));
-    rail = rail.child(
-        row()
-            .w_full()
-            .pt(22.0)
-            .pb(8.0)
-            .child(ui::section("Comments")),
-    );
-    if !m.comments.is_empty() {
-        let mut comments = col().w_full().gap(8.0);
-        for (i, comment) in m.comments.iter().enumerate() {
-            comments = comments.child(comment_card(i, comment));
-        }
-        rail = rail.child(comments);
-    }
-    let input = text_input(&m.comment, t::ui())
-        .key("review-comment")
-        .on_edit(|s: &mut State| &mut s.review.comment)
-        .single_line()
-        .placeholder("Comment on this hunk", t::muted())
-        .w_full()
-        .color(t::text_strong())
-        .no_focus_ring()
-        .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
-            if ev.key == Key::Enter && !ev.mods.cmd {
-                s.review.add_comment();
-                return true;
-            }
-            false
-        });
-    rail = rail.child(
-        row().w_full().pt(8.0).child(
-            row()
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .radius(t::RADIUS_CONTROL)
-                .fill(t::well())
-                .border(1.0, t::line_control())
-                .child(input),
-        ),
-    );
-    rail = rail.child(ui::spring());
+    rail = rail.child(notes_ui::rail(s));
     rail = rail.child(row().w_full().pb(8.0).child(ui::section("Send to")));
     let mut options = col().w_full().gap(6.0);
     options = options
@@ -2831,7 +2645,13 @@ fn right_rail(s: &State) -> El {
             "undoable",
         ));
     rail = rail.child(options);
-    let send_label = format!("Send {}", ui::count(m.comments.len(), "comment"));
+    let send_label = format!(
+        "Send {}",
+        ui::count(
+            m.discussion.threads.iter().filter(|t| t.pending).count(),
+            "comment"
+        )
+    );
     rail.child(
         row().w_full().pt(10.0).child(
             Button::new("review-send", send_label)
@@ -2842,31 +2662,6 @@ fn right_rail(s: &State) -> El {
                 .h(32.0),
         ),
     )
-}
-
-fn comment_card(i: usize, comment: &Comment) -> El {
-    let place = if comment.line == 0 {
-        comment.path.clone()
-    } else {
-        format!("{}:{}", comment.path, comment.line)
-    };
-    col()
-        .key(format!("comment-{i}"))
-        .w_full()
-        .px(10.0)
-        .py(9.0)
-        .gap(3.0)
-        .radius(t::RADIUS_CONTROL)
-        .fill(rune::Color::TRANSPARENT)
-        .border(1.0, t::line_card())
-        .child(
-            ui::words(place.clone(), t::mono_small(), t::muted())
-                .min_w(0.0)
-                .truncate()
-                .help(place),
-        )
-        .child(ui::words(comment.text.clone(), t::ui(), t::text_soft()))
-        .child(ui::words("draft", t::small(), t::muted()))
 }
 
 fn option_card(chosen: Target, target: Target, title: &str, subtitle: &str) -> El {
@@ -2893,7 +2688,7 @@ fn option_card(chosen: Target, target: Target, title: &str, subtitle: &str) -> E
         } else {
             ui::ring(t::line_control(), 14.0)
         })
-        .child(ui::ui(title))
+        .child(ui::ui(title).min_w(0.).truncate())
         .child(ui::spring())
         .child(ui::words(subtitle, t::caption(), t::muted()))
 }

@@ -133,11 +133,15 @@ pub fn paint(prepared: &Prepared, host: &Host, width: f32) -> Vec<File> {
 }
 
 impl Line {
-    /// The line number this row names, new side first — a continuation
+    /// The line number this row names on one side — a continuation
     /// row names none, since its number already showed on the row above.
-    pub fn number(&self) -> Option<u32> {
+    pub fn number(&self, old: bool) -> Option<u32> {
         let parse = |s: &Option<Rc<str>>| s.as_ref().and_then(|s| s.parse().ok());
-        parse(&self.new_no).or_else(|| parse(&self.old_no))
+        if old {
+            parse(&self.old_no)
+        } else {
+            parse(&self.new_no)
+        }
     }
 }
 

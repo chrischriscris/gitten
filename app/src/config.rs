@@ -233,7 +233,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     if let Some(review) = doc.get("review") {
         if let Some(table) = review.as_table() {
             for (key, value) in table {
-                if key != "topics" && key != "bases" && key != "notes" {
+                if key != "topics" && key != "bases" && key != "notes" && key != "ask" {
                     warn.push(format!("config: unknown review.{key}"));
                     continue;
                 }
@@ -243,6 +243,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
                         .collect::<Option<Vec<_>>>()
                 }) {
                     Some(args) if key == "bases" => host.review_bases = args,
+                    Some(args) if key == "ask" => host.ask = args,
                     Some(args) if key == "notes" => host.notes = args,
                     Some(args) => host.topics = args,
                     None => warn.push(format!("config: review.{key} expects an array of strings")),
@@ -840,6 +841,10 @@ pub fn dump(host: &Host) -> String {
                 .map(toml::Value::String)
                 .collect()
         )
+    ));
+    out.push_str(&format!(
+        "# One-shot thread replies. [] disables Ask.\nask = {}\n\n",
+        toml::Value::Array(host.ask.iter().cloned().map(toml::Value::String).collect())
     ));
     out.push_str("[commit]\n# Command writing a commit message for the staged diff on stdin.\n");
     out.push_str("# Set to [] to disable ✦ on the draft rail.\n");

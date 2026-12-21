@@ -332,6 +332,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `review.next-group` | `review: j` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | the first hunk of the next group |
 | `review.prev-group` | `review: k` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | the first hunk of the previous group |
 | `review.mark` | `review: v` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | mark the hunk reviewed, or not |
+| `review.next-thread` | `review: ]` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | next thread |
+| `review.prev-thread` | `review: [` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | previous thread |
 | `review.comment` | `review: c` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | write a comment on the hunk |
 | `review.notes` | `review: n` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | generate AI notes on this branch |
 

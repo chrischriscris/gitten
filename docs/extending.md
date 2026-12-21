@@ -811,15 +811,23 @@ The guide above only groups hunks. The notes command goes further: it
 leaves short notes anchored to a file and a new-side line range in the
 branch diff, each with a kind — `clarify` (needs the author's answer),
 `explain` (context the diff does not carry), `decision` (a choice was
-made here) or `finding` (a possible bug). In the window they draw inline
-in the hunk card at the anchored lines, styled by kind, fold away with
-the hunk when it is marked reviewed, and are listed with a count by kind
-in the right rail's “In view” block. Each note dismisses on its own ×.
+made here) or `finding` (a possible bug). Each note opens an inline thread after the
+last wrapped row of its range. Prefix the path with `old:` for removed
+lines, for example `## finding old:core/src/notes.rs:41-44`. Unqualified ranges
+use new lines, with an old-side fallback for pure deletions.
 
 ```toml
 [review]
 notes = ["claude", "-p", "--model", "sonnet"]
+ask = ["claude", "-p", "--model", "sonnet"]
 ```
+
+Each Ask or reply starts a fresh process. It reads the anchor, source,
+surrounding hunk and complete conversation from stdin and answers the last
+message in Markdown on stdout. Set `ask = []` to disable replies independently.
+Conversations live under `<git-dir>/gitten/threads/` by branch and base.
+On reload, matching source lines move the anchor. Missing lines leave
+the conversation marked Outdated.
 
 An empty list disables notes. The command reads one prompt on stdin —
 the diff with new-side line numbers — and prints one block per note:

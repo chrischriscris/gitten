@@ -46,6 +46,7 @@ pub mod status;
 pub mod sync;
 pub mod syntax;
 pub mod theme;
+pub mod threads;
 pub mod time;
 pub mod topics;
 pub mod tree;
