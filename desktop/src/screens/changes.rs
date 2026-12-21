@@ -30,9 +30,13 @@ const MAX_LINES: usize = 1500;
 /// section folds are the shared model's (`gitten_app::panes::files`); this
 /// holds only the Stashes block's fold, because that list is the window's
 /// own `Vec` — its fold is the window's too.
-#[derive(Default)]
 pub struct Model {
     stashes_collapsed: bool,
+    /// Both side panes: the files rail on the left, the draft-commits
+    /// rail on the right. Each keeps its width while closed, and a grip
+    /// a drag holds stays drawn, so a drag that collapsed its rail can
+    /// open it again in the same gesture.
+    panes: ui::SidePanes,
     pub(crate) overrides: gitten_core::differ::Overrides,
     pub(crate) algorithm_menu: bool,
     pub(crate) last_wrap: Option<&'static str>,
@@ -53,9 +57,51 @@ pub struct Model {
     commit_proposal: Option<Message>,
 }
 
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            stashes_collapsed: false,
+            panes: ui::SidePanes::new(
+                Some(ui::side_pane(
+                    t::RAIL_LEFT_W,
+                    t::RAIL_LEFT_MIN_W,
+                    t::RAIL_LEFT_MAX_W,
+                )),
+                Some(ui::side_pane(
+                    t::RAIL_RIGHT_W,
+                    t::RAIL_RIGHT_MIN_W,
+                    t::RAIL_RIGHT_MAX_W,
+                )),
+            ),
+            overrides: Default::default(),
+            algorithm_menu: false,
+            last_wrap: None,
+            width: 0.0,
+            commit_rx: None,
+            commit_snapshot: Default::default(),
+            commit_error: None,
+            commit_proposal: None,
+        }
+    }
+}
+
+/// Where this screen's panes live in `State`, for the shared drag and
+/// toggle handlers in [`crate::ui`].
+pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
+    &mut s.changes.panes
+}
+
 pub fn strip(s: &State) -> El {
     use crate::screens::preview;
-    let mut strip = shell::strip(s, false);
+    let files_toggle = ui::pane_toggle(
+        &s.changes.panes,
+        panes_of,
+        ui::Side::Left,
+        "toggle-files",
+        "Files",
+        "Toggle files",
+    );
+    let mut strip = shell::strip_led(s, false, Some(files_toggle));
     // Mounted before its trigger so an anchored overlay lifts above the body
     // that paints after the strip.
     if let Some(popover) = preview::overlay(s) {
@@ -118,15 +164,24 @@ pub fn strip(s: &State) -> El {
             .on_press(|s: &mut State, _tx: &mut Tx| preview::start(s, preview::Kind::Push)),
         preview::Kind::Push,
     );
+    let drafts_toggle = ui::pane_toggle(
+        &s.changes.panes,
+        panes_of,
+        ui::Side::Right,
+        "toggle-drafts",
+        "Draft commits",
+        "Toggle drafts",
+    );
     strip
         .child(ui::spring().key("strip-spring"))
         .child(diff::controls(s))
         .child(pull)
         .child(push)
+        .child(drafts_toggle)
 }
 
 pub fn body(s: &State) -> El {
-    row()
+    let body = row()
         .key("changes")
         .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
             if crate::keys::command(s, "files", ev) == Some("files.generate-commit-message") {
@@ -149,8 +204,11 @@ pub fn body(s: &State) -> El {
             false
         })
         .w_full()
-        .h_full()
-        .child(files_rail(s))
+        .h_full();
+    // Each rail sits in its slot, always mounted: the slot is the pane's
+    // shown width (0 while closed) and carries the grip on its inner
+    // edge, so neither rail nor grip costs the diff any width.
+    body.child(files_rail(s))
         .child(diff_pane(s))
         .child(draft_rail(s))
 }
@@ -229,7 +287,7 @@ fn files_rail(s: &State) -> El {
     if s.files.available() && s.files.visible_len() == 0 {
         list = list.child(el().px(8.0).child(ui::muted("clean")));
     }
-    let mut rail = ui::rail("files", t::RAIL_LEFT_W, true)
+    let mut rail = ui::rail("files", s.changes.panes.width(ui::Side::Left), true)
         .py(14.0)
         .child(ui::bar(
             list.scroll(Default::default()).grow(1.0).min_h(0.0),
@@ -272,7 +330,15 @@ fn files_rail(s: &State) -> El {
         }
         rail = rail.child(el().w_full().px(10.0).child(stashes));
     }
-    rail.on_key(files_key)
+    ui::side_slot(
+        &s.changes.panes,
+        panes_of,
+        ui::Side::Left,
+        "files-slot",
+        "files-grip",
+        "Resize files",
+        rail.on_key(files_key),
+    )
 }
 
 fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry) -> El {
@@ -680,7 +746,7 @@ fn draft_rail(s: &State) -> El {
     let ready = !s.summary.text.trim().is_empty() && staged > 0;
     let commit = Button::new("commit", "Commit").keys("⌘↵");
     let commit = if ready { commit.primary() } else { commit };
-    ui::rail("drafts", t::RAIL_RIGHT_W, false)
+    let rail = ui::rail("drafts", s.changes.panes.width(ui::Side::Right), false)
         .child(
             row()
                 .px(16.0)
@@ -720,7 +786,16 @@ fn draft_rail(s: &State) -> El {
                     .grow(1.0)
                     .on_press(|s: &mut State, _tx: &mut Tx| commit_draft(s)),
             ),
-        )
+        );
+    ui::side_slot(
+        &s.changes.panes,
+        panes_of,
+        ui::Side::Right,
+        "drafts-slot",
+        "drafts-grip",
+        "Resize drafts",
+        rail,
+    )
 }
 
 /// Asks the configured command for a message for the staged side: the

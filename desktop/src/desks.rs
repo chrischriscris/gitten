@@ -13,6 +13,11 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == crate::state::Screen::Map && ev.is_command('f') {
         return crate::screens::map::search_key(s, ev, tx);
     }
+    if s.screen == crate::state::Screen::Changes
+        && let Some(name) = crate::ui::pane_chord(ev, tx)
+    {
+        return crate::screens::changes::panes_of(s).toggle(name);
+    }
     if ev.mods.shift && ev.is_command('p') {
         use crate::screens::preview;
         preview::start(s, preview::Kind::Push);
