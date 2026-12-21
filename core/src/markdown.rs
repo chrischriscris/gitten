@@ -43,7 +43,7 @@ use crate::prepared::Line;
 use crate::rows::Entry;
 use crate::syntax::{
     column_indent, fence_marker, for_each_side, heading_level, is_break, is_setext, list_marker,
-    Kind, Token,
+    Highlighter, Kind, Markdown, Token,
 };
 use crate::wrap::{Break, Budget, Wrap, Wrapped};
 use crate::{LineKind, Span};
@@ -204,6 +204,57 @@ pub enum Align {
 /// document would have a removed ``` closing an added one.
 pub fn lay_out(lines: &mut [Line], layout: &Layout) -> Vec<Block> {
     lay_out_tables(lines, layout).0
+}
+
+/// One rendered row of a prose body: what the line structurally is, and its
+/// text with the markers gone, tokens remapped onto what is left.
+///
+/// The row-shaped half of a message body. A client that draws conversations
+/// (the window today, a terminal tomorrow) walks these and decides what each
+/// block is worth in its own units — a point size, a cell, an indent — exactly
+/// as it does a diff's rows. It carries no spans: prose has no other side to
+/// diff against, so there are no changed words to mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProseRow {
+    pub block: Block,
+    pub line: Line,
+}
+
+/// A Markdown message body as rendered rows: the [`Markdown`] highlighter over
+/// the body's own lines, then [`lay_out`] at [`Layout::proportional`].
+///
+/// This is the seam a second client would otherwise have to re-derive — that a
+/// body has lines at all, that they are context lines of one another, and that
+/// the tokens [`lay_out`] cuts markers from come from the Markdown pass — so
+/// it lives here as one pure function of the text. The stored body stays the
+/// raw Markdown source; this is a reading of it, taken once when the message
+/// arrives, and a client keeps the rows rather than re-reading per frame.
+/// Tables stay verbatim (a proportional face cannot align them by padding —
+/// see [`Layout`]), as they do anywhere else this layout is used.
+pub fn prose(body: &str) -> Vec<ProseRow> {
+    let mut lines: Vec<Line> = body
+        .lines()
+        .map(|l| Line {
+            kind: LineKind::Context,
+            moved: false,
+            old_no: None,
+            new_no: None,
+            text: l.into(),
+            spans: Box::default(),
+            tokens: Box::default(),
+        })
+        .collect();
+    let refs: Vec<&str> = lines.iter().map(|l| l.text.as_ref()).collect();
+    let toks = Markdown.highlight("message.md", &refs);
+    for (line, tokens) in lines.iter_mut().zip(toks) {
+        line.tokens = tokens.into_boxed_slice();
+    }
+    let blocks = lay_out(&mut lines, &Layout::proportional());
+    lines
+        .into_iter()
+        .zip(blocks)
+        .map(|(line, block)| ProseRow { block, line })
+        .collect()
 }
 
 /// [`lay_out`], and also the table grids it measured.

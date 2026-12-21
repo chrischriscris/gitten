@@ -12,8 +12,32 @@ fn note_tone(kind: NoteKind) -> Tone {
     }
 }
 use gitten_app::threads as storage;
+use gitten_core::markdown::{Block, ProseRow};
+use gitten_core::syntax::{Kind, Token};
+use rune::{Span, Transition, rich_shared};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// One message-body row as this window draws it: core's rendered row with
+/// its text in the `Rc` rich text adopts by refcount, so drawing a card
+/// bumps refcounts and builds spans from tokens — it never re-parses a body
+/// or copies its text.
+struct MsgRow {
+    block: Block,
+    text: Rc<str>,
+    tokens: Box<[Token]>,
+}
+
+impl From<ProseRow> for MsgRow {
+    fn from(r: ProseRow) -> Self {
+        Self {
+            block: r.block,
+            text: Rc::from(&*r.line.text),
+            tokens: r.line.tokens,
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Discussion {
     pub threads: Vec<Thread>,
@@ -31,6 +55,40 @@ pub(super) struct Discussion {
     order: Vec<usize>,
     ai: String,
     enabled: bool,
+    /// Message bodies rendered once, by `(thread, message)` index: the rows
+    /// [`card`] walks. The body string rides along so [`Discussion::sync`]
+    /// can tell a changed body from an unchanged one — bodies are only ever
+    /// appended to, but a regenerate re-indexes threads, and an index that
+    /// now names a different body must not draw the old one's rows.
+    parsed: HashMap<(usize, usize), (String, Rc<[MsgRow]>)>,
+}
+
+impl Discussion {
+    /// Brings [`Discussion::parsed`] up to date with the threads: parse the
+    /// bodies that are new or changed, keep the rest, drop what is gone.
+    /// Called on every save and on restore — the same moments the threads
+    /// themselves change — so the draw path only ever walks prepared rows.
+    fn sync(&mut self) {
+        let mut old = std::mem::take(&mut self.parsed);
+        let mut next = HashMap::with_capacity(old.len() + 4);
+        for (k, t) in self.threads.iter().enumerate() {
+            for (i, m) in t.messages.iter().enumerate() {
+                let hit = old.remove(&(k, i)).filter(|(body, _)| body == &m.body);
+                let entry = hit.unwrap_or_else(|| {
+                    (
+                        m.body.clone(),
+                        gitten_core::markdown::prose(&m.body)
+                            .into_iter()
+                            .map(MsgRow::from)
+                            .collect::<Vec<_>>()
+                            .into(),
+                    )
+                });
+                next.insert((k, i), entry);
+            }
+        }
+        self.parsed = next;
+    }
 }
 struct Job {
     stop: Arc<AtomicBool>,
@@ -54,6 +112,7 @@ impl Model {
     }
     fn save(&mut self) {
         self.resize();
+        self.discussion.sync();
         self.discussion.order = order(self);
         let d = &mut self.discussion;
         d.edit.resize_with(d.threads.len(), Default::default);
@@ -131,12 +190,42 @@ impl Model {
                 90. + t
                     .messages
                     .iter()
-                    .map(|m| {
-                        34. + 17.
-                            * m.body
-                                .lines()
-                                .map(|l| l.chars().count().div_ceil(width).max(1))
-                                .sum::<usize>() as f32
+                    .enumerate()
+                    .map(|(i, m)| match d.parsed.get(&(k, i)) {
+                        // The rendered rows, wrapped at the same rough
+                        // measure, with a fence's well padding on its run.
+                        Some((_, rows)) => {
+                            let mut h = 34. + 2. * rows.len() as f32;
+                            let mut code = false;
+                            for r in rows.iter() {
+                                match r.block {
+                                    Block::Blank => h += t::MSG_BLANK_H,
+                                    Block::Fence => {
+                                        if !code {
+                                            h += 2. * t::MSG_CODE_PAD_Y;
+                                        }
+                                    }
+                                    Block::Code => {
+                                        code = true;
+                                        h += 17.
+                                            * r.text.chars().count().div_ceil(width).max(1) as f32;
+                                    }
+                                    _ => {
+                                        code = false;
+                                        h += 17.
+                                            * r.text.chars().count().div_ceil(width).max(1) as f32;
+                                    }
+                                }
+                            }
+                            h
+                        }
+                        None => {
+                            34. + 17.
+                                * m.body
+                                    .lines()
+                                    .map(|l| l.chars().count().div_ceil(width).max(1))
+                                    .sum::<usize>() as f32
+                        }
                     })
                     .sum::<f32>()
             }
@@ -198,6 +287,7 @@ pub(super) fn restore(s: &mut State, stored: Stored) {
     for t in &mut d.threads {
         t.reanchor(&m.files)
     }
+    d.sync();
     d.edit.resize_with(d.threads.len(), Default::default);
     m.discussion.order = order(m);
 }
@@ -254,12 +344,16 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return changed;
     }
     let mut done = false;
+    let mut landed = false;
     d.jobs.retain(|&k, j| {
         match j.rx.try_recv() {
-            Ok(Ok(body)) => d.threads[k].messages.push(Message {
-                author: Author::Ai,
-                body,
-            }),
+            Ok(Ok(body)) => {
+                d.threads[k].messages.push(Message {
+                    author: Author::Ai,
+                    body,
+                });
+                landed = true;
+            }
             Err(TryRecvError::Empty) => return true,
             Ok(Err(e)) => {
                 d.errors.insert(k, e);
@@ -273,6 +367,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     });
     if done {
         m.save()
+    }
+    if landed {
+        // A poll commit nothing in the window prompted mounts at once;
+        // the answer landing is the one arrival the reader is watching
+        // for, so it means its entrance.
+        tx.animated();
     }
     changed || done
 }
@@ -512,10 +612,150 @@ fn composer(m: &Model, a: &Anchor) -> El {
         true,
     )
 }
+/// The styled ranges of one body row, from its tokens: strong and emphasis
+/// change weight and slant, a code span goes mono on its well, a link is
+/// its text in the accent. Everything else — a heading's own tokens, a list
+/// marker's — is already cut or already the element's base style.
+fn body_spans(r: &MsgRow) -> Vec<Span> {
+    let mut out = Vec::new();
+    for tok in &r.tokens {
+        let span = Span::new(tok.start as usize, tok.end as usize);
+        let span = match tok.kind {
+            Kind::Strong => span.bold(),
+            Kind::Emphasis => span.italic(),
+            Kind::Str => span.mono().bg(t::msg_code_bg(), t::MSG_CODE_SPAN_PAD),
+            Kind::Link => span.color(t::accent_text()).underline(t::accent_text()),
+            _ => continue,
+        };
+        out.push(span);
+    }
+    out
+}
+
+/// One body row as text, with the furniture core described in front of it:
+/// a bullet's reserved slot (the glyph on this row, the slot on every
+/// wrapped segment — the text is inside one element, so Rune's own wrap
+/// keeps continuations under the text), a list's depth, a quote's bar.
+fn body_row(r: &MsgRow) -> El {
+    let f = r.block.furniture();
+    let (style, color) = match f.heading {
+        Some(level) => (t::msg_heading(level), t::text_strong()),
+        None => (t::ui(), t::text_soft()),
+    };
+    let text = rich_shared(r.text.clone(), body_spans(r).into())
+        .font(style)
+        .color(color)
+        .min_w(0.)
+        .grow(1.)
+        .wrap_anywhere();
+    let bar_w = t::MSG_STEP * f32::from(f.depth);
+    if matches!(r.block, Block::Quote(_)) {
+        return row()
+            .w_full()
+            .min_w(0.)
+            .gap(8.)
+            .pl(bar_w)
+            .child(el().w(2.).h_full().fill(t::muted()))
+            .child(text);
+    }
+    let slot = t::MSG_STEP * (f32::from(f.depth) + f32::from(f.bullet));
+    if slot > 0. {
+        let glyph = if f.bullet {
+            ui::words("•", t::ui(), t::muted())
+        } else {
+            ui::words("", t::ui(), t::muted())
+        };
+        return row()
+            .w_full()
+            .min_w(0.)
+            .child(el().w(slot).items_start().child(glyph))
+            .child(text);
+    }
+    text
+}
+
+/// A fenced block: its lines in one well, the language tag hidden (the
+/// fence row's text is only the tag, and it is skipped), long lines
+/// wrapping inside the well rather than pushing the card wide.
+fn code_block(lines: &[Rc<str>]) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .radius(t::MSG_CODE_RADIUS)
+        .fill(t::well())
+        .px(t::MSG_CODE_PAD_X)
+        .py(t::MSG_CODE_PAD_Y)
+        .child(col().w_full().min_w(0.).children(lines.iter().map(|l| {
+            rune::text(l.clone())
+                .font(t::mono_small())
+                .color(t::text_soft())
+                .min_w(0.)
+                .grow(1.)
+                .wrap_anywhere()
+        })))
+}
+
+/// A message body rendered: core's rows walked once, fences gathered into
+/// wells, blanks as paragraph breath. Falls back to the raw body only if
+/// the cache somehow missed — drawing never parses.
+fn message_body(d: &Discussion, k: usize, i: usize, msg: &Message) -> El {
+    let Some((_, rows)) = d.parsed.get(&(k, i)) else {
+        return ui::words(msg.body.clone(), t::ui(), t::text_soft())
+            .w_full()
+            .pl(t::MSG_INSET)
+            .wrap_anywhere();
+    };
+    let mut out = col().w_full().min_w(0.).pl(t::MSG_INSET).gap(2.);
+    let mut j = 0;
+    while j < rows.len() {
+        match rows[j].block {
+            Block::Fence | Block::Code => {
+                let mut lines = Vec::new();
+                if rows[j].block == Block::Fence {
+                    j += 1;
+                }
+                while j < rows.len() && rows[j].block == Block::Code {
+                    lines.push(rows[j].text.clone());
+                    j += 1;
+                }
+                if j < rows.len() && rows[j].block == Block::Fence {
+                    j += 1;
+                }
+                if !lines.is_empty() {
+                    out = out.child(code_block(&lines));
+                }
+            }
+            Block::Blank => {
+                out = out.child(el().w_full().h(t::MSG_BLANK_H));
+                j += 1;
+            }
+            Block::Rule => {
+                out = out.child(
+                    row()
+                        .w_full()
+                        .py(4.)
+                        .child(el().w_full().h(1.).fill(t::line())),
+                );
+                j += 1;
+            }
+            _ => {
+                out = out.child(body_row(&rows[j]));
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
 fn card(d: &Discussion, k: usize) -> El {
     let th = &d.threads[k];
     let (kind, tone) = label(th);
-    let mut box_ = col().key(format!("thread-{k}"));
+    // `mount_whole`: a card that mounts — the screen opening, a group
+    // switch, a virtual row remounting on scroll, a thread expanded from
+    // its summary — shows its messages whole, however old they are.
+    // Messages added later, inside a card already on screen, are the only
+    // arrivals, and theirs is the entrance below.
+    let mut box_ = col().key(format!("thread-{k}")).mount_whole();
     if th.state == Status::Resolved && d.active != Some(k) {
         return panel(
             box_.child(
@@ -588,16 +828,38 @@ fn card(d: &Discussion, k: usize) -> El {
                     }),
                 )
         }
-        box_ = box_.child(head).child(
-            ui::words(msg.body.clone(), t::ui(), t::text_soft())
+        // One keyed element per message, so Rune can tell the arrival from
+        // everything already on screen: this is the element that rises and
+        // fades in. Its exit is instant — a message leaves only with its
+        // card, and instant presence is what keeps a collapse from painting
+        // a fading ghost over the summary.
+        box_ = box_.child(
+            el().key(format!("msg-{k}-{i}"))
                 .w_full()
-                .pl(28.)
-                .wrap_anywhere(),
+                .min_w(0.)
+                .transition(
+                    Transition::offset(0.0, t::motion::MESSAGE_ENTER_Y)
+                        .combined(Transition::opacity()),
+                )
+                .transition_motion(t::motion::MESSAGE_ENTER, Anim::INSTANT)
+                .transition_opacity_motion(t::motion::MESSAGE_ENTER_OPACITY, Anim::INSTANT)
+                .child(
+                    col()
+                        .w_full()
+                        .min_w(0.)
+                        .gap(4.)
+                        .child(head)
+                        .child(message_body(d, k, i, msg)),
+                ),
         )
     }
     if d.jobs.contains_key(&k) {
+        // Keyed, and instant both ways: when the answer lands this row is
+        // gone the same frame the message rises, never fading underneath it.
         box_ = box_.child(
             row()
+                .key(format!("thinking-{k}"))
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                 .items_center()
                 .child(
                     ui::muted(format!("✦ {} is thinking…", d.ai))

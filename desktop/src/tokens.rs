@@ -534,6 +534,17 @@ pub mod motion {
     pub const MARK_RISE_OPACITY_FROM: f32 = 0.6;
     pub const MARK_RISE: Curve = Curve::tween(MARK_RISE_S, Easing::cubic(0.0, 0.0, 0.2, 1.0));
     pub const MARK_RISE_OPACITY: Curve = Curve::tween(MARK_RISE_S, Easing::LINEAR);
+    /// A conversation message arriving — a reply just sent, or the answer
+    /// just landed: it starts this far low at no opacity and rises into
+    /// place, travel ease-out `cubic-bezier(0,0,.2,1)` on its own lane and
+    /// opacity linear, as `MARK_RISE` but from nothing, since there was no
+    /// message here a frame ago to be part-visible. The exit is instant:
+    /// a message leaves only with its card, and a fading ghost of it over
+    /// the card's summary is paint over paint.
+    pub const MESSAGE_ENTER_S: f32 = 0.18;
+    pub const MESSAGE_ENTER_Y: f32 = 8.0;
+    pub const MESSAGE_ENTER: Curve = Curve::tween(MESSAGE_ENTER_S, Easing::cubic(0.0, 0.0, 0.2, 1.0));
+    pub const MESSAGE_ENTER_OPACITY: Curve = Curve::tween(MESSAGE_ENTER_S, Easing::LINEAR);
     /// A popover opening out of its button, and closing back into it.
     pub const OPEN: Spring = m::MORPH;
     pub const CLOSE: Spring = m::MORPH_EXIT;
@@ -785,6 +796,38 @@ pub fn md_indent(f: gitten_core::markdown::Furniture) -> f32 {
 }
 pub fn md_cell(size: f32) -> f32 {
     size * 0.62
+}
+/// A conversation message's body inset: the text lines up under the author
+/// name, past the avatar.
+pub const MSG_INSET: f32 = 28.0;
+/// One indent step in a message body — a list depth, a bullet's slot, a
+/// quote's bar — in points, the prose counterpart of [`MD_STEP`].
+pub const MSG_STEP: f32 = 14.0;
+/// How tall a blank line in a message body stands: a paragraph's breath,
+/// not a whole line of one.
+pub const MSG_BLANK_H: f32 = 7.0;
+/// The well a fenced block sits in: its corner radius, its padding, and
+/// the same padding behind an inline code span (a span's `pad`, on both
+/// sides, in points).
+pub const MSG_CODE_RADIUS: f32 = 6.0;
+pub const MSG_CODE_PAD_X: f32 = 10.0;
+pub const MSG_CODE_PAD_Y: f32 = 8.0;
+pub const MSG_CODE_SPAN_PAD: f32 = 2.0;
+/// A heading inside a message: a chat card is not a document, so the steps
+/// are a point or two and the weight does the rest — nothing like
+/// [`md_style`]'s diff scale.
+pub fn msg_heading(level: u8) -> TextStyle {
+    let size = match level {
+        1 => 15.0,
+        2 => 14.0,
+        3 => 13.0,
+        _ => 12.5,
+    };
+    TextStyle::new(size, 600.0)
+}
+/// The well behind inline code in a message.
+pub fn msg_code_bg() -> Color {
+    well()
 }
 pub const MAP_COLUMNS: [f32; 6] = [24., 0., 128., 84., 76., 138.];
 

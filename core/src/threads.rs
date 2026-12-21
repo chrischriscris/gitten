@@ -372,4 +372,64 @@ mod tests {
         assert_eq!(n.side, Side::New);
         assert_eq!(Thread::from_note(n, &f).anchor.side, Side::Old);
     }
+
+    /// A message body rendered the way a client draws it: markers gone,
+    /// tokens on what is left. The first case is the screenshot one — bold
+    /// at a line start, and a fence opening on the next line with no blank
+    /// line between (both already held through the diff pipeline; this
+    /// pins them for prose too).
+    #[test]
+    fn prose_renders_a_message_body() {
+        use crate::markdown::{prose, Block};
+        use crate::syntax::Kind;
+        let body = "\
+You need to check three things.\n\
+\n\
+**1. Broker version.** If it's MSK:\n\
+```sh\n\
+aws kafka describe-cluster-v2 --cluster-arn <arn>\n\
+```\n\
+Anything 2.1 or later is fine; auto mode blocks `aws kafka` calls.\n\
+\n\
+**3. Consumer client versions.** Then look:\n\
+- `hyros-tracking` (Quarkus) and `hyros-devops`.\n\
+- Non-Java readers such as the ClickHouse Kafka engine.";
+        let rows = prose(body);
+        let blocks: Vec<Block> = rows.iter().map(|r| r.block).collect();
+        assert_eq!(
+            blocks,
+            [
+                Block::Paragraph,
+                Block::Blank,
+                Block::Paragraph,
+                Block::Fence,
+                Block::Code,
+                Block::Fence,
+                Block::Paragraph,
+                Block::Blank,
+                Block::Paragraph,
+                Block::Bullet(0),
+                Block::Bullet(0),
+            ]
+        );
+        for r in &rows {
+            assert!(!r.line.text.contains("**"), "{:?}", r.line.text);
+            assert!(!r.line.text.contains('`'), "{:?}", r.line.text);
+        }
+        let bold = &rows[2];
+        assert_eq!(bold.line.text.as_ref(), "1. Broker version. If it's MSK:");
+        let strong = bold
+            .line
+            .tokens
+            .iter()
+            .find(|t| t.kind == Kind::Strong)
+            .unwrap();
+        assert_eq!(&bold.line.text[strong.range()], "1. Broker version.");
+        assert_eq!(rows[3].line.text.as_ref(), "sh");
+        assert!(rows[10].block.furniture().bullet);
+        let head = prose("## Title with *emphasis* and a [link](https://example.com/x)");
+        assert_eq!(head[0].block, Block::Heading(2));
+        assert_eq!(head[0].line.text.as_ref(), "Title with emphasis and a link");
+        assert!(prose("").is_empty());
+    }
 }
