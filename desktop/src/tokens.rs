@@ -581,6 +581,41 @@ pub mod motion {
     /// sits past that: at 0.15 s the placeholder's fade-in begins one frame
     /// before the wave lands and flashes at near-zero opacity.
     pub const LOADING_DELAY: f32 = 0.2;
+
+    /// A branch switch on the files rail, in two beats. First the rows the
+    /// new branch lacks slide left out of the old list, still in their
+    /// places; then the list swaps, the rows both branches share glide to
+    /// their new places and the new branch's own rows slide in from the
+    /// right, one after another. Leaving left and arriving from the right
+    /// is what makes it read as a switch rather than a refresh. The
+    /// numbers are the Cloudflare Artifacts file-tree demo's.
+    pub const SWITCH_EXIT_X: f32 = -36.0;
+    /// A leaving row holds this long before it goes, so the click lands
+    /// first.
+    pub const SWITCH_EXIT_DELAY: f32 = 0.105;
+    /// Each leaving row after the first starts this much later, up to
+    /// `SWITCH_EXIT_CAP` of them; the rest go with the last.
+    pub const SWITCH_EXIT_STAGGER: f32 = 0.012;
+    pub const SWITCH_EXIT_CAP: usize = 6;
+    pub const SWITCH_EXIT_S: f32 = 0.135;
+    pub const SWITCH_EXIT: Curve = Curve::tween(SWITCH_EXIT_S, Easing::EASE_IN);
+    /// When the list swaps: once the last leaving row is gone.
+    pub const SWITCH_SWAP_S: f32 =
+        SWITCH_EXIT_DELAY + SWITCH_EXIT_STAGGER * SWITCH_EXIT_CAP as f32 + SWITCH_EXIT_S;
+    /// A row both branches share, gliding to its new place.
+    pub const SWITCH_MOVE: Curve = Curve::tween(0.27, Easing::cubic(0.54, 0.0, 0.26, 1.0));
+    /// An arriving row starts this far right and slides in.
+    pub const SWITCH_ENTER_X: f32 = 44.0;
+    pub const SWITCH_ENTER_DELAY: f32 = 0.095;
+    pub const SWITCH_ENTER_STAGGER: f32 = 0.03;
+    pub const SWITCH_ENTER_CAP: usize = 9;
+    pub const SWITCH_ENTER_S: f32 = 0.28;
+    pub const SWITCH_ENTER: Curve =
+        Curve::tween(SWITCH_ENTER_S, Easing::cubic(0.22, 1.0, 0.36, 1.0));
+    /// How long after the swap the arrival owns the rows' motion: the last
+    /// row's delay plus its slide.
+    pub const SWITCH_ARRIVE_S: f32 =
+        SWITCH_ENTER_DELAY + SWITCH_ENTER_STAGGER * SWITCH_ENTER_CAP as f32 + SWITCH_ENTER_S;
 }
 
 // ------------------------------------------------------------------ sizes

@@ -26,7 +26,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let e = preview::poll(s);
     let f = settings::poll(s);
     let g = changes::poll(s);
-    a || b || c || d || e || f || g
+    let h = changes::switch::tick(s, tx);
+    a || b || c || d || e || f || g || h
 }
 
 pub fn strip(s: &State) -> Option<El> {

@@ -27,6 +27,8 @@ use gitten_core::worktrees::Worktree;
 use gitten_git::Handle;
 use rune::{TextEdit, Tx, Waker};
 
+use crate::screens::changes;
+
 /// The screens of the design. Changes, Review and History are views of the
 /// current desk (the segmented control in the strip); Map and Operations
 /// span every desk (the icon buttons in the title bar).
@@ -689,6 +691,9 @@ impl State {
         for d in &mut self.desks {
             d.here = d.path == desk.path;
         }
+        // The rail keeps drawing the old desk's rows, inert, until the new
+        // desk's land, so the two lists can trade places.
+        let held = changes::switch::hold(self);
         self.files = files::Files::unavailable();
         // The new desk's files land as part of the switch the reader asked
         // for, so they move on screen like a write's do instead of snapping
@@ -712,6 +717,7 @@ impl State {
         self.map = Default::default();
         self.operations = Default::default();
         self.changes = Default::default();
+        self.changes.switch = held;
         self.arm = None;
         self.rebase_base = None;
         self.show(Screen::Changes);
@@ -876,7 +882,14 @@ impl State {
     /// its finish owes. False when the queue is shutting down.
     fn submit_picker_write(&mut self, job: Box<dyn Job>, follow: DeskFollow) -> bool {
         let job_name = job.name().to_string();
+        // A checkout in this window's own checkout swaps the files under
+        // the rail in place, with no desk switch to begin the switch.
+        let in_place =
+            matches!(&follow, DeskFollow::SwitchToPath(path) if *path == self.here_bytes);
         if gitten_app::act::Client::submit(self, job) {
+            if in_place {
+                self.changes.switch = changes::switch::hold(self);
+            }
             self.pending_desk_action = Some(PendingDeskAction { job_name, follow });
             true
         } else {
@@ -1366,11 +1379,15 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     while let Ok((wave, reload, answer, prepared)) = s.landed_rx.try_recv() {
         s.loading = s.loading.saturating_sub(1);
         if s.latest.get(slot(&reload)) == Some(&wave) {
-            if s.animate_files && matches!(reload, Reload::Files { .. }) {
+            let animated = s.animate_files && matches!(reload, Reload::Files { .. });
+            if animated {
                 s.animate_files = false;
                 tx.animated();
             }
             s.land(reload, answer, prepared);
+            if animated {
+                changes::switch::landed(s, tx);
+            }
             changed = true;
         }
     }

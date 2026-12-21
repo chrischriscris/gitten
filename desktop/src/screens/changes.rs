@@ -22,6 +22,8 @@ use crate::state::State;
 use crate::tokens as t;
 use crate::ui::{self, Button, Tone};
 
+pub(crate) mod switch;
+
 /// Lines drawn per file before the rest folds; a diff past this belongs to
 /// the virtualised view, not a card.
 const MAX_LINES: usize = 1500;
@@ -55,6 +57,8 @@ pub struct Model {
     /// A generated message that arrived over text typed meanwhile,
     /// waiting for the reader to use or dismiss it.
     commit_proposal: Option<Message>,
+    /// A branch switch playing on the files rail.
+    pub(crate) switch: switch::Switch,
 }
 
 impl Default for Model {
@@ -81,6 +85,7 @@ impl Default for Model {
             commit_snapshot: Default::default(),
             commit_error: None,
             commit_proposal: None,
+            switch: Default::default(),
         }
     }
 }
@@ -235,57 +240,66 @@ fn files_rail(s: &State) -> El {
     // The 10 pt inset rides inside the scroll viewport, so the viewport
     // spans the rail edge to edge and its bar hugs the pane's border.
     let mut list = col().w_full().gap(2.0).px(10.0);
-    for shown in 0..s.files.visible_len() {
-        list = match s.files.row_at(shown) {
-            Some(Entry::Heading { section, count }) => {
-                let section = *section;
-                let slug = section.slug();
-                let collapsed = s.files.section_collapsed(section);
-                // Pressing the heading lands on the section's first file,
-                // opening the section when it is folded — the shared model
-                // owns that landing, this row only names the file.
-                let first = s.files.rows().iter().find_map(|row| match row {
-                    Entry::File(f) if f.section == section => Some(f.path.clone()),
-                    _ => None,
-                });
-                let chevron = ui::disclosure(format!("files-{slug}-toggle"), !collapsed)
-                    .focusable(true)
-                    .help(if collapsed { "Expand" } else { "Fold" })
-                    .on_press(move |s: &mut State, _tx: &mut Tx| {
-                        s.files.toggle_section(section);
-                        // Folding may have walked the cursor off its file;
-                        // the diff follows the cursor, as a row press does.
-                        s.show_current_file();
-                    });
-                list.child(
-                    row()
-                        .key(format!("files-heading-{slug}"))
-                        .w_full()
-                        .gap(6.0)
-                        .pt(if shown == 0 { 0.0 } else { 16.0 })
-                        .px(2.0)
-                        .pb(6.0)
-                        .items_center()
-                        .focusable(true)
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            if let Some(path) = &first
-                                && s.files.go_to_file(section, path)
-                            {
-                                s.show_current_file();
-                            }
-                        })
-                        .child(chevron)
-                        .child(ui::section(section.label()))
-                        .child(ui::spring())
-                        .child(ui::words(count.clone(), t::section(), t::label())),
-                )
-            }
-            Some(Entry::File(file)) => list.child(file_row(s, shown, file)),
-            None => list,
-        };
-    }
-    if s.files.available() && s.files.visible_len() == 0 {
-        list = list.child(el().px(8.0).child(ui::muted("clean")));
+    let switch = &s.changes.switch;
+    let mut cascade = switch::Cascade::default();
+    if let Some(ghosts) = switch.ghosts() {
+        // A branch switch: the list that was showing, drawn as it was and
+        // inert, until the new one is in and the rows it lacks are gone.
+        for (shown, ghost) in ghosts.iter().enumerate() {
+            let row = match &ghost.row {
+                Some(Entry::Heading { section, count }) => {
+                    heading_row(&ghost.key, shown, *section, count, ghost.collapsed, None)
+                }
+                Some(Entry::File(file)) => {
+                    file_row(&ghost.key, file, ghost.current, ghost.counts, None)
+                }
+                None => clean_row(),
+            };
+            list = list.child(switch::dress(switch, &ghost.key, row, &mut cascade));
+        }
+    } else {
+        let live = switch.is_off();
+        for shown in 0..s.files.visible_len() {
+            let (key, row) = match s.files.row_at(shown) {
+                Some(Entry::Heading { section, count }) => {
+                    let key = switch::heading_key(section.slug());
+                    let row = heading_row(
+                        &key,
+                        shown,
+                        *section,
+                        count,
+                        s.files.section_collapsed(*section),
+                        Some(&s.files),
+                    );
+                    (key, row)
+                }
+                Some(Entry::File(file)) => {
+                    let key = switch::file_key(file.section.slug(), &file.path_text);
+                    let counts = s.files.counts().get(file.path.as_bytes()).copied();
+                    let current = shown == s.files.cursor();
+                    let mut row = file_row(&key, file, current, counts, Some(shown));
+                    if live {
+                        // Matched by path, so staging flies the row from
+                        // Unstaged to Staged. Not mid-switch: a row the new
+                        // branch draws under another section is a new row.
+                        row = row
+                            .matched(format!("file:{}", file.path_text))
+                            .matched_motion(t::motion::MOVE);
+                    }
+                    (key, row)
+                }
+                None => continue,
+            };
+            list = list.child(switch::dress(switch, &key, row, &mut cascade));
+        }
+        if s.files.available() && s.files.visible_len() == 0 {
+            list = list.child(switch::dress(
+                switch,
+                switch::CLEAN_KEY,
+                clean_row(),
+                &mut cascade,
+            ));
+        }
     }
     let mut rail = ui::rail("files", s.changes.panes.width(ui::Side::Left), true)
         .py(14.0)
@@ -341,18 +355,80 @@ fn files_rail(s: &State) -> El {
     )
 }
 
-fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry) -> El {
-    let current = shown == s.files.cursor();
+fn clean_row() -> El {
+    el().key(switch::CLEAN_KEY)
+        .px(8.0)
+        .child(ui::muted("clean"))
+}
+
+/// A section heading. `live` is the list it heads, for the presses; a
+/// heading drawn through a switch has none.
+fn heading_row(
+    key: &str,
+    shown: usize,
+    section: Section,
+    count: &str,
+    collapsed: bool,
+    live: Option<&gitten_app::panes::files::Files>,
+) -> El {
+    let slug = section.slug();
+    let mut chevron = ui::disclosure(format!("files-{slug}-toggle"), !collapsed)
+        .focusable(true)
+        .help(if collapsed { "Expand" } else { "Fold" });
+    let mut heading = row()
+        .key(key.to_string())
+        .w_full()
+        .gap(6.0)
+        .pt(if shown == 0 { 0.0 } else { 16.0 })
+        .px(2.0)
+        .pb(6.0)
+        .items_center()
+        .focusable(true);
+    if let Some(files) = live {
+        // Pressing the heading lands on the section's first file,
+        // opening the section when it is folded — the shared model
+        // owns that landing, this row only names the file.
+        let first = files.rows().iter().find_map(|row| match row {
+            Entry::File(f) if f.section == section => Some(f.path.clone()),
+            _ => None,
+        });
+        chevron = chevron.on_press(move |s: &mut State, _tx: &mut Tx| {
+            s.files.toggle_section(section);
+            // Folding may have walked the cursor off its file;
+            // the diff follows the cursor, as a row press does.
+            s.show_current_file();
+        });
+        heading = heading.on_press(move |s: &mut State, _tx: &mut Tx| {
+            if let Some(path) = &first
+                && s.files.go_to_file(section, path)
+            {
+                s.show_current_file();
+            }
+        });
+    }
+    heading
+        .child(chevron)
+        .child(ui::section(section.label()))
+        .child(ui::spring())
+        .child(ui::words(count.to_string(), t::section(), t::label()))
+}
+
+/// One file. `press` is its place in the live list; a row drawn through a
+/// switch has none.
+fn file_row(
+    key: &str,
+    file: &gitten_app::panes::files::FileEntry,
+    current: bool,
+    counts: Option<(u32, u32)>,
+    press: Option<usize>,
+) -> El {
     let (fill, fg) = if current {
         (t::row_on(), t::text_strong())
     } else {
         (rune::Color::TRANSPARENT, t::text())
     };
     let mut r = row()
-        .key(format!("file-{}-{}", file.section.slug(), file.path_text))
-        // Matched by path, so staging flies the row from Unstaged to Staged.
-        .matched(format!("file:{}", file.path_text))
-        .matched_motion(t::motion::MOVE)
+        .key(key.to_string())
         // Folding the section closes the row's space on the fold spring.
         .fold_glide(t::motion::FOLD)
         .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
@@ -365,21 +441,22 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
         .fill(fill)
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
+        .child(name_and_dir(&file.path_text, fg));
+    if let Some(shown) = press {
+        r = r.on_press(move |s: &mut State, _tx: &mut Tx| {
             s.files.go_to(shown);
             s.show_current_file();
-        })
-        .child(name_and_dir(&file.path_text, fg));
+        });
+    }
     match file.section {
         Section::Untracked => r = r.child(ui::tag("new", Tone::Good)),
         Section::Conflicts => r = r.child(ui::tag("conflict", Tone::Bad)),
         _ => {}
     }
-    if let Some(from) = &file.renamed_from {
-        let _ = from;
+    if file.renamed_from.is_some() {
         r = r.child(ui::tag("renamed", Tone::Info));
     }
-    if let Some((staged, total)) = s.files.counts().get(file.path.as_bytes()) {
+    if let Some((staged, total)) = counts {
         r = r.child(ui::muted(format!("{staged}/{total}")).shrink_by(0.0));
     }
     r
