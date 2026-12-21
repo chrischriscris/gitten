@@ -244,6 +244,13 @@ mod tests {
             prunable: None,
         };
         opened.mark_seen(std::slice::from_ref(&worktree));
+        opened.set_section(
+            b"/repo/main",
+            gitten_core::desks::DeskSection {
+                view: gitten_core::desks::DeskView::Review,
+                group: gitten_core::review::By::Topic,
+            },
+        );
         save(&file, &opened);
         let (loaded, first_run) = load(&file);
         assert!(!first_run);

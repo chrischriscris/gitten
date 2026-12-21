@@ -111,6 +111,30 @@ impl By {
     pub fn stays_on_mark(self) -> bool {
         !matches!(self, By::Kind)
     }
+
+    /// The word the desks file spells this grouping with (see
+    /// [`crate::desks::DeskSection`]).
+    pub fn code(self) -> &'static str {
+        match self {
+            By::Kind => "kind",
+            By::File => "file",
+            By::Commit => "commit",
+            By::Topic => "topic",
+        }
+    }
+
+    /// The grouping a desks-file word names, or `None` for a word this
+    /// build does not know — a newer file's, say, which loads as the
+    /// default grouping rather than failing the whole file.
+    pub fn from_code(code: &[u8]) -> Option<By> {
+        Some(match code {
+            b"kind" => By::Kind,
+            b"file" => By::File,
+            b"commit" => By::Commit,
+            b"topic" => By::Topic,
+            _ => return None,
+        })
+    }
 }
 
 /// What a group is: one kind of change, one file, one commit or one topic.

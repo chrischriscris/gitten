@@ -5,7 +5,7 @@
 //! carries after the view switch, and its body. The shell owns everything
 //! around them, so switching screens never moves the chrome.
 
-use rune::{Align, Cx, El, Side, Transition, Tx, col, el, icon, row};
+use rune::{Align, Anim, Cx, El, Side, Transition, Tx, col, el, icon, row};
 
 use crate::screens;
 use crate::state::{DeskKind, Screen, State};
@@ -47,7 +47,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if matches!(s.screen, Screen::Review | Screen::Changes) {
         root = crate::diff::overlay(root, s);
     }
-    root = root.child(titlebar(s, leading));
+    root = root.child(titlebar(s, leading, cx));
     if let Some(strip) = screens::strip(s) {
         root = root.child(strip);
     }
@@ -68,10 +68,43 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// The title bar: room for the window's own controls, the open desk tabs
 /// and `+`, the two cross-desk screens and Go to.
-fn titlebar(s: &State, leading: f32) -> El {
+fn titlebar(s: &State, leading: f32, cx: &Cx<State>) -> El {
     let open = s.opened.tabs();
     let multiple = open.len() > 1;
     let mut tabs = row().key("desk-tabs").gap(2.0).min_w(0.0).items_center();
+    // One pill for the selected desk, laid over its tab's rect (read from
+    // last layout, the tabs themselves never moving on a switch). It is
+    // not a `matched` flight: a matched flight interpolates the whole
+    // rect on one progress, rigid, while this pill's frame changes in
+    // place and its edges run on separate springs (`lead`/`trail`), so
+    // it stretches toward the new tab and settles — the leading edge
+    // first, the trailing edge catching up. It paints behind every tab
+    // (`paint_order`), so the labels and a focused tab's own ring stay
+    // legible over it, and being the strip's child rather than a tab's,
+    // it never mounts or unmounts on a switch: only its frame moves, so
+    // a rapid switch or a tab closing mid-flight retargets the same
+    // springs from where the edges are. No pill on a window-global
+    // screen, as before.
+    if Screen::VIEWS.contains(&s.screen)
+        && let Some(rect) = s.desks.iter().find(|d| d.here).and_then(|desk| {
+            let tab_key = format!("desk:{}", String::from_utf8_lossy(&desk.raw_path));
+            let tab = cx.layout_in("desk-strip", &tab_key)?;
+            let strip = cx.layout("desk-tabs")?;
+            Some([tab[0] - strip[0], tab[1] - strip[1], tab[2], tab[3]])
+        })
+        && rect[2] > 0.0
+    {
+        tabs = tabs.child(
+            el().key("desk-pill")
+                .absolute(rect[0], rect[1])
+                .w(rect[2])
+                .h(rect[3])
+                .radius(t::RADIUS_CONTROL)
+                .fill(t::on())
+                .paint_order(-1)
+                .lead(t::motion::TAB_PILL_LEAD, t::motion::TAB_PILL_TRAIL),
+        );
+    }
     for (i, path) in open.iter().enumerate() {
         let Some(desk_index) = s.desks.iter().position(|d| d.raw_path == *path) else {
             continue;
@@ -92,13 +125,18 @@ fn titlebar(s: &State, leading: f32) -> El {
         // never read as a pair; the selected tab's hover is the pill colour
         // itself, underneath the pill.
         let hover = if on { t::on() } else { t::row_on() };
-        // No `matched` on the tab itself: only the pill flies (`desk-pill`
-        // below). A matched tab would fly its whole subtree as a scaled
-        // snapshot of its old frame whenever it changed parent or slot, and
-        // the tab's real motion — a neighbour closing, its own close button
-        // widening — is its frame changing in place, which `GLIDE` springs.
+        // No `matched` on the tab itself: the pill is the strip's own
+        // element now (`desk-pill` above), and a matched tab would fly
+        // its whole subtree as a scaled snapshot of its old frame
+        // whenever it changed parent or slot. The tab's real motion — a
+        // neighbour closing, its own close button widening or name
+        // rolling — is its frame changing in place, which `GLIDE`
+        // springs. `mount_whole`: a tab that opens mounts whole, label
+        // and all, so the label's rename entrance below never plays on
+        // an open — only on a name change inside a tab already there.
         let mut tab = row()
             .key(format!("desk:{}", String::from_utf8_lossy(path)))
+            .mount_whole()
             .frame_motion(t::motion::GLIDE)
             .transition(
                 Transition::scale(0.96)
@@ -138,43 +176,36 @@ fn titlebar(s: &State, leading: f32) -> El {
                     tx.animated();
                 }
             });
-        if on {
-            // One pill for the selected tab, matched across tabs so switching
-            // desk slides it there; first child, so it paints behind the
-            // dot, the name and the close button.
-            tab = tab.child(
-                el().key("desk-pill")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .radius(t::RADIUS_CONTROL)
-                    .fill(t::on())
-                    // The pill paints over the tab's inset ring, so the
-                    // selected tab wears its ring here instead.
-                    .focus_ring(2.0, -2.0, t::accent())
-                    .matched("desk-pill")
-                    .matched_in_place()
-                    .matched_motion(t::motion::SLIDE),
-            );
-        }
-        // Keyed by what it is: the pill is inserted as the tab's first child
-        // on selection and removed on deselection, and unkeyed siblings are
-        // reconciled by index, so without a key the pill's arrival shifted
-        // the content one slot — Rune exited the old copy and entered a new
-        // one over it, the doubled label. Keyed, it stays put while the pill
-        // flies behind it. The close wrapper below stays unkeyed on purpose:
-        // keying it too stops the pill's flight (it lands in one frame), and
-        // unkeyed it shows no ghost.
+        // Keyed by what it is, as before: unkeyed siblings are reconciled
+        // by index, and anything inserted among them once shifted the
+        // content one slot — Rune exited the old copy and entered a new
+        // one over it, the doubled label. The pill no longer inserts
+        // here at all (it is the strip's child above), but the content
+        // keeps its key, and the close wrapper below stays unkeyed on
+        // purpose, as it was: unkeyed it shows no ghost.
+        let label_color = if on { t::text_strong() } else { t::idle() };
+        // The name is keyed by the name itself, so a checkout that
+        // renames the desk exits the old label (at once — the roll's old
+        // half is the ghost below, out of layout) and enters the new one
+        // rising from `TAB_RENAME_Y` below, fading in: with the ghost
+        // the two are never both fully opaque, and the tab's width
+        // glides to the new name's on `GLIDE`. A name that does not
+        // change keeps its key, so switching, opening and launching
+        // never replay it (and `mount_whole` covers the open).
         let mut content = row()
             .key("desk-content")
             .gap(t::TAB_CLOSE_GAP)
             .items_center()
             .child(mark)
-            .child(ui::words(
-                desk.name.clone(),
-                t::ui(),
-                if on { t::text_strong() } else { t::idle() },
-            ));
+            .child(
+                ui::words(desk.name.clone(), t::ui(), label_color)
+                    .key(format!("desk-name:{}", desk.name))
+                    .transition(
+                        Transition::offset(0.0, t::motion::TAB_RENAME_Y)
+                            .combined(Transition::opacity()),
+                    )
+                    .transition_motion(t::motion::TAB_RENAME, Anim::INSTANT),
+            );
         if desk.here {
             let changed = s.files.changed();
             if changed > 0 {
@@ -217,6 +248,9 @@ fn titlebar(s: &State, leading: f32) -> El {
                     .opacity_motion(t::motion::TAB_CLOSE)
                     .child(close),
             );
+        }
+        if let Some(g) = s.renames.iter().find(|g| g.path == *path) {
+            tab = tab.child(rename_ghost(g, label_color));
         }
         tabs = tabs.child(tab.on_press(move |s: &mut State, tx: &mut Tx| {
             // The label's colour flips idle <-> strong with the desk; ease
@@ -301,6 +335,38 @@ fn titlebar(s: &State, leading: f32) -> El {
             }),
         )
         .child(ui::goto_field())
+}
+
+/// The old name of a renamed desk, rolling away: drawn where the name
+/// sits, out of layout, clipped to the tab so the rise never paints
+/// outside it. It mounts whole at rest for one frame, then slides up
+/// `TAB_RENAME_Y` and fades on the rename curves while the new name
+/// rises under it. The poll retires it when the beat ends.
+fn rename_ghost(g: &crate::state::DeskRename, color: rune::Color) -> El {
+    el().key("desk-rename-ghost")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .clip_rounded(t::RADIUS_CONTROL)
+        .child(
+            row()
+                .key("desk-rename-words")
+                .absolute(t::TAB_LABEL_X, 0.0)
+                .h_full()
+                .items_center()
+                .offset(
+                    0.0,
+                    if g.going {
+                        -t::motion::TAB_RENAME_Y
+                    } else {
+                        0.0
+                    },
+                )
+                .offset_motion(t::motion::TAB_RENAME)
+                .opacity(if g.going { 0.0 } else { 1.0 })
+                .opacity_motion(t::motion::TAB_RENAME_OPACITY)
+                .child(ui::words(g.old.clone(), t::ui(), color)),
+        )
 }
 
 /// The strip under the title bar, opened with the view switch: a screen

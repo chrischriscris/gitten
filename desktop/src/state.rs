@@ -18,7 +18,7 @@ use gitten_app::verbs::Write;
 use gitten_app::{Exit, GitOpener, Opener, Startup};
 use gitten_core::FileDiff;
 use gitten_core::clipboard::CherryClipboard;
-use gitten_core::desks::{BranchRow, Entry, Opened};
+use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened};
 use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
 use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, Target};
@@ -64,6 +64,29 @@ impl Screen {
     pub fn view_index(self) -> Option<usize> {
         Self::VIEWS.iter().position(|v| *v == self)
     }
+
+    /// The per-desk view this screen is, for the desk section memory:
+    /// Map, Operations and Settings are the window's, not a desk's, so
+    /// they have no desk view and are never remembered onto a desk —
+    /// leaving Settings by clicking a tab lands on that desk's own
+    /// remembered view, never on Settings.
+    pub fn desk_view(self) -> Option<DeskView> {
+        match self {
+            Screen::Changes => Some(DeskView::Changes),
+            Screen::Review => Some(DeskView::Review),
+            Screen::History => Some(DeskView::History),
+            Screen::Map | Screen::Operations | Screen::Settings => None,
+        }
+    }
+}
+
+/// The screen a remembered desk view opens on.
+fn screen_of(view: DeskView) -> Screen {
+    match view {
+        DeskView::Changes => Screen::Changes,
+        DeskView::Review => Screen::Review,
+        DeskView::History => Screen::History,
+    }
 }
 
 /// Whose a desk is, which sets its dot's colour and its screens' tint.
@@ -90,6 +113,20 @@ pub struct Desk {
     pub kind: DeskKind,
     /// This window's own checkout.
     pub here: bool,
+}
+
+/// One rolling-away desk name: the branch a tab showed a frame ago.
+#[derive(Clone, Debug)]
+pub struct DeskRename {
+    /// The worktree whose branch changed, raw bytes as everywhere here.
+    pub path: Vec<u8>,
+    /// The name it had.
+    pub old: String,
+    /// The `Tx::clock` the change landed at.
+    pub born: f64,
+    /// False on the mounting frame (drawn whole), true once let go to
+    /// slide up and fade.
+    pub going: bool,
 }
 
 /// A popover hanging from the strip.
@@ -229,6 +266,14 @@ pub struct State {
     /// is not this window's desk. Rune has no hover-driven layout, so the
     /// title bar reads this to width the button in.
     pub hovered_desk: Option<Vec<u8>>,
+    /// Desk tabs whose branch changed under them (a checkout in place, or
+    /// one made elsewhere): the old name, drawn rolling away in the tab
+    /// while the new one rises into its place. Detected when a worktree
+    /// listing lands with a different branch for a desk already drawn;
+    /// `going` flips on a later frame (a name mounted already travelling
+    /// would never be seen at rest), and the ghost leaves when its beat
+    /// ends.
+    pub renames: Vec<DeskRename>,
     desk_survey_rx: Option<Receiver<(u64, Vec<Entry>)>>,
     desk_survey_id: u64,
     desk_survey_pending: bool,
@@ -307,6 +352,9 @@ pub struct State {
 pub struct Args {
     pub words: Vec<String>,
     pub screen: Screen,
+    /// `--screen` was actually given: an explicit screen wins over the
+    /// here desk's remembered section at launch.
+    pub screen_explicit: bool,
 }
 
 impl Args {
@@ -323,17 +371,24 @@ impl Args {
                 "the repository goes positionally: gitten-desktop commits PATH".into(),
             ));
         }
-        let screen = match gitten_app::cli::take_value(&mut argv, "--screen").map_err(failed)? {
-            Some(name) => {
-                Screen::parse(&name).ok_or_else(|| failed(format!("no screen named {name:?}")))?
-            }
-            None => Screen::Changes,
+        let (screen, screen_explicit) = match gitten_app::cli::take_value(&mut argv, "--screen")
+            .map_err(failed)?
+        {
+            Some(name) => (
+                Screen::parse(&name).ok_or_else(|| failed(format!("no screen named {name:?}")))?,
+                true,
+            ),
+            None => (Screen::Changes, false),
         };
         let words = argv
             .into_iter()
             .take_while(|a| !a.starts_with("--") || a == "--help")
             .collect();
-        Ok(Args { words, screen })
+        Ok(Args {
+            words,
+            screen,
+            screen_explicit,
+        })
     }
 }
 
@@ -396,6 +451,7 @@ impl State {
             pending_desk_action: None,
             pending_open_path: None,
             hovered_desk: None,
+            renames: Vec::new(),
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
@@ -447,7 +503,43 @@ impl State {
             state.land(reload, answer, prepared);
         }
         state.show_current_file();
+        // A launch with no `--screen` opens where the here desk was left,
+        // its section remembered in the desks file like its tab.
+        if !args.screen_explicit {
+            state.apply_section(&state.here_bytes.clone());
+        }
         Ok(state)
+    }
+
+    /// Remembers where this desk is: its view (when the showing screen is
+    /// one of the desk's own) and Review's grouping beside it. Runs every
+    /// poll and saves only on a change, so the memory is current at any
+    /// switch and survives a relaunch; on a window-global screen it
+    /// leaves the stored section untouched.
+    pub fn remember_section(&mut self) {
+        if self.here_bytes.is_empty() {
+            return;
+        }
+        let Some(view) = self.screen.desk_view() else {
+            return;
+        };
+        let section = DeskSection {
+            view,
+            group: self.review.by(),
+        };
+        if self.opened.set_section(&self.here_bytes, section) {
+            self.save_desks();
+        }
+    }
+
+    /// Lands the window on `path`'s remembered section: its view, and
+    /// Review's grouping with it. A desk never visited opens on the
+    /// defaults (Changes, by Kind) — the section `Opened` reads back for
+    /// a path it has nothing stored for.
+    pub fn apply_section(&mut self, path: &[u8]) {
+        let section = self.opened.section(path);
+        self.screen = screen_of(section.view);
+        self.review.set_by(section.group);
     }
 
     /// Every read the window holds, as one wave.
@@ -667,6 +759,10 @@ impl State {
         let Some(desk) = self.desks.get(index).cloned() else {
             return;
         };
+        // The outgoing desk keeps the section it is being left on (the
+        // poll keeps it current too; this catches a switch in the same
+        // commit as the last change).
+        self.remember_section();
         if self.popover == Some(Popover::Desks) {
             self.popover = None;
             self.desks_fresh_open.clear();
@@ -681,7 +777,12 @@ impl State {
         }
         self.sync_desk_entries();
         if desk.here {
-            self.show(Screen::Changes);
+            // Already this window's desk: re-landing on its tab restores
+            // its section like any switch (from a global screen, that is
+            // also the way back to the desk's views).
+            let section = self.opened.section(&desk.raw_path);
+            self.show(screen_of(section.view));
+            self.review.set_by(section.group);
             return;
         }
         let repo = GitOpener.open(&desk.path);
@@ -720,7 +821,12 @@ impl State {
         self.changes.switch = held;
         self.arm = None;
         self.rebase_base = None;
-        self.show(Screen::Changes);
+        // The desk being landed on opens where it was left — its view
+        // and Review's grouping — not on Changes: switching A→B→A lands
+        // back on A's section. `apply_section` runs after the resets
+        // above, onto the fresh review model.
+        self.apply_section(&desk.raw_path);
+        self.show(self.screen);
         let reloads = self.all_reloads();
         self.reload(reloads);
     }
@@ -1335,6 +1441,9 @@ pub fn setup(s: &mut State, waker: Waker) {
 /// Every frame: fold in finished writes and landed reads. True keeps the
 /// loop polling while anything is still in flight.
 pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
+    // The desk keeps its section current as it is left, so a switch (or a
+    // relaunch) finds it remembered. Saves only on a change.
+    s.remember_section();
     let mut changed = false;
     while let Some(event) = s.runner.try_next() {
         if let JobEvent::Finished {
@@ -1376,9 +1485,20 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    // Desk names before this poll's worktree listings land, for the
+    // rename roll below: only a listing that lands can rename a tab.
+    let mut names_before: Option<std::collections::HashMap<Vec<u8>, String>> = None;
     while let Ok((wave, reload, answer, prepared)) = s.landed_rx.try_recv() {
         s.loading = s.loading.saturating_sub(1);
         if s.latest.get(slot(&reload)) == Some(&wave) {
+            if matches!(reload, Reload::Worktrees { .. }) && names_before.is_none() {
+                names_before = Some(
+                    s.desks
+                        .iter()
+                        .map(|d| (d.raw_path.clone(), d.name.clone()))
+                        .collect(),
+                );
+            }
             let animated = s.animate_files && matches!(reload, Reload::Files { .. });
             if animated {
                 s.animate_files = false;
@@ -1388,6 +1508,56 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             if animated {
                 changes::switch::landed(s, tx);
             }
+            changed = true;
+        }
+    }
+    // A branch changed under a desk that was already drawn — a checkout
+    // in place, or one made elsewhere: its old name rolls away in the
+    // tab. Only desks present before and after count, so opening,
+    // closing and switching tabs never start a roll; the new name's own
+    // rise is its keyed label's entrance, and this commit is animated so
+    // the entrance (and the tab width's glide to it) actually plays.
+    if let Some(before) = names_before {
+        let now = tx.clock();
+        let reduced = s.review.is_reduced_motion();
+        for desk in &s.desks {
+            let Some(old) = before.get(&desk.raw_path) else {
+                continue;
+            };
+            if old == &desk.name || reduced {
+                continue;
+            }
+            s.renames.retain(|g| g.path != desk.raw_path);
+            s.renames.push(DeskRename {
+                path: desk.raw_path.clone(),
+                old: old.clone(),
+                born: now,
+                going: false,
+            });
+            changed = true;
+        }
+        if !s.renames.is_empty() {
+            tx.animated();
+            tx.wake_at(now + f64::from(crate::tokens::motion::TAB_RENAME_S) + 0.08);
+        }
+    }
+    // Let the ghosts go on a later frame than the one that mounted them
+    // (mounted already travelling, an old name would never be seen at
+    // rest), and retire each when its beat ends or its tab closes.
+    {
+        let now = tx.clock();
+        let total = f64::from(crate::tokens::motion::TAB_RENAME_S) + 0.08;
+        s.renames
+            .retain(|g| s.opened.is_open(&g.path) && now - g.born < total);
+        let mut flipped = false;
+        for g in &mut s.renames {
+            if !g.going && now > g.born {
+                g.going = true;
+                flipped = true;
+            }
+        }
+        if flipped {
+            tx.animated();
             changed = true;
         }
     }
@@ -1426,4 +1596,29 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     }
     let screens = crate::screens::poll(s, tx);
     changed || screens || s.pending_jobs > 0 || s.loading > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The section memory's capture rule: a desk's own three views map to
+    /// desk views (and back), and the window-global screens map to
+    /// nothing — they are never remembered onto a desk, so leaving
+    /// Settings by clicking a tab lands on that desk's own view.
+    #[test]
+    fn only_the_desks_own_views_are_remembered() {
+        for (screen, view) in [
+            (Screen::Changes, DeskView::Changes),
+            (Screen::Review, DeskView::Review),
+            (Screen::History, DeskView::History),
+        ] {
+            assert_eq!(screen.desk_view(), Some(view));
+            assert_eq!(screen_of(view), screen);
+        }
+        assert_eq!(Screen::Map.desk_view(), None);
+        assert_eq!(Screen::Operations.desk_view(), None);
+        assert_eq!(Screen::Settings.desk_view(), None);
+        assert_eq!(Screen::VIEWS.len(), 3);
+    }
 }

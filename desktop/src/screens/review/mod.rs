@@ -310,6 +310,28 @@ impl Model {
         self.reduced_motion.get()
     }
 
+    /// Reduce Motion as the last view recorded it, for the shell's own
+    /// motion decisions (a desk tab's rename roll).
+    pub fn is_reduced_motion(&self) -> bool {
+        self.motion_reduced()
+    }
+
+    /// The grouping the rail is on.
+    pub fn by(&self) -> By {
+        self.by
+    }
+
+    /// Restores a remembered grouping (the desk section memory): before
+    /// the first load it only sets the field the rebuild will read;
+    /// loaded, it regroups like the rail's own switcher.
+    pub fn set_by(&mut self, by: By) {
+        if self.loaded {
+            self.group_by(by);
+        } else {
+            self.by = by;
+        }
+    }
+
     /// The leaving card, while the group it left is still the one shown.
     /// Selection changes land it first (see the handlers), so this is the
     /// belt to that brace.

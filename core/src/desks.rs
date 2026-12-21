@@ -9,7 +9,50 @@
 use std::cmp::Reverse;
 
 use crate::refs::{Branch, RemoteBranch, Target};
+use crate::review::By;
 use crate::worktrees::Worktree;
+
+/// One of a desk's three views — the segmented control a desk's screens
+/// sit under. Window-global screens are not desks' business and have no
+/// word here: a desk is never remembered onto one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeskView {
+    #[default]
+    Changes,
+    Review,
+    History,
+}
+
+impl DeskView {
+    /// The word the desks file spells this view with.
+    pub fn code(self) -> &'static str {
+        match self {
+            DeskView::Changes => "changes",
+            DeskView::Review => "review",
+            DeskView::History => "history",
+        }
+    }
+
+    /// The view a desks-file word names, or `None` for a word this build
+    /// does not know.
+    pub fn from_code(code: &[u8]) -> Option<DeskView> {
+        Some(match code {
+            b"changes" => DeskView::Changes,
+            b"review" => DeskView::Review,
+            b"history" => DeskView::History,
+            _ => return None,
+        })
+    }
+}
+
+/// Where a desk was left: its view, and inside Review the grouping its
+/// rail was on. The default — Changes by Kind — is what a desk with no
+/// remembered section opens on, and the absence of a stored section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeskSection {
+    pub view: DeskView,
+    pub group: By,
+}
 
 /// The worktrees the user opened as tabs, in the order opened, plus the HEAD
 /// each worktree had when the user last looked at it.
@@ -17,6 +60,7 @@ use crate::worktrees::Worktree;
 pub struct Opened {
     tabs: Vec<Vec<u8>>,
     seen: Vec<(Vec<u8>, String)>,
+    sections: Vec<(Vec<u8>, DeskSection)>,
 }
 
 impl Opened {
@@ -47,6 +91,34 @@ impl Opened {
                 } else {
                     opened.seen.push((path.to_vec(), sha));
                 }
+            } else if let Some(rest) = line.strip_prefix(b"section\t") {
+                // `section\t<view>\t<group>\t<path>`: the path is last, as
+                // with `seen`, so a tab inside it is harmless. A word this
+                // build does not know — a newer file's view or grouping —
+                // skips the line: that desk reads as the default section.
+                let Some(vtab) = rest.iter().position(|&b| b == b'\t') else {
+                    continue;
+                };
+                let (view_code, rest) = rest.split_at(vtab);
+                let Some(gtab) = rest[1..].iter().position(|&b| b == b'\t') else {
+                    continue;
+                };
+                let (group_code, path_with_tab) = rest[1..].split_at(gtab);
+                let path = &path_with_tab[1..];
+                if path.is_empty() {
+                    continue;
+                }
+                let (Some(view), Some(group)) =
+                    (DeskView::from_code(view_code), By::from_code(group_code))
+                else {
+                    continue;
+                };
+                let section = DeskSection { view, group };
+                if let Some(entry) = opened.sections.iter_mut().find(|(p, _)| p == path) {
+                    entry.1 = section;
+                } else {
+                    opened.sections.push((path.to_vec(), section));
+                }
             }
         }
         opened
@@ -68,7 +140,53 @@ impl Opened {
             out.extend_from_slice(path);
             out.push(b'\n');
         }
+        for (path, section) in &self.sections {
+            out.extend_from_slice(b"section\t");
+            out.extend_from_slice(section.view.code().as_bytes());
+            out.push(b'\t');
+            out.extend_from_slice(section.group.code().as_bytes());
+            out.push(b'\t');
+            out.extend_from_slice(path);
+            out.push(b'\n');
+        }
         out
+    }
+
+    /// The section `path` was left on, or the default — Changes by Kind —
+    /// when nothing was remembered for it.
+    pub fn section(&self, path: &[u8]) -> DeskSection {
+        self.sections
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or(DeskSection::default(), |(_, s)| *s)
+    }
+
+    /// Remembers `path`'s section. The default section stores nothing —
+    /// its absence already reads as the default — so leaving a desk on
+    /// Changes by Kind forgets an older memory instead of writing one.
+    /// True when the stored state changed.
+    pub fn set_section(&mut self, path: &[u8], section: DeskSection) -> bool {
+        let at = self.sections.iter().position(|(p, _)| p == path);
+        if section == DeskSection::default() {
+            return match at {
+                Some(at) => {
+                    self.sections.remove(at);
+                    true
+                }
+                None => false,
+            };
+        }
+        match at {
+            Some(at) if self.sections[at].1 == section => false,
+            Some(at) => {
+                self.sections[at].1 = section;
+                true
+            }
+            None => {
+                self.sections.push((path.to_vec(), section));
+                true
+            }
+        }
     }
 
     /// The open tab paths, in the order the tabs were opened.
@@ -125,6 +243,7 @@ impl Opened {
         let exists = |path: &[u8]| worktrees.iter().any(|w| w.path == path);
         self.tabs.retain(|p| exists(p));
         self.seen.retain(|(p, _)| exists(p));
+        self.sections.retain(|(p, _)| exists(p));
         if !here.is_empty() && !self.is_open(here) {
             self.tabs.insert(0, here.to_vec());
         }
@@ -468,6 +587,103 @@ mod tests {
         let raw = opened.to_bytes();
         assert_eq!(Opened::parse(&raw), opened);
         assert_eq!(Opened::parse(&raw).tabs()[0], b"/repo/a\tb");
+    }
+
+    #[test]
+    fn sections_round_trip_per_desk_and_default_is_absent() {
+        let mut opened = Opened::default();
+        // Nothing remembered reads as the default section.
+        assert_eq!(opened.section(b"/repo/a"), DeskSection::default());
+        // Each desk remembers its own section, independently.
+        assert!(opened.set_section(
+            b"/repo/a",
+            DeskSection {
+                view: DeskView::Review,
+                group: By::Topic,
+            }
+        ));
+        assert!(opened.set_section(
+            b"/repo/b",
+            DeskSection {
+                view: DeskView::History,
+                group: By::File,
+            }
+        ));
+        assert_eq!(opened.section(b"/repo/a").group, By::Topic);
+        assert_eq!(opened.section(b"/repo/b").view, DeskView::History);
+        // Setting the same section again changes nothing.
+        assert!(!opened.set_section(
+            b"/repo/a",
+            DeskSection {
+                view: DeskView::Review,
+                group: By::Topic,
+            }
+        ));
+        // The bytes carry both, and a path holding a tab survives.
+        let mut opened2 = opened.clone();
+        opened2.set_section(
+            b"/repo/with\ttab",
+            DeskSection {
+                view: DeskView::Review,
+                group: By::Commit,
+            },
+        );
+        let raw = opened2.to_bytes();
+        assert_eq!(Opened::parse(&raw), opened2);
+        assert_eq!(
+            Opened::parse(&raw).section(b"/repo/with\ttab").group,
+            By::Commit
+        );
+        // Back to the default forgets the memory outright.
+        assert!(opened.set_section(b"/repo/a", DeskSection::default()));
+        assert_eq!(opened.section(b"/repo/a"), DeskSection::default());
+        assert!(!opened.set_section(b"/repo/a", DeskSection::default()));
+        assert_eq!(opened.sections.len(), 1);
+    }
+
+    #[test]
+    fn sections_skip_unknown_words_and_old_files_still_load() {
+        // An old file has no section lines at all: sections read default.
+        let old = Opened::parse(b"open\t/repo/a\nseen\tabc\t/repo/a\n");
+        assert_eq!(old.section(b"/repo/a"), DeskSection::default());
+        // Unknown view or grouping words — a newer file's — skip their line
+        // only; malformed section lines likewise.
+        let raw = b"section\treview\ttopic\t/repo/a\nsection\tbogus\tkind\t/repo/b\nsection\thistory\tbogus\t/repo/c\nsection\treview\tkind\nsection\treview\tkind\t\n";
+        let opened = Opened::parse(raw);
+        assert_eq!(
+            opened.section(b"/repo/a"),
+            DeskSection {
+                view: DeskView::Review,
+                group: By::Topic
+            }
+        );
+        assert_eq!(opened.section(b"/repo/b"), DeskSection::default());
+        assert_eq!(opened.section(b"/repo/c"), DeskSection::default());
+        assert_eq!(opened.sections.len(), 1);
+    }
+
+    #[test]
+    fn reconcile_forgets_the_sections_of_gone_worktrees() {
+        let trees = vec![wt("/repo", "111", Some("main"))];
+        let mut opened = Opened::default();
+        opened.set_section(
+            b"/repo",
+            DeskSection {
+                view: DeskView::Review,
+                group: By::File,
+            },
+        );
+        opened.set_section(
+            b"/repo/gone",
+            DeskSection {
+                view: DeskView::History,
+                group: By::Kind,
+            },
+        );
+        opened.reconcile(&trees, b"/repo", false);
+        assert_eq!(opened.sections.len(), 1);
+        assert_eq!(opened.section(b"/repo").view, DeskView::Review);
+        assert_eq!(opened.section(b"/repo/gone"), DeskSection::default());
     }
 
     #[test]
