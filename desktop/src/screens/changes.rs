@@ -303,13 +303,7 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
             s.files.go_to(shown);
             s.show_current_file();
         })
-        .child(
-            ui::words(file.path_text.clone(), t::mono_small(), fg)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .help(file.path_text.clone()),
-        );
+        .child(name_and_dir(&file.path_text, fg));
     match file.section {
         Section::Untracked => r = r.child(ui::tag("new", Tone::Good)),
         Section::Conflicts => r = r.child(ui::tag("conflict", Tone::Bad)),
@@ -323,6 +317,41 @@ fn file_row(s: &State, shown: usize, file: &gitten_app::panes::files::FileEntry)
         r = r.child(ui::muted(format!("{staged}/{total}")).shrink_by(0.0));
     }
     r
+}
+
+/// A file's basename first, its parent directory muted after it. The
+/// directory gives up width first, and gives it up from the start: it
+/// keeps its end (`…/testing/fakes`), the part that tells two folders
+/// apart, rather than a head stub (`modules…`) every file in a package
+/// shares. The basename truncates only once the directory is gone.
+/// Display only: the full path rides on the tooltip.
+fn name_and_dir(path: &str, fg: rune::Color) -> El {
+    let (dir, name) = match path.rsplit_once('/') {
+        Some((dir, name)) => (Some(dir), name),
+        None => (None, path),
+    };
+    let mut group = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center()
+        .help(path.to_string());
+    group = group.child(
+        ui::words(name.to_string(), t::mono_small(), fg)
+            .min_w(0.0)
+            .shrink_by(0.01)
+            .truncate(),
+    );
+    if let Some(dir) = dir {
+        group = group.child(
+            ui::mono_muted(dir.to_string())
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink_by(1.0)
+                .truncate_head(),
+        );
+    }
+    group
 }
 
 /// Whether any file row is showing — the first file row ends the search,

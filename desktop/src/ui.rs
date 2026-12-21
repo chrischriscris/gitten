@@ -68,9 +68,10 @@ pub fn section_row(label: &str, right: impl Into<String>) -> El {
 /// The row itself shrinks (`shrink`, `min_w(0)`): in a card header the path
 /// is the part that gives, never the controls beside it. Inside, the
 /// directory carries the huge shrink factor, so it truncates away before
-/// the name is touched; the name truncates only once the directory is gone
-/// and it alone is wider than the room. The whole path is on hover, for
-/// the times it was cut.
+/// the name is touched, and from its start (`…/test/resources`): its end
+/// is the part that tells folders apart. The name truncates only once the
+/// directory is gone and it alone is wider than the room. The whole path
+/// is on hover, for the times it was cut.
 pub fn path(full: &str) -> El {
     let (dir, name) = path_parts(full);
     row().min_w(0.0).shrink().child(dir).child(name)
@@ -88,7 +89,7 @@ pub fn path_parts(full: &str) -> (El, El) {
     (
         words(dir, t::mono(), t::muted())
             .shrink_by(60000.0)
-            .truncate()
+            .truncate_head()
             .help(full.to_string()),
         words(name, t::mono(), t::text())
             .truncate()
