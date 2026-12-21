@@ -47,7 +47,20 @@ pub fn strip(s: &State) -> El {
     }
     let loaded = s.commits.commits().len();
     strip = strip.child(ui::muted(ui::count(loaded, "commit")));
-    strip.child(ui::spring())
+    strip.child(ui::spring()).child(ui::pane_toggle(
+        &s.history.panes,
+        panes_of,
+        ui::Side::Right,
+        "toggle-commit-detail",
+        "Commit detail",
+        "Toggle commit detail",
+    ))
+}
+
+/// Where this screen's panes live in `State`, for the shared drag and
+/// toggle handlers in [`crate::ui`].
+pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
+    &mut s.history.panes
 }
 
 // ---------------------------------------------------------------- the screen
@@ -67,6 +80,9 @@ pub struct Model {
     focus_pending: bool,
     /// The detail rail's Files section folded away to its heading.
     files_collapsed: bool,
+    /// The commit-detail rail on the right; the commit list is the main
+    /// pane, so there is no left pane to toggle.
+    panes: ui::SidePanes,
 }
 
 impl Default for Model {
@@ -81,6 +97,14 @@ impl Default for Model {
             rows: 30,
             focus_pending: true,
             files_collapsed: false,
+            panes: ui::SidePanes::new(
+                None,
+                Some(ui::side_pane(
+                    t::HISTORY_RAIL_RIGHT_W,
+                    t::HISTORY_RAIL_RIGHT_MIN_W,
+                    t::HISTORY_RAIL_RIGHT_MAX_W,
+                )),
+            ),
         }
     }
 }
@@ -485,12 +509,27 @@ fn detail_rail(s: &State) -> El {
     // The 16 pt inset rides on the scroll content (and the fixed rows),
     // so the viewport spans the rail edge to edge and its bar hugs the
     // pane's border instead of sitting inside the padding.
-    let mut rail = ui::rail("commit-detail", t::RAIL_RIGHT_W, false)
-        .pt(16.0)
-        .pb(16.0)
-        .gap(12.0);
+    let mut rail = ui::rail(
+        "commit-detail",
+        s.history.panes.width(ui::Side::Right),
+        false,
+    )
+    .pt(16.0)
+    .pb(16.0)
+    .gap(12.0);
+    let wrap = |rail: El| {
+        ui::side_slot(
+            &s.history.panes,
+            panes_of,
+            ui::Side::Right,
+            "commit-detail-slot",
+            "commit-detail-grip",
+            "Resize commit detail",
+            rail,
+        )
+    };
     let Some(commit) = s.commits.current() else {
-        return rail.child(el().px(16.0).child(ui::muted("no commits")));
+        return wrap(rail.child(el().px(16.0).child(ui::muted("no commits"))));
     };
     let sha = commit.sha.clone();
     let parents = if commit.parents.is_empty() {
@@ -600,7 +639,7 @@ fn detail_rail(s: &State) -> El {
                 .build()
                 .on_press(|s: &mut State, _tx: &mut Tx| run(s, "commits.cherry-pick")),
         );
-    rail.child(el().w_full().px(16.0).child(actions))
+    wrap(rail.child(el().w_full().px(16.0).child(actions)))
 }
 
 fn file_row(file: &CommitFile) -> El {

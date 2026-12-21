@@ -616,7 +616,7 @@ pub const RADIUS_ROW: f32 = 7.0;
 pub const RADIUS_TAG: f32 = 5.0;
 pub const RADIUS_KEY: f32 = 4.0;
 
-/// The left rail on Changes (files) and Review (groups).
+/// The left rail on Changes (files).
 pub const RAIL_LEFT_W: f32 = 264.0;
 /// The right rail on Changes (draft commits).
 pub const RAIL_RIGHT_W: f32 = 330.0;
@@ -630,6 +630,31 @@ pub const RAIL_RIGHT_MAX_W: f32 = 640.0;
 /// (half over the rail, half over its neighbour), so it costs neither
 /// pane any width.
 pub const RAIL_GRIP_W: f32 = 6.0;
+/// The Review groups rail, and how far it can be dragged (min about
+/// three quarters of the default, max twice it, as on Changes).
+pub const REVIEW_RAIL_LEFT_W: f32 = 286.0;
+pub const REVIEW_RAIL_LEFT_MIN_W: f32 = 215.0;
+pub const REVIEW_RAIL_LEFT_MAX_W: f32 = 572.0;
+/// The Review threads rail, and how far it can be dragged.
+pub const REVIEW_RAIL_RIGHT_W: f32 = 300.0;
+pub const REVIEW_RAIL_RIGHT_MIN_W: f32 = 225.0;
+pub const REVIEW_RAIL_RIGHT_MAX_W: f32 = 600.0;
+/// The History commit-detail rail, and how far it can be dragged.
+pub const HISTORY_RAIL_RIGHT_W: f32 = 330.0;
+pub const HISTORY_RAIL_RIGHT_MIN_W: f32 = 248.0;
+pub const HISTORY_RAIL_RIGHT_MAX_W: f32 = 660.0;
+/// The Map filters rail, and how far it can be dragged.
+pub const MAP_RAIL_LEFT_W: f32 = 220.0;
+pub const MAP_RAIL_LEFT_MIN_W: f32 = 165.0;
+pub const MAP_RAIL_LEFT_MAX_W: f32 = 440.0;
+/// The Map branch-detail rail, and how far it can be dragged.
+pub const MAP_RAIL_RIGHT_W: f32 = 300.0;
+pub const MAP_RAIL_RIGHT_MIN_W: f32 = 225.0;
+pub const MAP_RAIL_RIGHT_MAX_W: f32 = 600.0;
+/// The Operations detail rail, and how far it can be dragged.
+pub const OPERATIONS_RAIL_RIGHT_W: f32 = 360.0;
+pub const OPERATIONS_RAIL_RIGHT_MIN_W: f32 = 270.0;
+pub const OPERATIONS_RAIL_RIGHT_MAX_W: f32 = 720.0;
 /// The Settings screen's section column.
 pub const SETTINGS_NAV_W: f32 = 240.0;
 /// The Settings screen's content column at its widest: title,

@@ -18,8 +18,6 @@ use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button};
 
-const RAIL_LEFT_W: f32 = 220.0;
-const RAIL_RIGHT_W: f32 = 300.0;
 const TRUNK_GAP: f32 = 55.0;
 const LANE_GAP: f32 = 100.0;
 const FORK_OUT: f32 = 30.0;
@@ -93,6 +91,15 @@ pub struct Model {
     pub space_collapsed: bool,
     /// The detail rail's Commits folded away to its heading.
     pub commits_collapsed: bool,
+    /// Both side panes: the filters rail on the left, the branch-detail
+    /// rail on the right.
+    pub panes: ui::SidePanes,
+}
+
+/// Where this screen's panes live in `State`, for the shared drag and
+/// toggle handlers in [`crate::ui`].
+pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
+    &mut s.map.panes
 }
 
 impl Default for Model {
@@ -131,6 +138,18 @@ impl Default for Model {
             show_collapsed: false,
             space_collapsed: false,
             commits_collapsed: false,
+            panes: ui::SidePanes::new(
+                Some(ui::side_pane(
+                    t::MAP_RAIL_LEFT_W,
+                    t::MAP_RAIL_LEFT_MIN_W,
+                    t::MAP_RAIL_LEFT_MAX_W,
+                )),
+                Some(ui::side_pane(
+                    t::MAP_RAIL_RIGHT_W,
+                    t::MAP_RAIL_RIGHT_MIN_W,
+                    t::MAP_RAIL_RIGHT_MAX_W,
+                )),
+            ),
         }
     }
 }
@@ -1048,8 +1067,19 @@ fn filters_rail(s: &State) -> El {
         );
     }
 
+    let wrap = |rail: El| {
+        ui::side_slot(
+            &s.map.panes,
+            panes_of,
+            ui::Side::Left,
+            "map-left-slot",
+            "map-left-grip",
+            "Resize filters",
+            rail,
+        )
+    };
     if s.map.list {
-        return ui::rail("map-left", RAIL_LEFT_W, true).child(list);
+        return wrap(ui::rail("map-left", s.map.panes.width(ui::Side::Left), true).child(list));
     }
     list = list.child(
         row()
@@ -1120,10 +1150,12 @@ fn filters_rail(s: &State) -> El {
             ui::words("Operations", t::caption(), t::accent_text()),
         ));
 
-    ui::rail("map-left", RAIL_LEFT_W, true)
-        .child(list.grow(0.0))
-        .child(ui::spring())
-        .child(el().px(16.0).pb(16.0).w_full().child(hints))
+    wrap(
+        ui::rail("map-left", s.map.panes.width(ui::Side::Left), true)
+            .child(list.grow(0.0))
+            .child(ui::spring())
+            .child(el().px(16.0).pb(16.0).w_full().child(hints)),
+    )
 }
 
 fn pick_space(s: &mut State, i: usize) {
@@ -1306,19 +1338,31 @@ fn zoom_controls(s: &State) -> El {
 }
 
 fn detail_rail(s: &State) -> El {
-    let rail = ui::rail("map-detail", RAIL_RIGHT_W, false);
+    let rail = ui::rail("map-detail", s.map.panes.width(ui::Side::Right), false);
+    let wrap = |rail: El| {
+        ui::side_slot(
+            &s.map.panes,
+            panes_of,
+            ui::Side::Right,
+            "map-detail-slot",
+            "map-detail-grip",
+            "Resize detail",
+            rail,
+        )
+    };
     let Some(data) = &s.map.data else {
-        return rail.px(16.0).py(16.0).child(ui::muted("loading"));
+        return wrap(rail.px(16.0).py(16.0).child(ui::muted("loading")));
     };
     let selected = s.map.selected.as_deref();
     let trunk_selected = selected.is_some_and(|n| n == data.trunk.name);
     let branch = selected.and_then(|name| data.branch(name).map(|(_, b)| b));
 
     if !trunk_selected && branch.is_none() {
-        return rail
-            .px(16.0)
-            .py(16.0)
-            .child(ui::muted("no branch selected"));
+        return wrap(
+            rail.px(16.0)
+                .py(16.0)
+                .child(ui::muted("no branch selected")),
+        );
     }
 
     let stale_selected = branch.is_some_and(|b| b.stale);
@@ -1484,10 +1528,12 @@ fn detail_rail(s: &State) -> El {
                 .child(ui::section("Commits")),
         );
     if s.map.commits_collapsed {
-        rail.child(el().w_full().pt(18.0).child(actions))
+        wrap(rail.child(el().w_full().pt(18.0).child(actions)))
     } else {
-        rail.child(el().w_full().pt(8.0).child(commit_list))
-            .child(el().w_full().pt(18.0).child(actions))
+        wrap(
+            rail.child(el().w_full().pt(8.0).child(commit_list))
+                .child(el().w_full().pt(18.0).child(actions)),
+        )
     }
 }
 
@@ -1512,12 +1558,23 @@ pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 fn toolbar(s: &State) -> El {
+    // Map has no shell strip, so its toolbar carries the pane toggles at
+    // its two ends: filters ahead of the view segmented, detail at the
+    // far right.
     let mut bar = row()
         .w_full()
         .px(12.)
         .py(6.)
         .gap(12.)
         .items_center()
+        .child(ui::pane_toggle(
+            &s.map.panes,
+            panes_of,
+            ui::Side::Left,
+            "toggle-map-left",
+            "Filters",
+            "Toggle filters",
+        ))
         .child(ui::segmented(
             "map-view",
             &["Map", "List"],
@@ -1539,7 +1596,14 @@ fn toolbar(s: &State) -> El {
             },
         ))
     }
-    bar
+    bar.child(ui::spring()).child(ui::pane_toggle(
+        &s.map.panes,
+        panes_of,
+        ui::Side::Right,
+        "toggle-map-detail",
+        "Detail",
+        "Toggle detail",
+    ))
 }
 fn cell(e: El, i: usize) -> El {
     if i == 1 {

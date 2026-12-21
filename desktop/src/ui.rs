@@ -761,19 +761,6 @@ impl SidePanes {
         pane.toggle();
         true
     }
-
-    /// The motion a main pane's frame follows while a rail beside it
-    /// moves: the rail spring on a toggle, so the room a closing rail
-    /// frees is widened into gradually, and instant under a drag, where
-    /// the width is written frame by frame and must be the width on
-    /// screen.
-    pub fn frame_anim(&self) -> Anim {
-        if self.grip_held.is_some() {
-            Anim::INSTANT
-        } else {
-            t::motion::RAIL.into()
-        }
-    }
 }
 
 /// The ⌘B and ⌥⌘B chords as command names. The key is read as the press

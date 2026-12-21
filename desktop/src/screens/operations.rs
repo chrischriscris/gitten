@@ -37,6 +37,15 @@ pub struct Model {
     restore_collapsed: bool,
     /// The Runs section folded away to its heading.
     runs_collapsed: bool,
+    /// The detail rail on the right; the table is the main pane, so
+    /// there is no left pane to toggle.
+    panes: ui::SidePanes,
+}
+
+/// Where this screen's panes live in `State`, for the shared drag and
+/// toggle handlers in [`crate::ui`].
+pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
+    &mut s.operations.panes
 }
 
 impl Default for Model {
@@ -53,6 +62,14 @@ impl Default for Model {
             query: TextEdit::new(""),
             restore_collapsed: false,
             runs_collapsed: false,
+            panes: ui::SidePanes::new(
+                None,
+                Some(ui::side_pane(
+                    t::OPERATIONS_RAIL_RIGHT_W,
+                    t::OPERATIONS_RAIL_RIGHT_MIN_W,
+                    t::OPERATIONS_RAIL_RIGHT_MAX_W,
+                )),
+            ),
         }
     }
 }
@@ -200,6 +217,16 @@ fn header(s: &State, n: usize) -> El {
         .child(ui::muted(ui::count(n, "operation")))
         .child(ui::spring())
         .child(search)
+        // Operations has no shell strip and no left rail, so its header
+        // carries the one toggle, at the far right.
+        .child(ui::pane_toggle(
+            &s.operations.panes,
+            panes_of,
+            ui::Side::Right,
+            "toggle-op-rail",
+            "Operation detail",
+            "Toggle operation detail",
+        ))
 }
 
 fn table(s: &State, visible: &[usize]) -> El {
@@ -376,12 +403,23 @@ fn footer(s: &State) -> El {
 fn detail_rail(s: &State, visible: &[usize]) -> El {
     let at = s.operations.selected.min(visible.len().saturating_sub(1));
     let selected = visible.get(at).and_then(|&i| s.operations.log.row(i));
-    let rail = ui::rail("op-rail", 360.0, false)
+    let rail = ui::rail("op-rail", s.operations.panes.width(ui::Side::Right), false)
         .px(16.0)
         .py(16.0)
         .gap(14.0);
+    let wrap = |rail: El| {
+        ui::side_slot(
+            &s.operations.panes,
+            panes_of,
+            ui::Side::Right,
+            "op-rail-slot",
+            "op-rail-grip",
+            "Resize operation detail",
+            rail,
+        )
+    };
     let Some(entry) = selected else {
-        return rail.child(ui::muted("no operation selected"));
+        return wrap(rail.child(ui::muted("no operation selected")));
     };
     let old = entry
         .old
@@ -505,17 +543,19 @@ fn detail_rail(s: &State, visible: &[usize]) -> El {
         .build()
         .w_full()
         .h(34.0);
-    rail.child(head)
-        .child(facts)
-        .child(restore_group)
-        .child(runs)
-        .child(ui::spring())
-        .child(ui::words(
-            "Restore: logged as a new operation",
-            t::caption(),
-            t::muted(),
-        ))
-        .child(restore)
+    wrap(
+        rail.child(head)
+            .child(facts)
+            .child(restore_group)
+            .child(runs)
+            .child(ui::spring())
+            .child(ui::words(
+                "Restore: logged as a new operation",
+                t::caption(),
+                t::muted(),
+            ))
+            .child(restore),
+    )
 }
 
 /// `HH:MM` today, `Dec 18` before, `—` when the reader had no date.
