@@ -11,6 +11,7 @@
 mod desks;
 mod diff;
 mod keys;
+mod pill;
 mod screens;
 mod session;
 mod shell;

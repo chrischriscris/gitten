@@ -549,20 +549,27 @@ pub mod motion {
     /// A popover opening out of its button, and closing back into it.
     pub const OPEN: Spring = m::MORPH;
     pub const CLOSE: Spring = m::MORPH_EXIT;
-    /// A desk tab's close button opening on hover and closing on leave.
-    pub const TAB_CLOSE: Spring = m::SNAP;
-    /// The desk pill travelling between tabs: not a rigid slide but a
-    /// stretch. The leading edge (in the direction of travel) runs on
-    /// this stiff spring and arrives first; the trailing edge lags on
-    /// `TAB_PILL_TRAIL`, so mid-flight the pill spans from the old tab
-    /// toward the new one, then settles at the new tab's size with no
-    /// overshoot worth seeing. Rune swaps the pair by direction, so one
-    /// setting serves both ways. Desk tabs only: the segmented controls
-    /// keep `SLIDE`.
-    pub const TAB_PILL_LEAD: Spring = Spring::new(0.18, 0.0);
-    /// The desk pill's trailing edge on the same flight: softer and
-    /// slower than `TAB_PILL_LEAD`, which is what makes the stretch.
-    pub const TAB_PILL_TRAIL: Spring = Spring::new(0.3, 0.0);
+    /// A desk tab's own colours changing with the selection or the pointer:
+    /// its close button fading in and out, its name brightening. About four
+    /// fifths done in 150 ms with a soft tail, on the pill's beat.
+    pub const TAB_FADE: Spring = Spring::new(0.25, 0.0);
+    /// The desk pill travelling between tabs (`pill.rs`): each edge runs on
+    /// a fast and a slow spring and is drawn at the one further out, so the
+    /// leading edge arrives first (about 320 ms) and the trailing edge
+    /// catches up (about 400 ms). Response and damping are fitted to a
+    /// 60 fps recording of the pill this one copies. Desk tabs only: the
+    /// segmented controls keep `SLIDE`.
+    pub const TAB_PILL_LEAD: Spring = Spring::from_response(0.295, 1.0);
+    /// The slow one: what makes the stretch.
+    pub const TAB_PILL_TRAIL: Spring = Spring::from_response(0.44, 0.87);
+    /// How long after the press a resting pill's edges set off, the leading
+    /// one half a frame and the trailing one a frame and a quarter, as the
+    /// recording's do.
+    pub const TAB_PILL_DELAY: f32 = 1.0 / 120.0;
+    pub const TAB_PILL_TRAIL_DELAY: f32 = 1.0 / 48.0;
+    /// The most one frame may advance the pill: a switch that stalls a frame
+    /// slows the flight instead of jumping it.
+    pub const TAB_PILL_MAX_STEP: f32 = 1.0 / 30.0;
     /// A desk tab's name rolling to the branch a checkout landed on: the
     /// old name slides up and fades while the new one rises from below,
     /// one short ease-out beat — the travel family of `SWITCH_*` below,
@@ -575,7 +582,7 @@ pub mod motion {
     pub const TAB_RENAME_OPACITY: Curve = Curve::tween(TAB_RENAME_S, Easing::LINEAR);
     /// How far a press shrinks a small square control about its centre.
     pub const PRESS_SCALE: f32 = 0.94;
-    /// The same for a wide one, a tab or a field: the same give in points
+    /// The same for a wide one, a field: the same give in points
     /// reads as a lurch across 180 of them.
     pub const PRESS_SCALE_WIDE: f32 = 0.98;
     /// A press going down: pointer-tied, barely a spring, so the control
@@ -670,6 +677,11 @@ pub const TAB_H: f32 = 30.0;
 /// A desk tab's close button, and the gap before it at rest and open alike.
 pub const TAB_CLOSE_W: f32 = 16.0;
 pub const TAB_CLOSE_GAP: f32 = 7.0;
+/// A desk tab's right padding when it has a close button, whose glyph sits
+/// inside its own box and so needs less.
+pub const TAB_CLOSE_PAD: f32 = 8.0;
+/// The desk pill's corner at rest, and the tab's: a third of `TAB_H`.
+pub const TAB_PILL_RADIUS: f32 = 10.0;
 /// Where a desk tab's name starts, from the tab's left edge: its padding
 /// (12) plus the kind dot (7) plus the gap after it — the x a leaving
 /// name is drawn at while it rolls away.

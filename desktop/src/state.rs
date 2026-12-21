@@ -274,6 +274,12 @@ pub struct State {
     /// would never be seen at rest), and the ghost leaves when its beat
     /// ends.
     pub renames: Vec<DeskRename>,
+    /// The selected tab's pill in flight.
+    pub tab_pill: crate::pill::TabPill,
+    /// Each desk's changed-file count as its files pane last read it, so a
+    /// tab keeps its width once this window leaves it. The strip's own:
+    /// the picker's survey stays as the survey wrote it.
+    desk_counts: std::collections::HashMap<Vec<u8>, usize>,
     desk_survey_rx: Option<Receiver<(u64, Vec<Entry>)>>,
     desk_survey_id: u64,
     desk_survey_pending: bool,
@@ -456,6 +462,8 @@ impl State {
             pending_open_path: None,
             hovered_desk: None,
             renames: Vec::new(),
+            tab_pill: Default::default(),
+            desk_counts: Default::default(),
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
@@ -845,6 +853,42 @@ impl State {
     fn save_desks(&self) {
         if let Some(file) = &self.desks_file {
             gitten_app::desks::save(file, &self.opened);
+        }
+    }
+
+    /// How many files `desk` has changed: the files pane's answer on this
+    /// window's desk once its list has landed, else what the pane last
+    /// said there, else the picker's survey.
+    pub fn desk_changed(&self, desk: &Desk) -> Option<usize> {
+        if desk.here && self.files_read() {
+            return Some(self.files.changed());
+        }
+        self.desk_counts.get(&desk.raw_path).copied().or_else(|| {
+            self.desk_entries
+                .iter()
+                .find(|e| e.path == desk.raw_path)
+                .and_then(|e| e.dirty)
+        })
+    }
+
+    fn files_read(&self) -> bool {
+        self.files.is_clean() || self.files.total_files() > 0
+    }
+
+    /// Every poll: a lookup, and an allocation only for a desk not seen.
+    fn remember_changed(&mut self) {
+        if !self.files_read() {
+            return;
+        }
+        let Some(desk) = self.desks.iter().find(|d| d.here) else {
+            return;
+        };
+        let changed = self.files.changed();
+        match self.desk_counts.get_mut(&desk.raw_path) {
+            Some(count) => *count = changed,
+            None => {
+                self.desk_counts.insert(desk.raw_path.clone(), changed);
+            }
         }
     }
 
@@ -1470,6 +1514,8 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // The desk keeps its section current as it is left, so a switch (or a
     // relaunch) finds it remembered. Saves only on a change.
     s.remember_section();
+    // Moves through `Live` offsets, which wake the next frame themselves.
+    s.tab_pill.tick(tx.clock());
     let mut changed = false;
     while let Some(event) = s.runner.try_next() {
         if let JobEvent::Finished {
@@ -1620,6 +1666,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     if changed && s.diff.is_none() {
         s.show_current_file();
     }
+    s.remember_changed();
     let screens = crate::screens::poll(s, tx);
     if s.hold_loading && s.reads.load(std::sync::atomic::Ordering::Relaxed) > 0 {
         std::thread::sleep(std::time::Duration::from_millis(4));
