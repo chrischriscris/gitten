@@ -306,7 +306,12 @@ fn titlebar(s: &State, leading: f32) -> El {
 /// The strip under the title bar, opened with the view switch: a screen
 /// chains its own items onto it. `ai` tints it for an agent's desk.
 pub fn strip(s: &State, ai: bool) -> El {
-    row()
+    strip_led(s, ai, None)
+}
+
+/// The strip, with an optional control set ahead of the view switch.
+pub fn strip_led(s: &State, ai: bool, lead: Option<El>) -> El {
+    let strip = row()
         .key("strip")
         .w_full()
         .h(t::STRIP_H)
@@ -317,8 +322,12 @@ pub fn strip(s: &State, ai: bool) -> El {
         .border_sides(
             [0.0, 0.0, 1.0, 0.0],
             if ai { t::ai_line() } else { t::line() },
-        )
-        .child(view_switch(s))
+        );
+    let strip = match lead {
+        Some(lead) => strip.child(lead),
+        None => strip,
+    };
+    strip.child(view_switch(s))
 }
 
 /// The Changes / Review / History switch at the head of a desk's strip.

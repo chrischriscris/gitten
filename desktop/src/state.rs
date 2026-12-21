@@ -97,6 +97,16 @@ pub enum Popover {
     Desks,
 }
 
+/// The sides a failed read can mean the file list is stale: the rows of
+/// Changes are these three. A commit or a stash names content git keeps, so
+/// a failure there is not the list's doing.
+fn is_working_tree(source: &DiffSource) -> bool {
+    matches!(
+        source,
+        DiffSource::Untracked { .. } | DiffSource::Unstaged { .. } | DiffSource::Staged { .. }
+    )
+}
+
 /// The diff the main pane of Changes shows: the selected file's side.
 pub struct ShownDiff {
     /// What it is a diff of, for staleness: a reload for another file that
@@ -185,6 +195,13 @@ pub struct State {
     pub changes: crate::screens::changes::Model,
     /// One line of feedback: a finished write, a refusal, a question.
     pub notice: Option<String>,
+    /// The working-tree side whose failed read already asked for one file
+    /// list refresh. `land` owns the diff reads and their failures, and the
+    /// shown diff is `State`'s, so this lives here rather than in a screen's
+    /// `Model`. It stops a file that stays listed and unreadable (a broken
+    /// symlink, say) from looping list → select → fail → list; a good read
+    /// of the same side clears it.
+    refreshed_for: Option<DiffSource>,
 
     pub clipboard: CherryClipboard,
     pub rebase_base: Option<SelectedCommit>,
@@ -322,6 +339,7 @@ impl State {
             settings: Default::default(),
             changes: Default::default(),
             notice: None,
+            refreshed_for: None,
             clipboard: CherryClipboard::new(),
             rebase_base: None,
             arm: None,
@@ -430,6 +448,16 @@ impl State {
             Ok(loaded) => loaded,
             Err(error) => {
                 self.notice = Some(error);
+                // A working-tree file that vanished since the list was read:
+                // the list is stale, so read it once. The guard makes a
+                // second failure on the same side leave the row alone.
+                if let Reload::Diff { source } = &reload
+                    && is_working_tree(source)
+                    && self.refreshed_for.as_ref() != Some(source)
+                {
+                    self.refreshed_for = Some(source.clone());
+                    self.reload(vec![Reload::Files { hunk_counts: true }]);
+                }
                 return;
             }
         };
@@ -491,6 +519,9 @@ impl State {
             Reloaded::Commits { prepared, .. } => self.commits.replace_prepared(prepared),
             Reloaded::Diff { label, files } => {
                 if let Reload::Diff { source } = reload {
+                    if self.refreshed_for.as_ref() == Some(&source) {
+                        self.refreshed_for = None;
+                    }
                     let painted = prepared
                         .map(|p| crate::diff::paint(&p, &self.host, self.changes.width))
                         .unwrap_or_default();
@@ -575,6 +606,10 @@ impl State {
         // the pill and the tabs to their places mid-slide.
         self.animate_files = true;
         self.diff = None;
+        // The stale-list guard names a side of the old desk's list; on the
+        // new desk the same relative path is another file, and its first
+        // failed read there earns its one refresh like any other.
+        self.refreshed_for = None;
         self.head = None;
         self.local.clear();
         self.stashes.clear();

@@ -8,7 +8,11 @@
 //! segments need a press handler.
 
 use rune::tok::TextStyle;
-use rune::{Color, El, Icon, Transition, Tx, col, el, icon, row, text};
+use rune::{
+    Anim, Color, Cursor, Drag, El, Icon, KeyEvent, Phase, Transition, Tx, col, el, icon, row, text,
+};
+use rune_kit_core::PaneState;
+use rune_kit_core::shell::{INSPECTOR, SIDEBAR};
 
 use crate::state::State;
 use crate::tokens as t;
@@ -68,9 +72,10 @@ pub fn section_row(label: &str, right: impl Into<String>) -> El {
 /// The row itself shrinks (`shrink`, `min_w(0)`): in a card header the path
 /// is the part that gives, never the controls beside it. Inside, the
 /// directory carries the huge shrink factor, so it truncates away before
-/// the name is touched; the name truncates only once the directory is gone
-/// and it alone is wider than the room. The whole path is on hover, for
-/// the times it was cut.
+/// the name is touched, and from its start (`…/test/resources`): its end
+/// is the part that tells folders apart. The name truncates only once the
+/// directory is gone and it alone is wider than the room. The whole path
+/// is on hover, for the times it was cut.
 pub fn path(full: &str) -> El {
     let (dir, name) = path_parts(full);
     row().min_w(0.0).shrink().child(dir).child(name)
@@ -88,7 +93,7 @@ pub fn path_parts(full: &str) -> (El, El) {
     (
         words(dir, t::mono(), t::muted())
             .shrink_by(60000.0)
-            .truncate()
+            .truncate_head()
             .help(full.to_string()),
         words(name, t::mono(), t::text())
             .truncate()
@@ -609,6 +614,268 @@ fn hex_well_line() -> Color {
 }
 
 // ------------------------------------------------------------- containers
+
+/// A resizable rail's grip, on its inner edge. Its parent is the slot the
+/// rail sits in ([`pane_slot`], or a plain [`rail`] for a rail that only
+/// learns to resize): the grip pins to that parent's inner edge and
+/// overhangs it by half its width, raised so the overhanging half takes
+/// the pointer before the pane beside it. The caller answers the drag
+/// (`data` holds the width it started from, `dx` the pointer's travel),
+/// names the key and the label, and decides when the grip is mounted at
+/// all — while its rail is open, and while a drag holds it.
+pub fn rail_grip(
+    key: &str,
+    label: &str,
+    left: bool,
+    drag: impl Fn(&mut State, &mut Drag, &mut Tx) + 'static,
+) -> El {
+    let half = t::RAIL_GRIP_W / 2.0;
+    let grip = el()
+        .key(key.to_string())
+        .label(label.to_string())
+        .w(t::RAIL_GRIP_W)
+        .cursor(Cursor::ResizeEw)
+        .hover_fill(t::rail_grip_hover())
+        .raise()
+        .on_drag(drag);
+    if left {
+        grip.pin(None, Some(0.0), Some(-half), Some(0.0))
+    } else {
+        grip.pin(Some(-half), Some(0.0), None, Some(0.0))
+    }
+}
+
+/// The slot a resizable rail sits in: always mounted, `shown_w` wide (0
+/// while its pane is closed). The slot's own width never animates, so the
+/// main pane beside it lays out once, at its final width, and never sits
+/// under a moving edge or beside a gap. The motion is the rail's alone:
+/// `body` is the rail at its full width, pinned to the slot's *inner*
+/// edge and moving on `anim`, so on a toggle it slides out past the
+/// window edge or back in, content and border together, like a drawer.
+/// The slot paints over its siblings so the sliding rail covers the main
+/// pane rather than passing under it. A grip ([`rail_grip`]) is a second
+/// child of the returned slot.
+pub fn pane_slot(key: &str, shown_w: f32, left: bool, anim: Anim, body: El) -> El {
+    let body = if left {
+        body.pin(None, Some(0.0), Some(0.0), Some(0.0))
+    } else {
+        body.pin(Some(0.0), Some(0.0), None, Some(0.0))
+    };
+    el().key(key.to_string())
+        .w(shown_w.max(0.0))
+        .h_full()
+        .paint_order(1)
+        .child(body.frame_motion(anim))
+}
+
+/// Which side of a screen a rail sits on: the sidebar side, answered by
+/// `workspace.toggle-sidebar`, or the inspector side, answered by
+/// `workspace.toggle-inspector`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn left(self) -> bool {
+        matches!(self, Side::Left)
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Side::Left => "workspace.toggle-sidebar",
+            Side::Right => "workspace.toggle-inspector",
+        }
+    }
+}
+
+/// A pane with a default width and the range it can be dragged through,
+/// as one call at the Model that owns it.
+pub fn side_pane(default_w: f32, min_w: f32, max_w: f32) -> PaneState {
+    PaneState::new(default_w).range(min_w, max_w)
+}
+
+/// One screen's side panes: an optional pane per side, and which side's
+/// grip a drag currently holds. Each screen's Model keeps one of these;
+/// the widths and openness in it are the screen's, the rules (clamp,
+/// collapse below half the minimum, double-click reset) are Rune's
+/// `PaneState`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SidePanes {
+    left: Option<PaneState>,
+    right: Option<PaneState>,
+    grip_held: Option<Side>,
+}
+
+/// Where a screen's panes live in `State`, as the drag and toggle handlers
+/// need it: one small function per screen.
+pub type PanesOf = fn(&mut State) -> &mut SidePanes;
+
+impl SidePanes {
+    pub fn new(left: Option<PaneState>, right: Option<PaneState>) -> Self {
+        Self {
+            left,
+            right,
+            grip_held: None,
+        }
+    }
+
+    pub fn pane(&self, side: Side) -> Option<&PaneState> {
+        match side {
+            Side::Left => self.left.as_ref(),
+            Side::Right => self.right.as_ref(),
+        }
+    }
+
+    fn pane_mut(&mut self, side: Side) -> Option<&mut PaneState> {
+        match side {
+            Side::Left => self.left.as_mut(),
+            Side::Right => self.right.as_mut(),
+        }
+    }
+
+    /// The width a rail of this side is built at; 0 for a side the screen
+    /// has no pane on, which no caller builds a rail for.
+    pub fn width(&self, side: Side) -> f32 {
+        self.pane(side).map_or(0.0, PaneState::width)
+    }
+
+    pub fn is_open(&self, side: Side) -> bool {
+        self.pane(side).is_some_and(PaneState::is_open)
+    }
+
+    /// The screen's answer to the workspace pane commands, by shared
+    /// name. The width a pane was dragged to survives a close. A side
+    /// the screen has no pane on answers false, so the chord falls
+    /// through instead of swallowing the key.
+    pub fn toggle(&mut self, name: &str) -> bool {
+        let side = match name {
+            "workspace.toggle-sidebar" => Side::Left,
+            "workspace.toggle-inspector" => Side::Right,
+            _ => return false,
+        };
+        let Some(pane) = self.pane_mut(side) else {
+            return false;
+        };
+        pane.toggle();
+        true
+    }
+}
+
+/// The ⌘B and ⌥⌘B chords as command names. The key is read as the press
+/// types it without ⌥ (`Tx::key_base`), because Option changes the character.
+pub fn pane_chord(ev: &KeyEvent, tx: &Tx) -> Option<&'static str> {
+    if !ev.mods.cmd || ev.mods.ctrl || ev.mods.shift {
+        return None;
+    }
+    if !(ev.is_command('b') || tx.key_base() == Some('b')) {
+        return None;
+    }
+    Some(if ev.mods.alt {
+        Side::Right.command()
+    } else {
+        Side::Left.command()
+    })
+}
+
+/// A strip toggle for one side's pane: the sidebar or inspector glyph,
+/// lit while the pane shows, answering the side's workspace command.
+/// `key`, `help` and `label` are the screen's own names for its rail.
+pub fn pane_toggle(
+    panes: &SidePanes,
+    panes_of: PanesOf,
+    side: Side,
+    key: &str,
+    help: &str,
+    label: &str,
+) -> El {
+    let (glyph, name) = match side {
+        Side::Left => (&SIDEBAR, "workspace.toggle-sidebar"),
+        Side::Right => (&INSPECTOR, "workspace.toggle-inspector"),
+    };
+    let button = icon_button(key, glyph, panes.is_open(side))
+        .help(help)
+        .label(label)
+        .on_press(move |s: &mut State, _tx: &mut Tx| {
+            panes_of(s).toggle(name);
+        });
+    match side {
+        Side::Left => button.help_keys(["⌘B"]),
+        Side::Right => button.help_keys(["⌥", "⌘B"]),
+    }
+}
+
+/// A rail in its slot, with its grip: the slot shows the pane's shown
+/// width, and the grip is mounted while the pane is open and while a
+/// drag holds it — including the stretch of that drag where the pane
+/// has collapsed past half its minimum, so the same gesture can bring
+/// it back. Closed and not held, the slot is a clipped nothing and
+/// leaves the accessibility tree with it. `rail` is built at
+/// [`SidePanes::width`] for this side. A side with no pane has no slot
+/// to sit in, and the rail stands as built.
+pub fn side_slot(
+    panes: &SidePanes,
+    panes_of: PanesOf,
+    side: Side,
+    slot_key: &str,
+    grip_key: &str,
+    grip_label: &str,
+    rail: El,
+) -> El {
+    let Some(pane) = panes.pane(side) else {
+        return rail;
+    };
+    let held = panes.grip_held == Some(side);
+    // The slot's width springs on a toggle and lands at once under a
+    // drag: `held` is this rail's grip under the pointer, and the width
+    // it writes frame by frame must be the width on screen.
+    let anim = if held {
+        Anim::INSTANT
+    } else {
+        t::motion::RAIL.into()
+    };
+    let mut slot = pane_slot(slot_key, pane.shown_width(), side.left(), anim, rail);
+    if pane.is_open() || held {
+        slot = slot.child(side_grip(panes_of, side, grip_key, grip_label));
+    }
+    if !pane.is_open() && !held {
+        slot = slot.a11y_hidden();
+    }
+    slot
+}
+
+/// A pane's grip on its rail's inner edge, answering a drag for the
+/// screen `panes_of` names. A drag sets the width from where it started:
+/// the first phase stores that width in `data`, and the pointer's travel
+/// moves it (left rail: with the pointer; right rail: against it). A
+/// double-click returns the rail to its default width.
+fn side_grip(panes_of: PanesOf, side: Side, key: &str, label: &str) -> El {
+    rail_grip(
+        key,
+        label,
+        side.left(),
+        move |s: &mut State, e: &mut Drag, _tx: &mut Tx| {
+            let panes = panes_of(s);
+            panes.grip_held = match e.phase {
+                Phase::Up => None,
+                _ => Some(side),
+            };
+            let Some(pane) = panes.pane_mut(side) else {
+                return;
+            };
+            if matches!(e.phase, Phase::Down) {
+                if e.clicks >= 2 {
+                    pane.reset_width();
+                }
+                e.data = pane.width();
+                return;
+            }
+            let travel = if side.left() { e.dx } else { -e.dx };
+            pane.drag_to(e.data + travel);
+        },
+    )
+}
 
 /// A side rail: fixed width, its own fill and a border on the inner edge.
 pub fn rail(key: &str, width: f32, left: bool) -> El {

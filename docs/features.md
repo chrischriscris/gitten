@@ -370,8 +370,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `workspace.changes` |  |  | — | — | — | enter the workspace's Changes destination |
 | `workspace.history` |  |  | — | — | — | enter the workspace's History destination |
 | `workspace.preview` |  |  | — | — | — | re-aim the workspace diff at the selected file |
-| `workspace.toggle-sidebar` |  |  | — | — | — | show or hide the workspace's left sidebar |
-| `workspace.toggle-inspector` |  |  | — | — | — | show or hide the Changes inspector |
+| `workspace.toggle-sidebar` |  |  | [ui.rs](../desktop/src/ui.rs) | — | — | show or hide the workspace's left sidebar |
+| `workspace.toggle-inspector` |  |  | [ui.rs](../desktop/src/ui.rs) | — | — | show or hide the Changes inspector |
 | `workspace.toggle-timeline` |  |  | — | — | — | show or hide the History timeline |
 
 ## pane

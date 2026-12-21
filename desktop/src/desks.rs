@@ -13,6 +13,22 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == crate::state::Screen::Map && ev.is_command('f') {
         return crate::screens::map::search_key(s, ev, tx);
     }
+    // ⌘B / ⌥⌘B go to whichever screen is showing: each answers the
+    // shared sidebar/inspector names through its own panes, and a side
+    // a screen has no pane on answers false.
+    if let Some(name) = crate::ui::pane_chord(ev, tx) {
+        let panes_of: Option<crate::ui::PanesOf> = match s.screen {
+            crate::state::Screen::Changes => Some(crate::screens::changes::panes_of),
+            crate::state::Screen::Review => Some(crate::screens::review::panes_of),
+            crate::state::Screen::History => Some(crate::screens::history::panes_of),
+            crate::state::Screen::Map => Some(crate::screens::map::panes_of),
+            crate::state::Screen::Operations => Some(crate::screens::operations::panes_of),
+            crate::state::Screen::Settings => None,
+        };
+        if let Some(panes_of) = panes_of {
+            return panes_of(s).toggle(name);
+        }
+    }
     if ev.mods.shift && ev.is_command('p') {
         use crate::screens::preview;
         preview::start(s, preview::Kind::Push);

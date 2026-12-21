@@ -162,6 +162,11 @@ pub fn accent_key() -> Color {
 pub fn accent_halo() -> Color {
     hex(palette().accent_halo)
 }
+/// A rail's resize grip under the pointer: the accent at a wash, so the
+/// edge being dragged reads without a solid bar over the border.
+pub fn rail_grip_hover() -> Color {
+    accent().alpha(0.3)
+}
 /// A card's border when it is the accent's (the first draft commit).
 pub fn accent_line() -> Color {
     hex(palette().accent_line)
@@ -553,6 +558,13 @@ pub mod motion {
     /// instead of snapping. Rune has no per-element fill curve, so this is
     /// carried by `Tx::color_motion` on the change that flips the state.
     pub const EASE: Spring = m::SETTLE;
+    /// A rail opening or closing: its slot's width changes on this spring
+    /// and the main pane's frame follows on the same one, so the diff
+    /// widens into the room being freed (or narrows ahead of the rail
+    /// arriving) instead of jumping. A width a drag is writing is
+    /// `INSTANT` instead — the rail tracks the pointer exactly, never
+    /// chases it. Under Reduce Motion the spring snaps like the rest.
+    pub const RAIL: Spring = m::REFLOW;
     /// An item gliding sideways when a neighbour arrives, leaves or widens
     /// beside it: a desk tab when a neighbour closes or opens its close
     /// button, a strip fact when a count beside it changes width. It carries
@@ -604,10 +616,45 @@ pub const RADIUS_ROW: f32 = 7.0;
 pub const RADIUS_TAG: f32 = 5.0;
 pub const RADIUS_KEY: f32 = 4.0;
 
-/// The left rail on Changes (files) and Review (groups).
+/// The left rail on Changes (files).
 pub const RAIL_LEFT_W: f32 = 264.0;
 /// The right rail on Changes (draft commits).
 pub const RAIL_RIGHT_W: f32 = 330.0;
+/// How far the Changes files rail can be dragged.
+pub const RAIL_LEFT_MIN_W: f32 = 200.0;
+pub const RAIL_LEFT_MAX_W: f32 = 560.0;
+/// How far the Changes draft rail can be dragged.
+pub const RAIL_RIGHT_MIN_W: f32 = 260.0;
+pub const RAIL_RIGHT_MAX_W: f32 = 640.0;
+/// A rail's resize grip: its hit width, straddling the rail's border
+/// (half over the rail, half over its neighbour), so it costs neither
+/// pane any width.
+pub const RAIL_GRIP_W: f32 = 6.0;
+/// The Review groups rail, and how far it can be dragged (min about
+/// three quarters of the default, max twice it, as on Changes).
+pub const REVIEW_RAIL_LEFT_W: f32 = 286.0;
+pub const REVIEW_RAIL_LEFT_MIN_W: f32 = 215.0;
+pub const REVIEW_RAIL_LEFT_MAX_W: f32 = 572.0;
+/// The Review threads rail, and how far it can be dragged.
+pub const REVIEW_RAIL_RIGHT_W: f32 = 300.0;
+pub const REVIEW_RAIL_RIGHT_MIN_W: f32 = 225.0;
+pub const REVIEW_RAIL_RIGHT_MAX_W: f32 = 600.0;
+/// The History commit-detail rail, and how far it can be dragged.
+pub const HISTORY_RAIL_RIGHT_W: f32 = 330.0;
+pub const HISTORY_RAIL_RIGHT_MIN_W: f32 = 248.0;
+pub const HISTORY_RAIL_RIGHT_MAX_W: f32 = 660.0;
+/// The Map filters rail, and how far it can be dragged.
+pub const MAP_RAIL_LEFT_W: f32 = 220.0;
+pub const MAP_RAIL_LEFT_MIN_W: f32 = 165.0;
+pub const MAP_RAIL_LEFT_MAX_W: f32 = 440.0;
+/// The Map branch-detail rail, and how far it can be dragged.
+pub const MAP_RAIL_RIGHT_W: f32 = 300.0;
+pub const MAP_RAIL_RIGHT_MIN_W: f32 = 225.0;
+pub const MAP_RAIL_RIGHT_MAX_W: f32 = 600.0;
+/// The Operations detail rail, and how far it can be dragged.
+pub const OPERATIONS_RAIL_RIGHT_W: f32 = 360.0;
+pub const OPERATIONS_RAIL_RIGHT_MIN_W: f32 = 270.0;
+pub const OPERATIONS_RAIL_RIGHT_MAX_W: f32 = 720.0;
 /// The Settings screen's section column.
 pub const SETTINGS_NAV_W: f32 = 240.0;
 /// The Settings screen's content column at its widest: title,

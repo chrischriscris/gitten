@@ -35,10 +35,6 @@ use crate::ui::{self, Button, Tone};
 mod notes_ui;
 use notes_ui::painted_lines;
 
-/// The left rail's width on this screen.
-const LEFT_W: f32 = 286.0;
-/// The right rail's width on this screen.
-const RIGHT_W: f32 = 300.0;
 /// The strip's progress bar.
 const BAR_W: f32 = 110.0;
 const BAR_H: f32 = 4.0;
@@ -151,6 +147,9 @@ pub struct Model {
     current: usize,
     /// Moved hunks the person opened with `Show`.
     shown: HashSet<HunkId>,
+    /// Both side panes: the groups rail on the left, the threads rail on
+    /// the right.
+    panes: Panes,
 
     comment: TextEdit,
     target: Target,
@@ -205,6 +204,33 @@ pub struct Model {
     /// still reaches the slide through Rune's own track reduction: the
     /// travel lands at once and its completion lands the card with it.
     reduced_motion: Cell<bool>,
+}
+
+/// The groups rail on the left and the threads rail on the right, at
+/// this screen's sizes. Its own type so `Model` keeps deriving `Default`.
+pub struct Panes(ui::SidePanes);
+
+impl Default for Panes {
+    fn default() -> Self {
+        Self(ui::SidePanes::new(
+            Some(ui::side_pane(
+                t::REVIEW_RAIL_LEFT_W,
+                t::REVIEW_RAIL_LEFT_MIN_W,
+                t::REVIEW_RAIL_LEFT_MAX_W,
+            )),
+            Some(ui::side_pane(
+                t::REVIEW_RAIL_RIGHT_W,
+                t::REVIEW_RAIL_RIGHT_MIN_W,
+                t::REVIEW_RAIL_RIGHT_MAX_W,
+            )),
+        ))
+    }
+}
+
+/// Where this screen's panes live in `State`, for the shared drag and
+/// toggle handlers in [`crate::ui`].
+pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
+    &mut s.review.panes.0
 }
 
 /// Cached card-row tops (see [`Model::row_tops`]): `tops[i]` is where
@@ -1229,7 +1255,15 @@ pub fn strip(s: &State) -> El {
         ui::count(m.commits, "commit"),
         ui::count(m.files.len(), "file")
     );
-    let strip = shell::strip(s, false);
+    let groups_toggle = ui::pane_toggle(
+        &s.review.panes.0,
+        panes_of,
+        ui::Side::Left,
+        "toggle-review-groups",
+        "Groups",
+        "Toggle groups",
+    );
+    let strip = shell::strip_led(s, false, Some(groups_toggle));
     let trigger = if m.candidates.is_empty() || branch(&m.loaded_head).is_none() || m.rx.is_some() {
         ui::muted(format!("into {}", m.base_name()))
     } else {
@@ -1247,6 +1281,14 @@ pub fn strip(s: &State) -> El {
         .child(ui::muted("reviewed"))
         .child(progress(ratio))
         .child(ui::ui(format!("{reviewed} / {}", ui::count(total, "hunk"))).key("review-progress"))
+        .child(ui::pane_toggle(
+            &s.review.panes.0,
+            panes_of,
+            ui::Side::Right,
+            "toggle-review-side",
+            "Threads",
+            "Toggle threads",
+        ))
 }
 
 fn progress(ratio: f32) -> El {
@@ -1590,11 +1632,13 @@ fn left_rail(s: &State) -> El {
         .min_h(0.0)
         .scroll(Default::default())
         .child(list);
-    let mut rail = ui::rail("review-groups", LEFT_W, true).py(12.0).child(
-        el().w_full()
-            .px(10.0)
-            .child(kind_switcher(m, !s.host.topics.is_empty())),
-    );
+    let mut rail = ui::rail("review-groups", m.panes.0.width(ui::Side::Left), true)
+        .py(12.0)
+        .child(
+            el().w_full()
+                .px(10.0)
+                .child(kind_switcher(m, !s.host.topics.is_empty())),
+        );
     let mut content = ui::bar(viewport);
     if m.by == By::Topic {
         let status = col().w_full().px(16.0).py(10.0).gap(8.0);
@@ -1622,8 +1666,18 @@ fn left_rail(s: &State) -> El {
             rail = rail.child(status.child(button("Regenerate")));
         }
     }
-    rail.child(content)
-        .child(el().w_full().px(10.0).child(hints(s)))
+    let rail = rail
+        .child(content)
+        .child(el().w_full().px(10.0).child(hints(s)));
+    ui::side_slot(
+        &s.review.panes.0,
+        panes_of,
+        ui::Side::Left,
+        "review-groups-slot",
+        "review-groups-grip",
+        "Resize groups",
+        rail,
+    )
 }
 
 /// The rail row `i`'s key, read from the flattened cache.
@@ -2621,7 +2675,9 @@ fn range_text(item: &HunkItem) -> Option<String> {
 
 fn right_rail(s: &State) -> El {
     let m = &s.review;
-    let mut rail = ui::rail("review-side", RIGHT_W, false).px(16.0).py(14.0);
+    let mut rail = ui::rail("review-side", m.panes.0.width(ui::Side::Right), false)
+        .px(16.0)
+        .py(14.0);
     rail = rail.child(notes_ui::rail(s));
     rail = rail.child(row().w_full().pb(8.0).child(ui::section("Send to")));
     let mut options = col().w_full().gap(6.0);
@@ -2652,7 +2708,7 @@ fn right_rail(s: &State) -> El {
             "comment"
         )
     );
-    rail.child(
+    let rail = rail.child(
         row().w_full().pt(10.0).child(
             Button::new("review-send", send_label)
                 .primary()
@@ -2661,6 +2717,15 @@ fn right_rail(s: &State) -> El {
                 .w_full()
                 .h(32.0),
         ),
+    );
+    ui::side_slot(
+        &s.review.panes.0,
+        panes_of,
+        ui::Side::Right,
+        "review-side-slot",
+        "review-side-grip",
+        "Resize threads",
+        rail,
     )
 }
 
