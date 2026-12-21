@@ -1020,6 +1020,17 @@ impl Write {
         .announcing(format!("fetched{shown}"))
     }
 
+    /// Fetches one published ref (`src`, a forge's head ref) into the
+    /// local branch `dst`, force-updating it — [`Repo::fetch_refspec`]'s
+    /// job. The band names the branch it lands in.
+    pub fn fetch_refspec(repo: &Handle, remote: Vec<u8>, src: Vec<u8>, dst: Vec<u8>) -> Self {
+        let shown = String::from_utf8_lossy(&dst).into_owned();
+        Self::named(format!("fetch {shown}"), repo, move |r| {
+            r.fetch_refspec(&remote, &src, &dst)
+        })
+        .announcing(format!("fetched {shown}"))
+    }
+
     /// `repo.push`'s verb, aimed: HEAD's branch, sent to the remote its
     /// upstream names. When the branch tracks nothing yet, `origin` stands
     /// in if the repository has one, else its sole remote — a guess among
@@ -1057,6 +1068,41 @@ impl Write {
         })
         // HEAD's branch changes and the branches pane may not be focused —
         // the key lives over a remote row — so this one says what it did.
+        .announcing(format!("checked out {shown} as a tracking branch"))
+    }
+
+    /// Parks the tracked changes with `message`, then checks out the local
+    /// branch `name` — one job, so the park and the checkout cannot be
+    /// separated by another write landing between them. A clean tree
+    /// stashes nothing (`stash_push` on no changes is git's no-op) and
+    /// the checkout follows regardless.
+    pub fn stash_and_checkout(repo: &Handle, name: Vec<u8>, message: Option<String>) -> Self {
+        let shown = String::from_utf8_lossy(&name).into_owned();
+        Self::named(format!("stash and checkout {shown}"), repo, move |r| {
+            park_then(r, message.as_deref(), |r| r.checkout(&name))
+        })
+        .announcing(format!("checked out {shown}"))
+    }
+
+    /// Parks the tracked changes with `message`, then checks out
+    /// `remote/branch` as a tracking branch —
+    /// [`stash_and_checkout`](Self::stash_and_checkout)'s remote half.
+    pub fn stash_and_checkout_tracking(
+        repo: &Handle,
+        remote: Vec<u8>,
+        branch: Vec<u8>,
+        message: Option<String>,
+    ) -> Self {
+        let shown = shown_pair(&remote, &branch);
+        Self::named(
+            format!("stash and checkout {shown} (tracking)"),
+            repo,
+            move |r| {
+                park_then(r, message.as_deref(), |r| {
+                    r.checkout_tracking(&remote, &branch)
+                })
+            },
+        )
         .announcing(format!("checked out {shown} as a tracking branch"))
     }
 
@@ -1274,6 +1320,30 @@ impl Job for Write {
     fn run(self: Box<Self>) -> Result<(), String> {
         let this = *self;
         (this.op)(this.repo.as_ref())
+    }
+}
+
+/// Parks the tracked changes, then runs `then`; when `then` fails, the
+/// parked changes go back where they were, so a refused checkout never
+/// leaves the reader's work in a stash they did not ask for. Whether
+/// anything was parked is read from the stack's length, because a push on
+/// a clean tree parks nothing and still answers index 0 — popping then
+/// would take someone's older stash instead.
+fn park_then(
+    r: &dyn Repo,
+    message: Option<&str>,
+    then: impl FnOnce(&dyn Repo) -> Result<(), String>,
+) -> Result<(), String> {
+    let before = r.stashes()?.len();
+    r.stash_push(message)?;
+    let parked = r.stashes()?.len() > before;
+    match then(r) {
+        Ok(()) => Ok(()),
+        Err(refused) if parked => match r.stash_pop(0) {
+            Ok(()) => Err(format!("{refused} · changes restored")),
+            Err(_) => Err(format!("{refused} · changes in stash@{{0}}")),
+        },
+        Err(refused) => Err(refused),
     }
 }
 

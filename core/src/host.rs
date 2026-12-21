@@ -14,6 +14,7 @@
 use crate::command::{Commands, Keymap};
 use crate::differ::Differs;
 use crate::font::Font;
+use crate::forge::Forges;
 use crate::select::Mousing;
 use crate::syntax::Highlighters;
 use crate::theme::{Theme, Themes};
@@ -130,6 +131,18 @@ pub struct Host {
     pub commit_generate: Vec<String>,
     /// Additional long-lived branches to consider for Review.
     pub review_bases: Vec<String>,
+    /// Where new worktrees are created: `[worktrees] dir` in
+    /// `gitten.toml`, spelled as the file spells it — a leading `~/`
+    /// is expanded by the client layer that makes the directory
+    /// (`gitten_app::desks` knows the home), because core holds the
+    /// setting, not the machine. The default is
+    /// [`crate::desks::DEFAULT_WORKTREES_DIR`].
+    pub worktrees_dir: String,
+    /// The forges this client knows: which hosts' remotes carry pull
+    /// requests, what they are called there, and where their heads can
+    /// be fetched from. A registry like `wrap`'s, because a host, a
+    /// noun and a refspec are text facts core holds without a window.
+    pub forges: Forges,
 }
 
 impl Default for Host {
@@ -170,6 +183,8 @@ impl Host {
                 .map(String::from)
                 .into(),
             chrome_family: String::from("SF Pro Text"),
+            worktrees_dir: crate::desks::DEFAULT_WORKTREES_DIR.into(),
+            forges: Forges::builtin(),
         }
     }
 

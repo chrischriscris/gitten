@@ -276,6 +276,23 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     if let Some(view) = doc.get("view") {
         apply_view(host, view, &mut warn);
     }
+    if let Some(worktrees) = doc.get("worktrees") {
+        if let Some(table) = worktrees.as_table() {
+            for (key, value) in table {
+                match key.as_str() {
+                    "dir" => match value.as_str() {
+                        Some(dir) if !dir.trim().is_empty() => {
+                            host.worktrees_dir = dir.trim().to_string()
+                        }
+                        _ => warn.push("config: worktrees.dir must not be empty".into()),
+                    },
+                    other => warn.push(format!("config: unknown worktrees.{other}")),
+                }
+            }
+        } else {
+            warn.push("config: [worktrees] is not a table".into())
+        }
+    }
     if let Some(mouse) = doc.get("mouse") {
         apply_mouse(host, mouse, &mut warn);
     }
@@ -285,7 +302,15 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     for key in doc.keys() {
         if !matches!(
             key.as_str(),
-            "font" | "theme" | "review" | "commit" | "diff" | "view" | "mouse" | "keys"
+            "font"
+                | "theme"
+                | "review"
+                | "commit"
+                | "diff"
+                | "view"
+                | "mouse"
+                | "keys"
+                | "worktrees"
         ) {
             warn.push(format!("config: unknown section [{key}]"));
         }
@@ -922,6 +947,9 @@ pub fn dump(host: &Host) -> String {
         host.mouse.copy_on_select
     ));
 
+    out.push_str("# Where a new branch's worktree is created, as <dir>/<repo>/<branch>.\n");
+    out.push_str(&format!("[worktrees]\ndir = {:?}\n\n", host.worktrees_dir));
+
     let t = &host.theme;
     out.push_str("# `name` picks one of the registered palettes and everything below is applied\n");
     out.push_str("# on top of it. The result is registered under that name, so a theme edited\n");
@@ -1554,6 +1582,21 @@ mod tests {
         assert!(h.review_bases.is_empty());
         assert!(apply(&mut h, &text).is_empty());
         assert_eq!(h.review_bases, ["release"]);
+    }
+
+    #[test]
+    fn worktrees_dir_round_trips_and_refuses_empty() {
+        let mut h = host();
+        assert_eq!(h.worktrees_dir, "~/.gitten/worktrees");
+        assert!(apply(&mut h, "[worktrees]\ndir='/tmp/wt'").is_empty());
+        assert_eq!(h.worktrees_dir, "/tmp/wt");
+        let text = dump(&h);
+        assert!(text.contains("[worktrees]\ndir = \"/tmp/wt\""), "{text}");
+        assert!(!apply(&mut h, "[worktrees]\ndir='' ").is_empty());
+        assert_eq!(h.worktrees_dir, "/tmp/wt", "an empty dir changes nothing");
+        assert!(apply(&mut h, &text).is_empty());
+        assert_eq!(h.worktrees_dir, "/tmp/wt");
+        assert!(!apply(&mut h, "[worktrees]\nelsewhere='/x'").is_empty());
     }
 
     #[test]

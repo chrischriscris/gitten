@@ -129,6 +129,54 @@ pub fn survey(
     entries
 }
 
+/// Expands the configured worktree root against `home`: `~` and `~/…`
+/// name the home directory, an empty value falls back to
+/// [`gitten_core::desks::DEFAULT_WORKTREES_DIR`], and anything else is
+/// the path as written. Pure over its inputs so the rule is a test
+/// rather than whatever the process environment happened to hold.
+pub fn expand_worktrees_dir(dir: &str, home: Option<&Path>) -> PathBuf {
+    let dir = dir.trim();
+    let dir = if dir.is_empty() {
+        gitten_core::desks::DEFAULT_WORKTREES_DIR
+    } else {
+        dir
+    };
+    if dir == "~" {
+        return home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(dir));
+    }
+    if let Some(rest) = dir.strip_prefix("~/") {
+        if let Some(home) = home {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(dir)
+}
+
+/// The configured root over this process's home directory.
+pub fn worktrees_root(configured: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    expand_worktrees_dir(configured, home.as_deref())
+}
+
+/// Where a new worktree for `branch` of the repository whose main
+/// checkout is `main_path` goes: `<root>/<repo>/<slug>`, the rule
+/// [`gitten_core::desks::worktree_path`] spells, over the expanded
+/// root. `repo` is the main checkout's own directory name.
+pub fn new_worktree_path(configured_dir: &str, main_path: &Path, branch: &str) -> PathBuf {
+    let root = worktrees_root(configured_dir);
+    let repo = main_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    PathBuf::from(gitten_core::desks::worktree_path(
+        &root.to_string_lossy(),
+        &repo,
+        branch,
+    ))
+}
+
 fn branch_name(w: &Worktree) -> String {
     match &w.branch {
         Some(branch) => String::from_utf8_lossy(branch).into_owned(),
@@ -237,6 +285,28 @@ mod tests {
             path: PathBytes::from("b.txt"),
         });
         assert_eq!(changed_files(&status), 2);
+    }
+
+    #[test]
+    fn worktree_roots_expand_tilde_and_fall_back_to_the_default() {
+        let home = Path::new("/home/u");
+        assert_eq!(
+            expand_worktrees_dir("~/.gitten/worktrees", Some(home)),
+            PathBuf::from("/home/u/.gitten/worktrees")
+        );
+        assert_eq!(expand_worktrees_dir("~", Some(home)), home.to_path_buf());
+        assert_eq!(
+            expand_worktrees_dir("", Some(home)),
+            PathBuf::from("/home/u/.gitten/worktrees")
+        );
+        assert_eq!(
+            expand_worktrees_dir("/tmp/wt", Some(home)),
+            PathBuf::from("/tmp/wt")
+        );
+        assert_eq!(
+            new_worktree_path("/tmp/wt", Path::new("/src/my-repo"), "agent/fix"),
+            PathBuf::from("/tmp/wt/my-repo/agent-fix")
+        );
     }
 
     #[test]

@@ -891,6 +891,42 @@ would describe a staging that no longer exists. The keyboard door is
 `files.generate-commit-message` (`ctrl-g` in the files mode, chosen
 because the draft fields hold the keyboard while being typed in).
 
+## 14. A forge
+
+A forge is what a remote's host is called and what it publishes: whether
+it recognises a remote URL, what its pull/merge request links look like,
+the noun for such a request there, and where the request's head can be
+fetched from. The seam is a trait in `core::forge`:
+
+```rust
+pub trait Forge: Send + Sync {
+    fn name(&self) -> &'static str;                 // "GitHub"
+    fn recognizes(&self, url: &str) -> bool;        // ssh and https alike
+    fn repo_of(&self, url: &str) -> Option<(String, String)>;  // owner, repo
+    fn parse_link(&self, link: &str) -> Option<Ref>;            // owner/repo + number
+    fn noun(&self) -> &'static str;                 // "pull request"
+    fn head_ref(&self, number: u32) -> Option<String>;         // None: publishes none
+}
+
+let mut host = Host::new();
+host.forges.register(MyForge);   // beside GitHub, GitLab and Bitbucket
+```
+
+The registry is on `Host` (`host.forges`), and registering under a
+built-in's name replaces it. Matching a picker filter to a request — `#123` against the first recognised remote (`origin` preferred), or a
+pasted link against the remote naming the same owner/repo — is
+`Forges::pull_request` in core, shared by every client; fetching the
+head ref is `fetch_refspec` in `gitten-git`, force-updating it into
+`pr/N`. `repo_of`'s default and the `split_url`/`owner_repo` helpers in
+the module cover the URL spellings every forge shares.
+
+The worked example is the swap test in `core/src/forge.rs`: a Gitea-like
+forge nobody built in registers over a custom host and answers
+`#3` and its `/pulls/N` links like a built-in. Bitbucket is the other
+example that matters: it parses links but its `head_ref` is `None`, so
+its row draws disabled with `no_head_reason` — "Bitbucket publishes no
+pull request refs — open its branch" — instead of failing after a click.
+
 ## What a new seam owes
 
 If you are adding one, match what the existing four do:

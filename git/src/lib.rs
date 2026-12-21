@@ -1638,6 +1638,17 @@ pub trait Repo: Send + Sync {
         Err(unserved("fetching"))
     }
 
+    /// Fetches one refspec source into a local branch, force-updating
+    /// it: `git fetch <remote> +<src>:refs/heads/<dst>`. The source is
+    /// whatever a forge publishes a head at (`refs/pull/N/head` and
+    /// kin); `dst` is a branch name relative to `refs/heads`. Force is
+    /// the point — re-opening fetches the request's current head over
+    /// the last one — and git refuses the fetch itself when `dst` is
+    /// checked out in a worktree, in its own words.
+    fn fetch_refspec(&self, _remote: &[u8], _src: &[u8], _dst: &[u8]) -> Result<()> {
+        Err(unserved("fetching a ref"))
+    }
+
     /// Checks out the remote-tracking ref `remote/branch` as a local branch
     /// that tracks it — `git checkout --track`. The local branch takes the
     /// branch's own name; one already existing comes back refused in git's
@@ -2470,6 +2481,20 @@ impl Repo for Binary {
         let mut held: Vec<Vec<u8>> = Vec::new();
         if let Some(name) = branch {
             refuse_dashes(name)?;
+            // A new branch started from a remote-tracking ref tracks it
+            // explicitly. Git does this by default
+            // (`branch.autoSetupMerge`), but that is a user setting a
+            // reader who asked for `origin/x` in a new worktree should
+            // not have to know about: `--track` against a local base
+            // would track the local branch instead, so it is spelled
+            // only when the base resolves under `refs/remotes/`.
+            if !base.is_empty() {
+                let mut tracking = b"refs/remotes/".to_vec();
+                tracking.extend_from_slice(base);
+                if run_bytes(&self.root, &[b"rev-parse", b"-q", b"--verify", &tracking]).is_ok() {
+                    argv.push(b"--track");
+                }
+            }
             argv.push(b"-b");
             held.push(name.to_vec());
             argv.push(&held[0]);
@@ -3704,6 +3729,21 @@ impl Repo for Binary {
             // should be said, not inherited.
             None => run_bytes(&self.root, &[b"fetch", b"-q", b"--all"]).map(|_| ()),
         }
+    }
+
+    fn fetch_refspec(&self, remote: &[u8], src: &[u8], dst: &[u8]) -> Result<()> {
+        refuse_dashes(remote)?;
+        refuse_dashes(src)?;
+        refuse_dashes(dst)?;
+        // One argv token, `+src:refs/heads/dst`, joined here: the `+`
+        // is the force-update, and the destination is spelled as the
+        // branch the caller named, never as a bare ref a caller could
+        // aim at `HEAD` or a remote-tracking ref instead.
+        let mut spec = b"+".to_vec();
+        spec.extend_from_slice(src);
+        spec.extend_from_slice(b":refs/heads/");
+        spec.extend_from_slice(dst);
+        run_bytes(&self.root, &[b"fetch", b"-q", remote, &spec]).map(|_| ())
     }
 
     fn checkout_tracking(&self, remote: &[u8], branch: &[u8]) -> Result<()> {
@@ -8893,6 +8933,58 @@ mod tests {
         let r = Scratch::new("wt-dash");
         seed(&r);
         let err = r.open().worktree_add(b"-oops", b"main", None).unwrap_err();
+        assert!(err.contains("'-'"), "our refusal, not git's: {err}");
+    }
+
+    #[test]
+    fn worktree_add_from_a_remote_ref_tracks_it_even_without_auto_setup_merge() {
+        let (r, _origin) = upstream_fixture("wt-track");
+        r.git(&["push", "-q", "origin", "main:feature-x"]);
+        r.git(&["fetch", "-q", "origin"]);
+        r.git(&["config", "branch.autoSetupMerge", "false"]);
+        let g = r.open();
+        let wt = worktree_sibling("wt-track-wt");
+        let path = wt.as_os_str().as_encoded_bytes().to_vec();
+        g.worktree_add(&path, b"origin/feature-x", Some(b"feature-x"))
+            .unwrap();
+        let branches = g.branches().unwrap();
+        let made = branches
+            .iter()
+            .find(|b| b.name.as_bytes() == b"feature-x")
+            .expect("the new branch");
+        let up = made.upstream.as_ref().expect("it tracks");
+        assert_eq!(up.remote.as_bytes(), b"origin");
+        assert_eq!(up.branch.as_bytes(), b"feature-x");
+        g.worktree_remove(&path, false).unwrap();
+        let _ = std::fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn fetch_refspec_lands_a_published_head_in_a_local_branch_and_force_updates_it() {
+        let (r, _origin) = upstream_fixture("fetch-refspec");
+        let publish = |r: &Scratch, file: &str| {
+            r.write(file, b"head\n");
+            r.git(&["add", "-A"]);
+            r.git(&["commit", "-qm", "head"]);
+            r.git(&["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+            r.rev_parse("HEAD")
+        };
+        let first = publish(&r, "pr1.txt");
+        let g = r.open();
+        g.fetch_refspec(b"origin", b"refs/pull/7/head", b"pr/7")
+            .unwrap();
+        let got = g.branches().unwrap();
+        assert_eq!(branch(&got, "pr/7").commit, first);
+
+        let second = publish(&r, "pr2.txt");
+        g.fetch_refspec(b"origin", b"refs/pull/7/head", b"pr/7")
+            .unwrap();
+        let got = g.branches().unwrap();
+        assert_eq!(branch(&got, "pr/7").commit, second, "re-open refreshes");
+
+        let err = g
+            .fetch_refspec(b"-oops", b"refs/pull/7/head", b"pr/7")
+            .unwrap_err();
         assert!(err.contains("'-'"), "our refusal, not git's: {err}");
     }
 

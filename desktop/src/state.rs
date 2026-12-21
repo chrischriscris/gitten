@@ -11,16 +11,17 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use gitten_app::act::SelectedCommit;
 use gitten_app::cli::{Source, View};
-use gitten_app::jobs::{Event as JobEvent, Runner, Submitter};
+use gitten_app::jobs::{Event as JobEvent, Job, Runner, Submitter};
 use gitten_app::panes::{branches, commits::Commits, files};
 use gitten_app::refresh::{self, Reload, Reloaded};
+use gitten_app::verbs::Write;
 use gitten_app::{Exit, GitOpener, Opener, Startup};
 use gitten_core::FileDiff;
 use gitten_core::clipboard::CherryClipboard;
-use gitten_core::desks::{Entry, Opened};
+use gitten_core::desks::{BranchRow, Entry, Opened};
 use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
-use gitten_core::refs::{Branch, HeadState, Stash};
+use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, Target};
 use gitten_core::source::DiffSource;
 use gitten_core::worktrees::Worktree;
 use gitten_git::Handle;
@@ -128,6 +129,55 @@ type Landed = (
     Option<gitten_core::prepared::Prepared>,
 );
 
+/// One row of the open desk picker, in the order it draws: worktrees
+/// first, then the branches the filter names. Indices are into
+/// [`State::desk_entries`] and [`State::desk_branch_rows`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeskPickerItem {
+    Desk(usize),
+    Branch(usize),
+    /// The pull request the filter names, when it resolves against a
+    /// recognised forge's remote (`#123` or a pasted link).
+    PullRequest,
+}
+
+/// What happens when a picker write lands: the checkout the window
+/// lands on, or the new worktree it opens. Carried beside the job's
+/// name in [`PendingDeskAction`] because a finished write only reports
+/// its name — the follow-up is the picker's part of the same gesture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeskFollow {
+    /// Switch to the tab at this worktree path (a branch checked out in
+    /// the main checkout).
+    SwitchToPath(Vec<u8>),
+    /// Open the new worktree at this path as a tab and switch to it,
+    /// once the worktree list has caught up with its creation.
+    OpenPath(Vec<u8>),
+    /// A pull request's head just fetched into its local branch: check
+    /// that branch out in the main checkout, or give it the worktree at
+    /// this path (`None` is the checkout spelling).
+    AfterFetch(PullFetchFollow),
+}
+
+/// What a fetched pull request still owes, carried across the fetch job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullFetchFollow {
+    pub local_branch: String,
+    pub main_path: Vec<u8>,
+    pub worktree_path: Option<Vec<u8>>,
+    /// The main checkout was dirty when the fetch was asked for, so the
+    /// checkout parks its work first.
+    pub stash: bool,
+}
+
+/// A write the picker submitted and the follow-up its finish owes.
+#[derive(Clone, Debug)]
+pub struct PendingDeskAction {
+    /// The submitted job's own name, captured before submission.
+    pub job_name: String,
+    pub follow: DeskFollow,
+}
+
 pub struct State {
     pub repo: Handle,
     pub repo_path: PathBuf,
@@ -156,6 +206,23 @@ pub struct State {
     pub desks_fresh_open: Vec<Vec<u8>>,
     /// Worktrees not open with new work: the count bubble on `+`.
     pub desk_badge: usize,
+    /// The branches the picker's filter currently names, computed when
+    /// the filter (or the listings behind it) changes — never on the
+    /// render path.
+    pub desk_branch_rows: Vec<BranchRow>,
+    /// The picker's rows in draw order: worktrees, then branches.
+    pub desk_picker_items: Vec<DeskPickerItem>,
+    /// The pull request the current filter names, resolved against the
+    /// remotes by the host's forges, when it names one.
+    pub desk_pr: Option<gitten_core::forge::PullRequest>,
+    /// The main checkout holds uncommitted changes, as of the last
+    /// off-thread status read: a checkout there stashes first.
+    pub main_dirty: bool,
+    main_dirty_rx: Option<Receiver<bool>>,
+    /// The picker write in flight and what its finish owes the window.
+    pub pending_desk_action: Option<PendingDeskAction>,
+    /// A created worktree to open once the listing shows it.
+    pending_open_path: Option<Vec<u8>>,
     /// The desk tab under the pointer, whose close button is open though it
     /// is not this window's desk. Rune has no hover-driven layout, so the
     /// title bar reads this to width the button in.
@@ -172,6 +239,11 @@ pub struct State {
     pub head: Option<HeadState>,
     /// Local branches, with their upstreams' ahead/behind counts.
     pub local: Vec<Branch>,
+    /// Remote-tracking branches and the remotes' names and URLs, beside
+    /// the locals for the picker: remote-only branch rows and pull
+    /// request rows are made of these.
+    pub remote_branches: Vec<RemoteBranch>,
+    pub remotes: Vec<Remote>,
     /// Which branch is trunk, per `gitten_core::refs::trunk`: the map's
     /// spine and the desk tab drawn as trunk.
     pub trunk: Option<String>,
@@ -314,6 +386,13 @@ impl State {
             desks_selected: 0,
             desks_fresh_open: Vec::new(),
             desk_badge: 0,
+            desk_branch_rows: Vec::new(),
+            desk_picker_items: Vec::new(),
+            desk_pr: None,
+            main_dirty: false,
+            main_dirty_rx: None,
+            pending_desk_action: None,
+            pending_open_path: None,
             hovered_desk: None,
             desk_survey_rx: None,
             desk_survey_id: 0,
@@ -325,6 +404,8 @@ impl State {
             commits: Commits::new(Vec::new()),
             head: None,
             local: Vec::new(),
+            remote_branches: Vec::new(),
+            remotes: Vec::new(),
             trunk: None,
             stashes: Vec::new(),
             diff: None,
@@ -467,12 +548,17 @@ impl State {
                 prepared,
                 head,
                 local,
+                remote_branches,
+                remotes,
                 trunk,
                 ..
             } => {
                 self.branches.replace_rows(prepared.rows);
                 self.head = head;
                 self.local = local;
+                self.remote_branches = remote_branches;
+                self.remotes = remotes;
+                self.sync_desk_entries();
                 if self.trunk != trunk {
                     self.trunk = trunk;
                     let trunk = self.trunk.as_deref();
@@ -515,6 +601,9 @@ impl State {
                 if self.popover == Some(Popover::Desks) || self.desk_survey_id == 0 {
                     self.request_desk_survey();
                 }
+                // A worktree the picker just created lands as a tab (and
+                // the switch to it) once this listing shows it.
+                self.try_open_pending_path();
             }
             Reloaded::Commits { prepared, .. } => self.commits.replace_prepared(prepared),
             Reloaded::Diff { label, files } => {
@@ -612,6 +701,9 @@ impl State {
         self.refreshed_for = None;
         self.head = None;
         self.local.clear();
+        self.remote_branches.clear();
+        self.remotes.clear();
+        self.desk_pr = None;
         self.stashes.clear();
         self.summary = TextEdit::new("");
         self.description = TextEdit::new("");
@@ -654,12 +746,37 @@ impl State {
             };
         }
         gitten_core::desks::arrange(&mut self.desk_entries);
+        self.refresh_desk_picker();
+    }
+
+    /// Recomputes the picker's rows from the filter and the listings
+    /// behind it: matching worktrees first, then the branches the
+    /// filter names (none at rest). Called when the filter changes and
+    /// when a listing lands — the render path only reads the result.
+    pub fn refresh_desk_picker(&mut self) {
+        let filter = self.desks_filter.text.clone();
+        self.desk_branch_rows = gitten_core::desks::branch_rows(
+            &self.local,
+            &self.remote_branches,
+            &self.worktrees,
+            &filter,
+        );
+        let mut items: Vec<DeskPickerItem> =
+            gitten_core::desks::filter_indices(&self.desk_entries, &filter)
+                .into_iter()
+                .map(DeskPickerItem::Desk)
+                .collect();
+        items.extend((0..self.desk_branch_rows.len()).map(DeskPickerItem::Branch));
+        self.desk_pr = self.host.forges.pull_request(&filter, &self.remotes);
+        if self.desk_pr.is_some() {
+            items.push(DeskPickerItem::PullRequest);
+        }
+        self.desk_picker_items = items;
         self.clamp_desk_selected();
     }
 
     fn clamp_desk_selected(&mut self) {
-        let n =
-            gitten_core::desks::filter_indices(&self.desk_entries, &self.desks_filter.text).len();
+        let n = self.desk_picker_items.len();
         if n == 0 {
             self.desks_selected = 0;
         } else if self.desks_selected >= n {
@@ -667,13 +784,13 @@ impl State {
         }
     }
 
-    /// The indices of the picker rows matching the filter field.
+    /// The indices of the worktree rows matching the filter field.
     pub fn desk_matches(&self) -> Vec<usize> {
         gitten_core::desks::filter_indices(&self.desk_entries, &self.desks_filter.text)
     }
 
     pub fn move_desk_selection(&mut self, delta: isize) {
-        let n = self.desk_matches().len();
+        let n = self.desk_picker_items.len();
         if n == 0 {
             self.desks_selected = 0;
             return;
@@ -682,14 +799,308 @@ impl State {
         self.desks_selected = (current + delta).clamp(0, n as isize - 1) as usize;
     }
 
-    /// The path of the highlighted row (defaulting to the first match).
-    pub fn selected_desk_path(&self) -> Option<Vec<u8>> {
-        let matches = self.desk_matches();
-        if matches.is_empty() {
+    /// The highlighted picker row (defaulting to the first row).
+    pub fn selected_picker_item(&self) -> Option<DeskPickerItem> {
+        if self.desk_picker_items.is_empty() {
             return None;
         }
-        let at = self.desks_selected.min(matches.len() - 1);
-        self.desk_entries.get(matches[at]).map(|e| e.path.clone())
+        let at = self.desks_selected.min(self.desk_picker_items.len() - 1);
+        Some(self.desk_picker_items[at])
+    }
+
+    /// The path of the highlighted worktree row, when it is one.
+    pub fn selected_desk_path(&self) -> Option<Vec<u8>> {
+        match self.selected_picker_item()? {
+            DeskPickerItem::Desk(at) => self.desk_entries.get(at).map(|e| e.path.clone()),
+            DeskPickerItem::Branch(_) | DeskPickerItem::PullRequest => None,
+        }
+    }
+
+    /// Enter on the picker: a worktree row switches to it, a branch row
+    /// checks its branch out in the main checkout. `new_worktree` is
+    /// the ⌘Enter spelling: a branch row gets its own worktree instead.
+    pub fn activate_desk_picker(&mut self, new_worktree: bool) {
+        match self.selected_picker_item() {
+            Some(DeskPickerItem::Desk(at)) => {
+                if let Some(path) = self.desk_entries.get(at).map(|e| e.path.clone()) {
+                    self.pick_desk(&path);
+                }
+            }
+            Some(DeskPickerItem::Branch(at)) => {
+                if new_worktree {
+                    self.new_worktree_for_branch_row(at);
+                } else {
+                    self.checkout_branch_row(at);
+                }
+            }
+            Some(DeskPickerItem::PullRequest) => self.open_pull_request(new_worktree),
+            None => {}
+        }
+    }
+
+    /// The main checkout's listing row — git's first worktree, bare
+    /// skipped — which is where a branch checkout happens in place.
+    fn main_worktree_row(&self) -> Option<gitten_core::worktrees::Worktree> {
+        gitten_core::desks::main_worktree(&self.worktrees).cloned()
+    }
+
+    fn main_checkout_path(&self) -> Option<PathBuf> {
+        let main = self.main_worktree_row()?;
+        if let Some(desk) = self.desks.iter().find(|d| d.raw_path == main.path) {
+            return Some(desk.path.clone());
+        }
+        Some(path_from_bytes(&main.path))
+    }
+
+    /// Reads the main checkout's status off the UI thread, so a branch
+    /// row knows whether checking out stashes first. One read per
+    /// picker opening is enough: the button is advice about a tree
+    /// the reader is looking at elsewhere, and the write itself
+    /// re-checks nothing it cannot refuse in git's own words.
+    fn request_main_dirty(&mut self) {
+        if self.main_dirty_rx.is_some() {
+            return;
+        }
+        let Some(main) = self.main_checkout_path() else {
+            return;
+        };
+        let rx = self.spawn_read(move |_repo| {
+            let repo = GitOpener.open(&main);
+            repo.status().map(|s| !s.is_empty()).unwrap_or(false)
+        });
+        self.main_dirty_rx = Some(rx);
+    }
+
+    /// Submits a picker write through the shared job queue (the same
+    /// `Client::submit` every `act::*` verb uses) and remembers what
+    /// its finish owes. False when the queue is shutting down.
+    fn submit_picker_write(&mut self, job: Box<dyn Job>, follow: DeskFollow) -> bool {
+        let job_name = job.name().to_string();
+        if gitten_app::act::Client::submit(self, job) {
+            self.pending_desk_action = Some(PendingDeskAction { job_name, follow });
+            true
+        } else {
+            self.notice = Some("the job queue is shutting down".into());
+            false
+        }
+    }
+
+    /// Check out row `at`'s branch in the main checkout, then land on
+    /// its tab. A branch already checked out somewhere only switches.
+    /// Main's uncommitted changes park first, under a message naming
+    /// the branch they were parked for.
+    pub fn checkout_branch_row(&mut self, at: usize) {
+        let Some(row) = self.desk_branch_rows.get(at).cloned() else {
+            return;
+        };
+        if let Some(path) = &row.open_path {
+            self.pick_desk(path);
+            return;
+        }
+        let (Some(main), Some(main_path)) = (self.main_worktree_row(), self.main_checkout_path())
+        else {
+            self.notice = Some("no main checkout to check out in".into());
+            return;
+        };
+        let repo = GitOpener.open(&main_path);
+        let branch_shown = String::from_utf8_lossy(row.branch_name()).into_owned();
+        let stash = || Some(format!("gitten: before {branch_shown}"));
+        let job: Box<dyn Job> = match &row.target {
+            Target::Local(name) => {
+                if self.main_dirty {
+                    Box::new(Write::stash_and_checkout(
+                        &repo,
+                        name.as_bytes().to_vec(),
+                        stash(),
+                    ))
+                } else {
+                    Box::new(Write::checkout(&repo, name.as_bytes().to_vec()))
+                }
+            }
+            Target::Remote { remote, branch } => {
+                let remote = remote.as_bytes().to_vec();
+                let branch = branch.as_bytes().to_vec();
+                if self.main_dirty {
+                    Box::new(Write::stash_and_checkout_tracking(
+                        &repo,
+                        remote,
+                        branch,
+                        stash(),
+                    ))
+                } else {
+                    Box::new(Write::checkout_tracking(&repo, remote, branch))
+                }
+            }
+            Target::Detached => return,
+        };
+        self.close_desk_picker();
+        self.submit_picker_write(job, DeskFollow::SwitchToPath(main.path.clone()));
+    }
+
+    /// Give row `at`'s branch a new worktree under the configured
+    /// root and land on its tab once the listing shows it. A branch
+    /// already checked out somewhere only switches.
+    pub fn new_worktree_for_branch_row(&mut self, at: usize) {
+        let Some(row) = self.desk_branch_rows.get(at).cloned() else {
+            return;
+        };
+        if let Some(path) = &row.open_path {
+            self.pick_desk(path);
+            return;
+        }
+        let Some(main_path) = self.main_checkout_path() else {
+            self.notice = Some("no main checkout to branch a worktree from".into());
+            return;
+        };
+        let branch_shown = String::from_utf8_lossy(row.branch_name()).into_owned();
+        let path = gitten_app::desks::new_worktree_path(
+            &self.host.worktrees_dir,
+            &main_path,
+            &branch_shown,
+        );
+        let path_bytes = path.as_os_str().as_encoded_bytes().to_vec();
+        let (base, new_branch): (Vec<u8>, Option<Vec<u8>>) = match &row.target {
+            Target::Local(name) => (name.as_bytes().to_vec(), None),
+            Target::Remote { remote, branch } => (
+                format!("{}/{}", remote.to_string_lossy(), branch.to_string_lossy()).into_bytes(),
+                Some(branch.as_bytes().to_vec()),
+            ),
+            Target::Detached => return,
+        };
+        let repo = GitOpener.open(&main_path);
+        let job: Box<dyn Job> = Box::new(Write::worktree_add(
+            &repo,
+            path_bytes.clone(),
+            base,
+            new_branch,
+        ));
+        self.close_desk_picker();
+        self.submit_picker_write(job, DeskFollow::OpenPath(path_bytes));
+    }
+
+    /// A finished picker write's follow-up: land on the checkout it
+    /// made, or remember a new worktree to open when its listing lands.
+    fn apply_desk_follow(&mut self, follow: DeskFollow) {
+        match follow {
+            DeskFollow::SwitchToPath(path) => {
+                if let Some(at) = self.desks.iter().position(|d| d.raw_path == path) {
+                    self.switch_desk(at);
+                }
+            }
+            DeskFollow::OpenPath(path) => {
+                self.pending_open_path = Some(path);
+                self.try_open_pending_path();
+            }
+            DeskFollow::AfterFetch(fetch) => {
+                // The fetch landed the head in its local branch; now the
+                // checkout or worktree the reader asked for, as a second
+                // write with its own follow-up.
+                let repo = GitOpener.open(&path_from_bytes(&fetch.main_path));
+                let local = fetch.local_branch.as_bytes().to_vec();
+                let (job, follow): (Box<dyn Job>, DeskFollow) =
+                    if let Some(path) = fetch.worktree_path.clone() {
+                        (
+                            Box::new(Write::worktree_add(&repo, path.clone(), local, None)),
+                            DeskFollow::OpenPath(path),
+                        )
+                    } else if fetch.stash {
+                        (
+                            Box::new(Write::stash_and_checkout(
+                                &repo,
+                                local.clone(),
+                                Some(format!("gitten: before {}", fetch.local_branch)),
+                            )),
+                            DeskFollow::SwitchToPath(fetch.main_path.clone()),
+                        )
+                    } else {
+                        (
+                            Box::new(Write::checkout(&repo, local)),
+                            DeskFollow::SwitchToPath(fetch.main_path.clone()),
+                        )
+                    };
+                self.submit_picker_write(job, follow);
+            }
+        }
+    }
+
+    /// The worktree holding the pull request's local branch, when one
+    /// does — opening the row then only switches, and the fetch the
+    /// actions would otherwise run is refused by git for a checked-out
+    /// branch anyway.
+    pub fn pr_open_path(&self) -> Option<Vec<u8>> {
+        let local = self.desk_pr.as_ref()?.local_branch();
+        self.worktrees
+            .iter()
+            .find(|w| !w.bare && w.branch.as_deref() == Some(local.as_bytes()))
+            .map(|w| w.path.clone())
+    }
+
+    /// Open the filter's pull request: fetch its head into `pr/N`
+    /// (force-updated, so a re-open sees the current head) on the main
+    /// checkout's handle, then check it out there or give it a
+    /// worktree — exactly as a branch row. A forge publishing no head
+    /// ref disables the row; asking anyway only repeats its reason.
+    pub fn open_pull_request(&mut self, new_worktree: bool) {
+        let Some(pr) = self.desk_pr.clone() else {
+            return;
+        };
+        if let Some(reason) = &pr.disabled_reason {
+            self.notice = Some(reason.clone());
+            return;
+        }
+        if let Some(path) = self.pr_open_path() {
+            self.pick_desk(&path);
+            return;
+        }
+        let (Some(main), Some(main_path)) = (self.main_worktree_row(), self.main_checkout_path())
+        else {
+            self.notice = Some("no main checkout to check out in".into());
+            return;
+        };
+        let Some(head_ref) = pr.head_ref.clone() else {
+            return;
+        };
+        let local = pr.local_branch();
+        let worktree_path = if new_worktree {
+            let path =
+                gitten_app::desks::new_worktree_path(&self.host.worktrees_dir, &main_path, &local);
+            Some(path.as_os_str().as_encoded_bytes().to_vec())
+        } else {
+            None
+        };
+        let repo = GitOpener.open(&main_path);
+        let job: Box<dyn Job> = Box::new(Write::fetch_refspec(
+            &repo,
+            pr.remote.clone().into_bytes(),
+            head_ref.into_bytes(),
+            local.clone().into_bytes(),
+        ));
+        let follow = DeskFollow::AfterFetch(PullFetchFollow {
+            local_branch: local,
+            main_path: main.path.clone(),
+            worktree_path,
+            stash: self.main_dirty,
+        });
+        self.close_desk_picker();
+        self.submit_picker_write(job, follow);
+    }
+
+    fn try_open_pending_path(&mut self) {
+        let Some(path) = self.pending_open_path.clone() else {
+            return;
+        };
+        // The configured root is spelled as written (`/var/…` under a
+        // symlinked temp dir); git's listing canonicalizes. Compare
+        // canonical paths, or the new tab never matches its row.
+        let wanted = canonical_path(&path_from_bytes(&path));
+        if let Some(at) = self
+            .desks
+            .iter()
+            .position(|d| d.raw_path == path || canonical_path(&d.path) == wanted)
+        {
+            self.pending_open_path = None;
+            self.switch_desk(at);
+        }
     }
 
     /// Opens the worktree picker. Opening it counts as looking: every listed
@@ -716,6 +1127,7 @@ impl State {
         self.desks_selected = 0;
         self.sync_desk_entries();
         self.request_desk_survey();
+        self.request_main_dirty();
     }
 
     pub fn close_desk_picker(&mut self) {
@@ -885,6 +1297,15 @@ pub fn desk_kind(name: &str, trunk: Option<&str>) -> DeskKind {
     }
 }
 
+fn canonical_path(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+}
+
 /// This checkout first, then trunk, then the rest as listed.
 fn sort_desks(desks: &mut [Desk]) {
     desks.sort_by_key(|d| (!d.here, d.kind != DeskKind::Trunk));
@@ -912,6 +1333,14 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         {
             s.pending_jobs = s.pending_jobs.saturating_sub(1);
             s.animate_files = true;
+            // A picker write's finish owes the window a landing (the
+            // checkout's tab, a new worktree's tab). Taken whatever the
+            // outcome: a refusal lands nowhere and clears the debt.
+            let follow = match s.pending_desk_action.as_ref() {
+                Some(p) if p.job_name == name => s.pending_desk_action.take().map(|p| p.follow),
+                _ => None,
+            };
+            let landed_ok = outcome.is_ok();
             match outcome {
                 Ok(()) => {
                     if name == "commit" && s.pending_commit {
@@ -928,6 +1357,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             s.diff = None;
             let reloads = s.all_reloads();
             s.reload(reloads);
+            if landed_ok && let Some(follow) = follow {
+                s.apply_desk_follow(follow);
+            }
             changed = true;
         }
     }
@@ -950,6 +1382,19 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         },
         None => None,
     };
+    let landed_dirty = match s.main_dirty_rx.as_ref() {
+        Some(rx) => match rx.try_recv() {
+            Ok(dirty) => Some(dirty),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(false),
+        },
+        None => None,
+    };
+    if let Some(dirty) = landed_dirty {
+        s.main_dirty_rx = None;
+        s.main_dirty = dirty;
+        changed = true;
+    }
     if let Some(answer) = landed_survey {
         s.desk_survey_rx = None;
         if let Some((id, entries)) = answer
