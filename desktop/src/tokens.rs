@@ -630,10 +630,10 @@ pub const RAIL_RIGHT_MAX_W: f32 = 640.0;
 /// (half over the rail, half over its neighbour), so it costs neither
 /// pane any width.
 pub const RAIL_GRIP_W: f32 = 6.0;
-/// The Review groups rail, and how far it can be dragged (min about
-/// three quarters of the default, max twice it, as on Changes).
+/// The Review groups rail, and how far it can be dragged (min the width
+/// its Kind / File / Commit / Topic switcher needs, max twice the default).
 pub const REVIEW_RAIL_LEFT_W: f32 = 286.0;
-pub const REVIEW_RAIL_LEFT_MIN_W: f32 = 215.0;
+pub const REVIEW_RAIL_LEFT_MIN_W: f32 = 270.0;
 pub const REVIEW_RAIL_LEFT_MAX_W: f32 = 572.0;
 /// The Review threads rail, and how far it can be dragged.
 pub const REVIEW_RAIL_RIGHT_W: f32 = 300.0;

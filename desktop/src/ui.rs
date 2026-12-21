@@ -656,6 +656,10 @@ pub fn rail_grip(
 /// pane rather than passing under it. A grip ([`rail_grip`]) is a second
 /// child of the returned slot.
 pub fn pane_slot(key: &str, shown_w: f32, left: bool, anim: Anim, body: El) -> El {
+    // The rail clips to its own bounds, so a row wider than it is cut at
+    // its border rather than spilling into the main pane, or past the
+    // window edge into view once the rail has slid out.
+    let body = body.clip_soft(0.0);
     let body = if left {
         body.pin(None, Some(0.0), Some(0.0), Some(0.0))
     } else {
