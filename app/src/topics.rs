@@ -105,6 +105,23 @@ pub fn spawn_text(
     timeout: Duration,
     label: &str,
 ) -> Result<String, String> {
+    spawn_cancelable(
+        argv,
+        prompt,
+        cwd,
+        timeout,
+        label,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+pub fn spawn_cancelable(
+    argv: &[String],
+    prompt: &str,
+    cwd: &Path,
+    timeout: Duration,
+    label: &str,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
     let (program, args) = argv.split_first().ok_or("No command configured")?;
     let mut child = Command::new(program)
         .args(args)
@@ -126,7 +143,12 @@ pub fn spawn_text(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Ok(None)
+                if !stop.load(std::sync::atomic::Ordering::Relaxed)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(20))
+            }
             other => {
                 let _ = child.kill();
                 let _ = child.wait();

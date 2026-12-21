@@ -589,6 +589,8 @@ impl Keymap {
         bind("review", "j", "review.next-group");
         bind("review", "k", "review.prev-group");
         bind("review", "v", "review.mark");
+        bind("review", "]", "review.next-thread");
+        bind("review", "[", "review.prev-thread");
         bind("review", "c", "review.comment");
         // ✦ Notes in the In view rail, on the free `n`: the group keys
         // above keep their letters, and `n` in this mode names no other
@@ -2313,6 +2315,8 @@ impl Commands {
                 Some("reviewed"),
                 false,
             ),
+            ("review.next-thread", "next thread", None, false),
+            ("review.prev-thread", "previous thread", None, false),
             (
                 "review.comment",
                 "write a comment on the hunk",

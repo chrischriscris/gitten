@@ -123,6 +123,7 @@ pub struct Host {
     /// script for one and a model for the other — sets each where it
     /// belongs. Empty disables notes.
     pub notes: Vec<String>,
+    pub ask: Vec<String>,
     /// Commit-message command (`[commit] generate`): the staged diff goes
     /// to it on stdin and a title and body come back. Empty disables
     /// generation on Changes.
@@ -159,6 +160,9 @@ impl Host {
             topics: ["claude", "-p", "--model", "sonnet"]
                 .map(String::from)
                 .into(),
+            ask: ["claude", "-p", "--model", "sonnet"]
+                .map(String::from)
+                .to_vec(),
             notes: ["claude", "-p", "--model", "sonnet"]
                 .map(String::from)
                 .into(),
