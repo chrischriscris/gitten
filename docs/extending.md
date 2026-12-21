@@ -840,7 +840,12 @@ reaches the handler.
 
 Answers are cached under `<git-dir>/gitten/notes/`, keyed by the same
 diff fingerprint as Topics; the rail's Regenerate asks again instead of
-reading the cache. A block that does not parse — an unknown kind, an
+reading the cache. A new answer replaces the notes nobody touched and
+keeps every thread the reader engaged with: one with a reply, resolved,
+added to the review, or with an ask running or a reply half typed. A
+fresh note that repeats a kept thread (same file, side and kind,
+overlapping lines) is dropped, so regenerating never stacks a second copy
+of a note beside the one being discussed. A block that does not parse — an unknown kind, an
 anchor with no line, no body — is dropped and the rest kept, and an
 answer that parses to nothing is not cached, because malformed prose is
 not a verdict that the diff has nothing to say.

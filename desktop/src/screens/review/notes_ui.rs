@@ -63,15 +63,39 @@ impl Model {
             self.notes_error = Some(e.to_string())
         }
     }
+    /// A regenerated answer replaces the notes nobody touched and keeps
+    /// every thread the reader engaged with (`threads::regenerate`). A
+    /// thread with an ask running or a reply half typed counts as touched.
+    /// Job, error, draft and focus state is kept by index, so it moves
+    /// with its thread.
     pub(super) fn merge_notes(&mut self, notes: Vec<Note>) {
-        for n in notes {
-            let t = Thread::from_note(n, &self.files);
-            if !self.discussion.threads.iter().any(|x| {
-                x.anchor == t.anchor && x.origin == t.origin && x.messages[0] == t.messages[0]
-            }) {
-                self.discussion.threads.push(t)
+        let fresh = notes
+            .into_iter()
+            .map(|n| Thread::from_note(n, &self.files))
+            .collect();
+        let d = &mut self.discussion;
+        let busy = |i: usize| {
+            d.jobs.contains_key(&i) || d.edit.get(i).is_some_and(|e| !e.text.trim().is_empty())
+        };
+        let moved = gitten_core::threads::regenerate(&mut d.threads, fresh, busy);
+        let to = |i: usize| moved.get(i).copied().flatten();
+        d.jobs = std::mem::take(&mut d.jobs)
+            .into_iter()
+            .filter_map(|(i, j)| Some((to(i)?, j)))
+            .collect();
+        d.errors = std::mem::take(&mut d.errors)
+            .into_iter()
+            .filter_map(|(i, e)| Some((to(i)?, e)))
+            .collect();
+        let mut edit: Vec<TextEdit> = Vec::with_capacity(d.threads.len());
+        for (i, e) in std::mem::take(&mut d.edit).into_iter().enumerate() {
+            if to(i).is_some() {
+                edit.push(e);
             }
         }
+        d.edit = edit;
+        d.active = d.active.and_then(to);
+        d.focus = d.focus.and_then(|(i, when)| Some((to(i)?, when)));
         self.save()
     }
     fn visible<'a>(&'a self, i: &'a HunkItem) -> impl Iterator<Item = (usize, &'a Thread)> {

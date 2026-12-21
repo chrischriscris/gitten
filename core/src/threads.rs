@@ -167,6 +167,56 @@ impl Thread {
         }
     }
 }
+impl Thread {
+    /// An AI note nobody has acted on: no reply, not resolved, not added
+    /// to the review. A regenerated answer supersedes it.
+    pub fn untouched(&self) -> bool {
+        matches!(self.origin, Origin::Ai(_))
+            && self.messages.len() == 1
+            && self.state == State::Open
+            && !self.pending
+    }
+}
+/// Folds a regenerated set of notes into `threads`. The untouched AI notes
+/// go, unless `keep(i)` says thread `i` is busy (an ask running, a reply
+/// half typed). Everything the reader has engaged with stays. A fresh note
+/// that repeats a kept thread (same file, side and kind, overlapping lines)
+/// is dropped, so a regenerate never stacks a second copy beside one with
+/// replies. Returns where each old index went, `None` for the removed, so
+/// a client can move state it keeps by index.
+pub fn regenerate(
+    threads: &mut Vec<Thread>,
+    fresh: Vec<Thread>,
+    keep: impl Fn(usize) -> bool,
+) -> Vec<Option<usize>> {
+    let mut moved = Vec::with_capacity(threads.len());
+    let mut kept = Vec::with_capacity(threads.len() + fresh.len());
+    for (i, t) in std::mem::take(threads).into_iter().enumerate() {
+        if t.untouched() && !keep(i) {
+            moved.push(None);
+        } else {
+            moved.push(Some(kept.len()));
+            kept.push(t);
+        }
+    }
+    let before = kept.len();
+    for t in fresh {
+        let a = &t.anchor;
+        let repeats = kept[..before].iter().any(|k| {
+            let b = &k.anchor;
+            k.origin == t.origin
+                && b.path == a.path
+                && b.side == a.side
+                && b.start <= a.end
+                && a.start <= b.end
+        });
+        if !repeats {
+            kept.push(t);
+        }
+    }
+    *threads = kept;
+    moved
+}
 /// Include both sides of the surrounding diff in the one-shot request.
 pub fn reply_prompt(t: &Thread, files: &[FileDiff]) -> String {
     let h = t
@@ -248,6 +298,70 @@ mod tests {
         t.reanchor(&files(9, "second"));
         assert_eq!((t.anchor.start, t.anchor.end), (9, 10));
         assert!(!t.outdated);
+    }
+    #[test]
+    fn regenerate_replaces_only_untouched_notes() {
+        let at = |start, end, kind, body: &str| {
+            Thread::new(
+                Anchor {
+                    path: "x".into(),
+                    side: Side::New,
+                    start,
+                    end,
+                },
+                Origin::Ai(kind),
+                body.into(),
+                &[],
+            )
+        };
+        let mut replied = at(12, 15, NoteKind::Decision, "old wording");
+        replied.messages.push(Message {
+            author: Author::You,
+            body: "why?".into(),
+        });
+        let mut resolved = at(40, 40, NoteKind::Finding, "resolved");
+        resolved.state = State::Resolved;
+        let mine = Thread::new(
+            Anchor {
+                path: "x".into(),
+                side: Side::New,
+                start: 1,
+                end: 1,
+            },
+            Origin::You,
+            "mine".into(),
+            &[],
+        );
+        let mut threads = vec![
+            at(3, 3, NoteKind::Explain, "stale"),
+            replied,
+            at(20, 20, NoteKind::Clarify, "busy"),
+            resolved,
+            mine,
+            at(30, 30, NoteKind::Finding, "stale too"),
+        ];
+        let fresh = vec![
+            at(13, 14, NoteKind::Decision, "same decision, new words"),
+            at(13, 14, NoteKind::Finding, "a different kind stays"),
+            at(50, 50, NoteKind::Explain, "new"),
+        ];
+        let moved = regenerate(&mut threads, fresh, |i| i == 2);
+        assert_eq!(moved, [None, Some(0), Some(1), Some(2), Some(3), None]);
+        let bodies: Vec<&str> = threads
+            .iter()
+            .map(|t| t.messages[0].body.as_str())
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                "old wording",
+                "busy",
+                "resolved",
+                "mine",
+                "a different kind stays",
+                "new"
+            ]
+        );
     }
     #[test]
     fn defaults() {
