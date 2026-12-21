@@ -1020,6 +1020,17 @@ impl Write {
         .announcing(format!("fetched{shown}"))
     }
 
+    /// Fetches one published ref (`src`, a forge's head ref) into the
+    /// local branch `dst`, force-updating it — [`Repo::fetch_refspec`]'s
+    /// job. The band names the branch it lands in.
+    pub fn fetch_refspec(repo: &Handle, remote: Vec<u8>, src: Vec<u8>, dst: Vec<u8>) -> Self {
+        let shown = String::from_utf8_lossy(&dst).into_owned();
+        Self::named(format!("fetch {shown}"), repo, move |r| {
+            r.fetch_refspec(&remote, &src, &dst)
+        })
+        .announcing(format!("fetched {shown}"))
+    }
+
     /// `repo.push`'s verb, aimed: HEAD's branch, sent to the remote its
     /// upstream names. When the branch tracks nothing yet, `origin` stands
     /// in if the repository has one, else its sole remote — a guess among

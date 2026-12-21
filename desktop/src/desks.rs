@@ -160,6 +160,9 @@ pub fn overlay(s: &State) -> Option<El> {
                 }
                 list = list.child(branch_row(s, branch_index, shown == selected));
             }
+            DeskPickerItem::PullRequest => {
+                list = list.child(pr_row(s, shown == selected));
+            }
         }
     }
     if items.is_empty() {
@@ -253,6 +256,94 @@ fn branch_row(s: &State, branch_index: usize, selected: bool) -> El {
         // Two lines: the name full width, the actions under it at the
         // right — one line would squeeze a long branch name to fit
         // beside two labelled buttons.
+        r = r.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(5.0)
+                .py(7.0)
+                .child(info)
+                .child(
+                    rune::row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(ui::spring())
+                        .child(checkout)
+                        .child(worktree),
+                ),
+        );
+    }
+    r
+}
+
+/// The pull request row the filter names: `Pull request #123` in the
+/// forge's noun, with the branch row's two actions — or, on a forge
+/// publishing no head ref, the reason under its title and no actions:
+/// disabled on the row, never failed after a click.
+fn pr_row(s: &State, selected: bool) -> El {
+    let pr = s.desk_pr.as_ref().expect("a PR row only draws for a PR");
+    let mut noun = pr.noun.chars();
+    let title_text = format!(
+        "{} #{}",
+        noun.next()
+            .map(|c| c.to_uppercase().collect::<String>() + noun.as_str())
+            .unwrap_or_else(|| pr.noun.to_string()),
+        pr.number
+    );
+    let open_path = s.pr_open_path();
+    let mut title = row_title(title_text);
+    if open_path.is_some() {
+        title = title.child(ui::words("open", t::small(), t::muted()));
+    }
+    let info = col().grow(1.0).min_w(0.0).child(title);
+    let mut r = rune::row()
+        .key("pr-pick")
+        .w_full()
+        .min_w(0.0)
+        .px(8.0)
+        .gap(9.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .fill(if selected {
+            t::on()
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover_fill(t::on())
+        .child(ui::dot(t::accent(), 7.0));
+    if let Some(path) = open_path {
+        r = r
+            .h(46.0)
+            .focusable(true)
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.pick_desk(&path))
+            .child(info);
+    } else if let Some(reason) = &pr.disabled_reason {
+        r = r.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .py(7.0)
+                .child(info)
+                .child(ui::words(reason.clone(), t::small(), t::muted()).truncate()),
+        );
+        r = r.layer_opacity(0.62);
+    } else {
+        let checkout_label = if s.main_dirty {
+            "Stash and check out"
+        } else {
+            "Check out"
+        };
+        let checkout = ui::Button::new("pr-checkout", checkout_label)
+            .small()
+            .keys("↵")
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.open_pull_request(false));
+        let worktree = ui::Button::new("pr-worktree", "New worktree")
+            .small()
+            .keys("⌘↵")
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.open_pull_request(true));
         r = r.child(
             col()
                 .grow(1.0)

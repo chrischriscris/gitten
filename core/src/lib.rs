@@ -22,6 +22,7 @@ pub mod desks;
 pub mod differ;
 pub mod edit;
 pub mod font;
+pub mod forge;
 pub mod graph;
 pub mod groups;
 pub mod host;

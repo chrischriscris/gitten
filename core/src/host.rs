@@ -14,6 +14,7 @@
 use crate::command::{Commands, Keymap};
 use crate::differ::Differs;
 use crate::font::Font;
+use crate::forge::Forges;
 use crate::select::Mousing;
 use crate::syntax::Highlighters;
 use crate::theme::{Theme, Themes};
@@ -137,6 +138,11 @@ pub struct Host {
     /// setting, not the machine. The default is
     /// [`crate::desks::DEFAULT_WORKTREES_DIR`].
     pub worktrees_dir: String,
+    /// The forges this client knows: which hosts' remotes carry pull
+    /// requests, what they are called there, and where their heads can
+    /// be fetched from. A registry like `wrap`'s, because a host, a
+    /// noun and a refspec are text facts core holds without a window.
+    pub forges: Forges,
 }
 
 impl Default for Host {
@@ -178,6 +184,7 @@ impl Host {
                 .into(),
             chrome_family: String::from("SF Pro Text"),
             worktrees_dir: crate::desks::DEFAULT_WORKTREES_DIR.into(),
+            forges: Forges::builtin(),
         }
     }
 
