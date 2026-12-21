@@ -2,18 +2,34 @@
 use gitten_core::{notes::NoteKind, threads::*};
 use std::{
     fs,
-    hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
 use toml::Value;
+/// The file a branch's conversations live in, under the git dir. The name
+/// is FNV-1a of the branch and base, spelled out here rather than taken from
+/// `std`'s `DefaultHasher`, whose output is allowed to change between Rust
+/// releases: a toolchain upgrade must not orphan every saved conversation.
 pub fn path(root: &Path, branch: &[u8], base: &str) -> Option<PathBuf> {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (branch, base).hash(&mut hash);
     Some(
         crate::topics::gitdir(root)?
             .join("gitten/threads")
-            .join(format!("{:016x}.toml", hash.finish())),
+            .join(format!("{:016x}.toml", key(branch, base))),
     )
+}
+fn key(branch: &[u8], base: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in branch.iter().chain(&[0xff]).chain(base.as_bytes()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+#[test]
+fn key_is_stable() {
+    // Pinned: a change here moves every saved conversation's file.
+    assert_eq!(key(b"feature", "main"), key(b"feature", "main"));
+    assert_ne!(key(b"feature", "main"), key(b"featurem", "ain"));
+    assert_eq!(key(b"", ""), 0xaf64_724c_8602_eb6e);
 }
 fn encode(t: &Thread) -> Value {
     let a = &t.anchor;
