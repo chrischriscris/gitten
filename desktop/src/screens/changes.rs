@@ -9,15 +9,20 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use gitten_app::act;
+use gitten_app::act::{self, Client, HunkAsk, HunkSelection, HunkSide};
+use gitten_app::jobs::Job;
 use gitten_app::panes::files::{Entry, Section};
 use gitten_core::commitmsg::Message;
-use gitten_core::refs;
+use gitten_core::list::Mark;
+use gitten_core::refs::{self, StashId};
+use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
+use gitten_core::{Hunk, status::PathBytes};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
 use std::rc::Rc;
 
 use crate::diff;
+use crate::notice::run;
 use crate::shell;
 use crate::state::State;
 use crate::tokens as t;
@@ -31,6 +36,16 @@ pub(crate) mod switch;
 /// own `Vec` — its fold is the window's too.
 pub struct Model {
     stashes_collapsed: bool,
+    /// Past the first few, the stashes wait behind a count.
+    stashes_all: bool,
+    /// The stash whose diff the main pane shows instead of a file's, and the
+    /// one its buttons act on.
+    pub(crate) stash: Option<StashId>,
+    /// The hunk whose button was pressed last: what a hunk verb acts on,
+    /// kept while its question stands.
+    hunk: Option<(HunkSide, String, Hunk)>,
+    /// The last draft committed, given back if that commit is undone.
+    pub(crate) committed: (String, String),
     /// Both side panes: the files rail on the left, the draft-commits
     /// rail on the right. Each keeps its width while closed, and a grip
     /// a drag holds stays drawn, so a drag that collapsed its rail can
@@ -62,6 +77,10 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             stashes_collapsed: false,
+            stashes_all: false,
+            stash: None,
+            hunk: None,
+            committed: Default::default(),
             panes: ui::SidePanes::new(
                 Some(ui::side_pane(
                     t::RAIL_LEFT_W,
@@ -124,11 +143,8 @@ pub fn strip(s: &State) -> El {
         );
     }
     let files = s.files.changed();
-    let staged = s.files.staged_hunks();
-    let mut uncommitted = ui::count(files, "file");
-    if staged > 0 {
-        uncommitted.push_str(&format!(" · {} staged", ui::count(staged as usize, "hunk")));
-    }
+    // What of it is staged is on the draft card, beside the button it is for.
+    let uncommitted = ui::count(files, "file");
     if s.files.available() {
         strip = strip.child(
             ui::fact("uncommitted", &uncommitted)
@@ -136,8 +152,9 @@ pub fn strip(s: &State) -> El {
                 .frame_motion(t::motion::GLIDE),
         );
     }
-    if s.loading > 0 {
-        // Delayed: a load that lands inside `LOADING_DELAY` never shows this
+    if !s.answered("files") {
+        // Only a desk's first read: a refresh keeps what is on screen until
+        // its answer lands, and has nothing to say. Delayed: a load that lands inside `LOADING_DELAY` never shows this
         // at all, so a desk switch's brief reload does not flash `loading`
         // over the count it replaces.
         strip = strip.child(
@@ -151,7 +168,11 @@ pub fn strip(s: &State) -> El {
     let behind = upstream.and_then(|u| u.behind).unwrap_or(0);
     let pull = preview::wire(
         Button::new("pull", "Pull")
-            .detail(refs::behind_text(behind))
+            .detail(if behind > 0 {
+                refs::behind_text(behind)
+            } else {
+                String::new()
+            })
             .halo(preview::is_open(s, preview::Kind::Pull))
             .build()
             .on_press(|s: &mut State, _tx: &mut Tx| preview::start(s, preview::Kind::Pull)),
@@ -159,7 +180,11 @@ pub fn strip(s: &State) -> El {
     );
     let push = preview::wire(
         Button::new("push", "Push")
-            .detail(refs::ahead_text(ahead))
+            .detail(if ahead > 0 {
+                refs::ahead_text(ahead)
+            } else {
+                String::new()
+            })
             .keys("⇧⌘P")
             .halo(preview::is_open(s, preview::Kind::Push))
             .build()
@@ -224,13 +249,6 @@ fn arrows(ahead: Option<u32>, behind: Option<u32>) -> String {
     }
 }
 
-/// Runs a shared verb by name, exactly as a key would.
-pub(super) fn run(s: &mut State, command: &str) {
-    if gitten_app::dispatch::dispatch(s, command) == gitten_app::dispatch::Dispatched::NotMine {
-        s.notice = Some(format!("{command} is not available here"));
-    }
-}
-
 // ------------------------------------------------------------- files rail
 
 fn files_rail(s: &State) -> El {
@@ -273,14 +291,18 @@ fn files_rail(s: &State) -> El {
                 Some(Entry::File(file)) => {
                     let key = switch::file_key(file.section.slug(), &file.path_text);
                     let counts = s.files.counts().get(file.path.as_bytes()).copied();
-                    let current = shown == s.files.cursor();
+                    let current = shown == s.files.cursor() && s.changes.stash.is_none();
                     let mut row = file_row(&key, file, current, counts, Some(shown));
                     if live {
                         // Matched by path, so staging flies the row from
-                        // Unstaged to Staged. Not mid-switch: a row the new
+                        // Unstaged to Staged. A file in both is two rows, and
+                        // only one of them can hold the path. Not mid-switch: a row the new
                         // branch draws under another section is a new row.
                         row = row
-                            .matched(format!("file:{}", file.path_text))
+                            .matched(matched_id(
+                                file,
+                                counts.is_some_and(|(staged, total)| staged > 0 && staged < total),
+                            ))
                             .matched_motion(t::motion::MOVE);
                     }
                     (key, row)
@@ -322,22 +344,30 @@ fn files_rail(s: &State) -> El {
                 )
                 .child(ui::section("Stashes")),
         );
-        for stash in s.stashes.iter().take(5).filter(|_| !stashes_collapsed) {
-            stashes = stashes.child(
-                row()
-                    .fold_glide(t::motion::FOLD)
-                    .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
-                    .px(8.0)
-                    .py(6.0)
-                    .gap(8.0)
-                    .child(
-                        ui::words(stash.message.clone(), t::ui(), t::text_soft())
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(ui::mono_muted(format!("@{{{}}}", stash.index))),
-            );
+        if !stashes_collapsed {
+            let all = s.changes.stashes_all;
+            let shown = if all { s.stashes.len() } else { STASHES_SHOWN };
+            let mut list = col().key("stash-list").w_full().gap(2.0);
+            for stash in s.stashes.iter().take(shown) {
+                list = list.child(stash_row(s, stash));
+            }
+            let more = s.stashes.len().saturating_sub(shown);
+            if more > 0 {
+                list = list.child(
+                    row()
+                        .key("stashes-more")
+                        .w_full()
+                        .h(28.0)
+                        .px(8.0)
+                        .items_center()
+                        .radius(t::RADIUS_ROW)
+                        .hover_fill(t::row_hover())
+                        .focusable(true)
+                        .on_press(|s: &mut State, _tx: &mut Tx| s.changes.stashes_all = true)
+                        .child(ui::muted(format!("{more} more"))),
+                );
+            }
+            stashes = stashes.child(ui::bar(list.scroll(Default::default()).max_h(230.0)));
         }
         rail = rail.child(el().w_full().px(10.0).child(stashes));
     }
@@ -350,6 +380,57 @@ fn files_rail(s: &State) -> El {
         "Resize files",
         rail.on_key(files_key),
     )
+}
+
+/// Stashes listed before the rest fold into a count.
+const STASHES_SHOWN: usize = 5;
+
+/// One stash. Pressing it shows its diff, with what can be done to it above.
+fn stash_row(s: &State, stash: &refs::Stash) -> El {
+    let id = StashId::of(stash);
+    let current = s.changes.stash.as_ref() == Some(&id);
+    row()
+        .key(format!("stash-{}", stash.commit))
+        .fold_glide(t::motion::FOLD)
+        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .fill(if current {
+            t::row_on()
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover_fill(if current { t::row_on() } else { t::row_hover() })
+        .focusable(true)
+        .help(stash.message.clone())
+        .on_press(move |s: &mut State, _tx: &mut Tx| {
+            s.changes.stash = Some(id.clone());
+            s.show_current_file();
+        })
+        .child(
+            ui::words(
+                stash.message.clone(),
+                t::ui(),
+                if current {
+                    t::text_strong()
+                } else {
+                    t::text_soft()
+                },
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+        )
+        .child(ui::mono_muted(format!("@{{{}}}", stash.index)))
+}
+
+/// Moves the pane from a stash back to the files.
+fn leave_stash(s: &mut State) {
+    s.changes.stash = None;
 }
 
 fn clean_row() -> El {
@@ -399,15 +480,77 @@ fn heading_row(
             if let Some(path) = &first
                 && s.files.go_to_file(section, path)
             {
+                leave_stash(s);
                 s.show_current_file();
             }
         });
     }
-    heading
+    let heading = heading
         .child(chevron)
         .child(ui::section(section.label()))
         .child(ui::spring())
-        .child(ui::words(count.to_string(), t::section(), t::label()))
+        .child(ui::words(count.to_string(), t::section(), t::label()));
+    let (icon, name) = match section {
+        Section::Staged => (&ui::ICON_MINUS, "Unstage all"),
+        Section::Unstaged | Section::Untracked => (&ui::ICON_PLUS, "Stage all"),
+        Section::Conflicts => return heading,
+    };
+    if live.is_none() {
+        return heading;
+    }
+    heading.pr(5.0).child(
+        ui::row_action(format!("files-{slug}-all"), icon, name).on_press(
+            move |s: &mut State, _tx: &mut Tx| {
+                // The shared verb takes the side the cursor is in.
+                if let Some(path) = s.files.paths_in(section).first().cloned()
+                    && s.files.go_to_file(section, &path)
+                {
+                    leave_stash(s);
+                    run(s, "files.stage-all");
+                }
+            },
+        ),
+    )
+}
+
+/// What a file row's buttons do to it: the shared verb, on that row.
+fn file_actions(section: Section, path: &PathBytes, key: &str) -> Vec<El> {
+    let action = |name: &str, icon, label: &str, command: &'static str| {
+        let path = path.clone();
+        ui::row_action(format!("{key}-{name}"), icon, label).on_press(
+            move |s: &mut State, _tx: &mut Tx| {
+                if s.files.go_to_file(section, &path) {
+                    leave_stash(s);
+                    s.show_current_file();
+                    run(s, command);
+                }
+            },
+        )
+    };
+    match section {
+        Section::Staged => vec![action("unstage", &ui::ICON_MINUS, "Unstage", "files.stage")],
+        Section::Unstaged | Section::Untracked => vec![
+            action("discard", &ui::ICON_DISCARD, "Discard", "files.discard"),
+            action("stage", &ui::ICON_PLUS, "Stage", "files.stage"),
+        ],
+        // Its answers are above its diff, where there is room to name them.
+        Section::Conflicts => Vec::new(),
+    }
+}
+
+/// The element key of a file's row.
+pub fn row_key(section: Section, path_text: &str) -> String {
+    switch::file_key(section.slug(), path_text)
+}
+
+/// The identity a row keeps as its file moves between sections. The staged
+/// row of a file that is also unstaged gets one of its own.
+fn matched_id(file: &gitten_app::panes::files::FileEntry, twice: bool) -> String {
+    if twice && file.section == Section::Staged {
+        format!("file-staged:{}", file.path_text)
+    } else {
+        format!("file:{}", file.path_text)
+    }
 }
 
 /// One file. `press` is its place in the live list; a row drawn through a
@@ -436,11 +579,13 @@ fn file_row(
         .items_center()
         .radius(t::RADIUS_ROW)
         .fill(fill)
-        .hover_fill(t::row_on())
+        .hover_fill(if current { t::row_on() } else { t::row_hover() })
+        .hover_group_pointer()
         .focusable(true)
         .child(name_and_dir(&file.path_text, fg));
     if let Some(shown) = press {
-        r = r.on_press(move |s: &mut State, _tx: &mut Tx| {
+        r = r.pr(5.0).on_press(move |s: &mut State, _tx: &mut Tx| {
+            leave_stash(s);
             s.files.go_to(shown);
             s.show_current_file();
         });
@@ -448,13 +593,29 @@ fn file_row(
     match file.section {
         Section::Untracked => r = r.child(ui::tag("new", Tone::Good)),
         Section::Conflicts => r = r.child(ui::tag("conflict", Tone::Bad)),
+        _ if file.mark == Mark::Delete => r = r.child(ui::tag("deleted", Tone::Bad)),
+        _ if file.mark == Mark::Add => r = r.child(ui::tag("new", Tone::Good)),
         _ => {}
     }
     if file.renamed_from.is_some() {
         r = r.child(ui::tag("renamed", Tone::Info));
     }
     if let Some((staged, total)) = counts {
-        r = r.child(ui::muted(format!("{staged}/{total}")).shrink_by(0.0));
+        r = r.child(
+            ui::muted(format!("{staged}/{total}"))
+                .key("hunks")
+                .shrink_by(0.0)
+                .help(format!(
+                    "{staged} of {} staged",
+                    ui::count(total as usize, "hunk")
+                )),
+        );
+    }
+    if press.is_some() {
+        let actions = file_actions(file.section, &file.path, key);
+        if !actions.is_empty() {
+            r = r.child(ui::row_actions(current, actions).key("actions"));
+        }
     }
     r
 }
@@ -509,26 +670,32 @@ fn files_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     // The names the rail answers, as statics so the borrow of the keymap
     // ends before the state changes.
-    let command = match crate::keys::command(s, "files", ev) {
-        Some("view.down") => "view.down",
-        Some("view.up") => "view.up",
-        Some("files.stage") => "files.stage",
-        Some("files.stage-all") => "files.stage-all",
-        Some("files.generate-commit-message") => "files.generate-commit-message",
-        _ => return false,
-    };
-    if command == "files.generate-commit-message" {
-        start_generate(s);
+    const VERBS: [&str; 9] = [
+        "files.stage",
+        "files.stage-all",
+        "files.discard",
+        "files.ignore",
+        "files.stash",
+        "files.resolve-ours",
+        "files.resolve-theirs",
+        "files.resolve-both",
+        "files.resolve-keep",
+    ];
+    let name = crate::keys::command(s, "files", ev);
+    if let Some(verb) = VERBS.into_iter().find(|v| Some(*v) == name) {
+        run(s, verb);
         return true;
     }
-    match command {
-        "view.down" => s.files.down(),
-        "view.up" => s.files.up(),
-        verb => {
-            run(s, verb);
+    match name {
+        Some("files.generate-commit-message") => {
+            start_generate(s);
             return true;
         }
+        Some("view.down") => s.files.down(),
+        Some("view.up") => s.files.up(),
+        _ => return false,
     }
+    leave_stash(s);
     s.show_current_file();
     true
 }
@@ -555,6 +722,13 @@ fn diff_pane(s: &State) -> El {
         .px(20.0)
         .py(16.0)
         .gap(12.0);
+    if let Some(stash) = &s.changes.stash {
+        main = main.child(stash_bar(s, stash));
+    } else if let Some(file) = s.files.current_file()
+        && file.section == Section::Conflicts
+    {
+        main = main.child(conflict_bar(s, file));
+    }
     // Each state keyed by what it is, so one never morphs into another's
     // slot; the loading placeholder is centred like the empty state it
     // stands in for, and delayed (see the strip) so a quick load shows the
@@ -563,6 +737,15 @@ fn diff_pane(s: &State) -> El {
     match &s.diff {
         // Nothing showing, not nothing loaded: a clean tree, or every
         // section folded away to its heading.
+        None if s.diff_error.is_some() => {
+            main = main.child(
+                col()
+                    .key("changes-diff-error")
+                    .gap(4.0)
+                    .child(ui::ui("Diff unavailable"))
+                    .child(ui::muted(s.diff_error.clone().unwrap_or_default()).wrap_anywhere()),
+            );
+        }
         None if s.files.available() && !any_file_showing(s) => {
             main = main
                 .items_center()
@@ -581,15 +764,226 @@ fn diff_pane(s: &State) -> El {
                 .child(ui::muted(format!("{} · no changes", diff.label)).key("changes-diff-empty"))
         }
         Some(diff) => {
+            // A conflict is answered whole, by the bar above it.
+            let conflict = s.selected_conflict().is_some();
+            let side = hunk_side(&diff.source).filter(|_| !conflict);
             for (i, file) in diff.painted.iter().enumerate() {
-                main = main.child(file_card(i, file, &s.host.theme));
+                main = main.child(file_card(i, file, &s.host.theme, SHOWN, side));
             }
         }
     }
     ui::bar(main.scroll(Default::default()))
 }
 
-fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
+/// The bar over a stash's diff: what it is, and what can be done with it.
+fn stash_bar(s: &State, id: &StashId) -> El {
+    let message = s
+        .stashes
+        .iter()
+        .find(|e| e.commit == id.commit)
+        .map(|e| e.message.clone())
+        .unwrap_or_default();
+    pane_bar("stash-bar", format!("stash@{{{}}}", id.index), message)
+        .child(verb("stash-drop", "Drop", "stashes.drop"))
+        .child(verb("stash-pop", "Pop", "stashes.pop").help("Apply, then drop"))
+        .child(verb("stash-apply", "Apply", "stashes.apply"))
+}
+
+/// The bar over a conflicted file: how the sides disagree, and the answers
+/// git takes for it.
+fn conflict_bar(s: &State, file: &gitten_app::panes::files::FileEntry) -> El {
+    let how = match file.letters {
+        "UU" => "both modified",
+        "AA" => "both added",
+        "DD" => "both deleted",
+        "AU" => "added by ours",
+        "UA" => "added by theirs",
+        "DU" => "deleted by ours",
+        "UD" => "deleted by theirs",
+        _ => "",
+    };
+    let answer = |key: &str, label: &str, command: &'static str| {
+        Button::new(key, label)
+            .keys(crate::keys::cap(s, "files", command))
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| run(s, command))
+    };
+    // A rebase replays your commits onto the other branch, so git's `ours` is
+    // that branch and `theirs` is your commit.
+    let rebasing = s
+        .operation
+        .is_some_and(|o| o.kind == gitten_core::operation::Kind::Rebase);
+    let (ours, theirs) = if rebasing {
+        ("The branch rebased onto", "The commit being replayed")
+    } else {
+        ("The branch checked out", "The incoming change")
+    };
+    let mut bar = pane_bar("conflict-bar", "Conflict".into(), how.into())
+        .child(answer("resolve-ours", "Ours", "files.resolve-ours").help(ours))
+        .child(answer("resolve-theirs", "Theirs", "files.resolve-theirs").help(theirs));
+    // Joining them needs both to be there.
+    if matches!(file.letters, "UU" | "AA") {
+        bar = bar
+            .child(answer("resolve-both", "Both", "files.resolve-both").help("Ours, then theirs"));
+    }
+    bar.child(
+        answer("resolve-keep", "Mark resolved", "files.resolve-keep")
+            .help("Take the file as it is on disk"),
+    )
+}
+
+fn pane_bar(key: &str, title: String, detail: String) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(ui::words(title, t::ui_strong(), t::text_strong()).shrink_by(0.0))
+        .child(
+            ui::muted(detail.clone())
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .help(detail),
+        )
+}
+
+fn verb(key: &str, label: &str, command: &'static str) -> El {
+    Button::new(key, label)
+        .build()
+        .on_press(move |s: &mut State, _tx: &mut Tx| run(s, command))
+}
+
+// ------------------------------------------------------------------- hunks
+
+/// Which side of the index a shown diff is, when its hunks can be moved one
+/// at a time.
+fn hunk_side(source: &DiffSource) -> Option<HunkSide> {
+    match source {
+        DiffSource::Staged { .. } => Some(HunkSide::Staged),
+        DiffSource::Unstaged { .. } => Some(HunkSide::Unstaged),
+        _ => None,
+    }
+}
+
+/// A hunk verb on its way through the queue. Aiming it reads the file again
+/// (`act::hunk_job`), so that happens with the write and not on a press.
+struct HunkWrite {
+    name: String,
+    command: &'static str,
+    ask: HunkAsk,
+    repo: gitten_git::Handle,
+    differs: gitten_core::differ::Differs,
+    overrides: gitten_core::differ::Overrides,
+}
+
+impl Job for HunkWrite {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn run(self: Box<Self>) -> Result<(), String> {
+        act::hunk_job(
+            self.command,
+            self.ask,
+            &self.repo,
+            &self.differs,
+            &self.overrides,
+        )?
+        .run()
+    }
+}
+
+/// The hunk verbs, by the shared names. They are not in the shared dispatch
+/// table because only a client knows which hunk it means; here it is the one
+/// whose button was pressed. False for any other command.
+pub fn hunk_verb(s: &mut State, command: &str) -> bool {
+    let (command, what) = match command {
+        "diff.stage-hunk" => ("diff.stage-hunk", "stage"),
+        "diff.unstage-hunk" => ("diff.unstage-hunk", "unstage"),
+        "diff.discard-hunk" => ("diff.discard-hunk", "discard"),
+        _ => return false,
+    };
+    let Some((side, path, hunk)) = s.changes.hunk.clone() else {
+        return true;
+    };
+    if command == "diff.discard-hunk" {
+        let aim = format!("{path}\0{}", hunk.header);
+        if !s.confirm_or_arm(command, aim.as_bytes()) {
+            s.ask(format!("discard this hunk of {path}?"));
+            return true;
+        }
+    }
+    let job = HunkWrite {
+        name: format!("{what} hunk of {path}"),
+        command,
+        ask: HunkAsk {
+            path,
+            side,
+            selection: HunkSelection::Whole(hunk),
+        },
+        repo: s.repo.clone(),
+        differs: s.host.differ.clone(),
+        overrides: s.changes.overrides.clone(),
+    };
+    s.submit(Box::new(job));
+    true
+}
+
+/// A hunk's header, with its buttons when its side has any.
+fn hunk_head(file: &diff::File, i: usize, h: usize, theme: &Theme, side: Option<HunkSide>) -> El {
+    let head = diff::fold(&file.hunks[h].header, theme).key(format!("hunk-{i}-{h}"));
+    let Some(side) = side else {
+        return head;
+    };
+    let action = |name: &str, label: &str, command: &'static str| {
+        Button::new(format!("hunk-{i}-{h}-{name}"), label)
+            .small()
+            .ghost()
+            .build()
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.changes.hunk = s.diff.as_ref().and_then(|d| {
+                    let file = d.files.get(i)?;
+                    Some((side, file.path.clone(), file.hunks.get(h)?.clone()))
+                });
+                run(s, command);
+            })
+    };
+    match side {
+        HunkSide::Staged => head.child(action("unstage", "Unstage hunk", "diff.unstage-hunk")),
+        _ => head
+            .child(action("discard", "Discard hunk", "diff.discard-hunk"))
+            .child(action("stage", "Stage hunk", "diff.stage-hunk")),
+    }
+}
+
+// -------------------------------------------------------------- file cards
+
+/// Where a card's rows find their file again: the windowed list builds them
+/// from the state, long after the card was.
+#[derive(Clone, Copy)]
+pub struct Cards {
+    pub key: &'static str,
+    pub get: fn(&State, usize) -> Option<&diff::File>,
+    pub get_mut: fn(&mut State, usize) -> Option<&mut diff::File>,
+}
+
+/// The files of the diff this screen shows.
+const SHOWN: Cards = Cards {
+    key: "diff",
+    get: |s, i| s.diff.as_ref()?.painted.get(i),
+    get_mut: |s, i| s.diff.as_mut()?.painted.get_mut(i),
+};
+
+/// One file's diff as a card. `side` offers the hunk verbs of that side.
+pub fn file_card(
+    i: usize,
+    file: &diff::File,
+    theme: &Theme,
+    cards: Cards,
+    side: Option<HunkSide>,
+) -> El {
+    let key = cards.key;
     // The counts never shrink: the path beside them is what gives.
     let mut stats = row()
         .shrink_by(0.0)
@@ -607,17 +1001,17 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
             t::muted(),
         ));
     }
-    let card = ui::card(format!("diff-file-{i}")).child(
+    let card = ui::card(format!("{key}-file-{i}")).child(
         ui::card_head()
             .child(ui::path(&file.path))
             .child(ui::spring())
             .children(file.markdown().then(|| {
                 ui::document_switch(
-                    &format!("diff-document-{i}"),
+                    &format!("{key}-document-{i}"),
                     file.hunks.first().is_some_and(|h| h.rendering),
                     true,
                     move |s, on| {
-                        if let Some(file) = s.diff.as_mut().and_then(|d| d.painted.get_mut(i)) {
+                        if let Some(file) = (cards.get_mut)(s, i) {
                             for h in &mut file.hunks {
                                 h.rendering = on;
                             }
@@ -627,60 +1021,87 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
             }))
             .child(stats),
     );
-    // Where each hunk's rows start, its header first for all but the first.
-    let mut total = 0;
-    let starts: Rc<[usize]> = file
-        .hunks
-        .iter()
-        .enumerate()
-        .map(|(h, hunk)| {
-            let start = total;
-            total += hunk.len() + usize::from(h > 0);
-            start
-        })
-        .collect();
+    let rows = Rows::of(file, side.is_some());
+    let total = rows.total;
     if total <= diff::VIRTUAL_ABOVE {
-        return card.children((0..total).map(|n| diff_row(file, &starts, theme, n)));
+        return card.children((0..total).map(|n| diff_row(file, i, &rows, theme, side, n)));
     }
     let laid = file.hunks.iter().map(|h| h.version()).max().unwrap_or(0);
     let rendered = file.hunks.first().is_some_and(|h| h.rendering);
     let version = laid << 1 | u64::from(rendered);
-    let heights = starts.clone();
+    let heights = rows.clone();
     card.child(diff::windowed(
-        format!("diff-rows-{i}-{}", file.path),
+        format!("{key}-rows-{i}-{}", file.path),
         total,
         version,
         |n, emit| diff::numbered("diff-row-", n, emit),
         move |s: &State, n| {
-            let file = s.diff.as_ref()?.painted.get(i)?;
-            let (h, row) = row_at(&heights, n);
+            let file = (cards.get)(s, i)?;
+            let (h, row) = heights.at(n);
             match row {
                 Some(row) => file.hunks.get(h)?.row_height(row),
                 None => Some(t::LINE_H),
             }
         },
-        move |s: &State, n| match s.diff.as_ref().and_then(|d| d.painted.get(i)) {
-            Some(file) => diff_row(file, &starts, &s.host.theme, n),
+        move |s: &State, n| match (cards.get)(s, i) {
+            Some(file) => diff_row(file, i, &rows, &s.host.theme, side, n),
             None => el(),
         },
     ))
 }
 
-/// The hunk row `n` of a file falls in, and its row there; `None` is the
-/// hunk's header.
-fn row_at(starts: &[usize], n: usize) -> (usize, Option<usize>) {
-    let h = starts.partition_point(|&start| start <= n) - 1;
-    (h, (n - starts[h]).checked_sub(usize::from(h > 0)))
+/// Which hunk each row of a file's card falls in. A header stands between
+/// two hunks, and over the first one only where it has buttons to carry.
+#[derive(Clone)]
+struct Rows {
+    starts: Rc<[usize]>,
+    total: usize,
+    first: bool,
 }
 
-fn diff_row(file: &diff::File, starts: &[usize], theme: &Theme, n: usize) -> El {
-    let (h, row) = row_at(starts, n);
+impl Rows {
+    fn of(file: &diff::File, first: bool) -> Rows {
+        let mut total = 0;
+        let starts = file
+            .hunks
+            .iter()
+            .enumerate()
+            .map(|(h, hunk)| {
+                let start = total;
+                total += hunk.len() + usize::from(first || h > 0);
+                start
+            })
+            .collect();
+        Rows {
+            starts,
+            total,
+            first,
+        }
+    }
+
+    /// The hunk row `n` falls in, and its row there; `None` is the header.
+    fn at(&self, n: usize) -> (usize, Option<usize>) {
+        let h = self.starts.partition_point(|&start| start <= n) - 1;
+        let head = usize::from(self.first || h > 0);
+        (h, (n - self.starts[h]).checked_sub(head))
+    }
+}
+
+fn diff_row(
+    file: &diff::File,
+    i: usize,
+    rows: &Rows,
+    theme: &Theme,
+    side: Option<HunkSide>,
+    n: usize,
+) -> El {
+    let (h, row) = rows.at(n);
     match row {
         Some(row) if row < file.hunks[h].len() => {
             diff::line(&file.row(h, row, theme), theme, false)
         }
         Some(_) => el(),
-        None => diff::fold(&file.hunks[h].header, theme),
+        None => hunk_head(file, i, h, theme, side),
     }
 }
 
@@ -692,6 +1113,7 @@ fn draft_rail(s: &State) -> El {
         .key("draft-title")
         .on_edit(|s: &mut State| &mut s.summary)
         .single_line()
+        .label_static("Commit title")
         .placeholder("Title", t::muted())
         .w_full()
         .color(t::text_strong())
@@ -701,8 +1123,12 @@ fn draft_rail(s: &State) -> El {
                 start_generate(s);
                 return true;
             }
-            if ev.key == Key::Enter && !ev.mods.cmd {
-                tx.focus("draft-body", true);
+            if ev.key == Key::Enter {
+                if ev.mods.cmd {
+                    commit_draft(s, tx);
+                } else {
+                    tx.focus("draft-body", true);
+                }
                 return true;
             }
             false
@@ -711,14 +1137,19 @@ fn draft_rail(s: &State) -> El {
         .key("draft-body")
         .on_edit(|s: &mut State| &mut s.description)
         .return_inserts_newline(true)
+        .label_static("Commit body")
         .placeholder("Body", t::muted())
         .w_full()
         .h(96.0)
         .color(t::text_soft())
         .no_focus_ring()
-        .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+        .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if crate::keys::command(s, "files", ev) == Some("files.generate-commit-message") {
                 start_generate(s);
+                return true;
+            }
+            if ev.key == Key::Enter && ev.mods.cmd {
+                commit_draft(s, tx);
                 return true;
             }
             false
@@ -780,13 +1211,12 @@ fn draft_rail(s: &State) -> El {
         .child(
             row()
                 .gap(4.0)
-                .pl(18.0)
                 .items_center()
                 .child(ui::chip(
-                    if listed {
-                        format!("{} staged", ui::count(staged, "hunk"))
-                    } else {
-                        "loading".to_string()
+                    match staged {
+                        _ if !listed => "loading".to_string(),
+                        0 => "nothing staged".to_string(),
+                        n => format!("{} staged", ui::count(n, "hunk")),
                     },
                     false,
                 ))
@@ -858,9 +1288,13 @@ fn draft_rail(s: &State) -> El {
                     ),
             );
     }
-    let ready = !s.summary.text.trim().is_empty() && staged > 0;
-    let commit = Button::new("commit", "Commit").keys("⌘↵");
-    let commit = if ready { commit.primary() } else { commit };
+    let commit = Button::new("commit", "Commit").keys("⌘↵").primary();
+    let commit = match no_commit(s) {
+        Some(why) => commit.unavailable(why).build(),
+        None => commit
+            .build()
+            .on_press(|s: &mut State, tx: &mut Tx| commit_draft(s, tx)),
+    };
     let rail = ui::rail("drafts", s.changes.panes.width(ui::Side::Right), false)
         .child(
             row()
@@ -882,26 +1316,14 @@ fn draft_rail(s: &State) -> El {
                 .py(12.0)
                 .radius(10.0)
                 .fill(t::strip())
-                .child(
-                    row()
-                        .child(ui::muted("git, on commit"))
-                        .child(ui::spring())
-                        .child(ui::kbd("⌘`")),
-                )
+                .child(ui::muted("git, on commit"))
                 .child(ui::words(
                     "git commit -F msg.txt",
                     t::mono_small(),
                     t::text_soft(),
                 )),
         )
-        .child(
-            row().px(12.0).pb(14.0).child(
-                commit
-                    .build()
-                    .grow(1.0)
-                    .on_press(|s: &mut State, _tx: &mut Tx| commit_draft(s)),
-            ),
-        );
+        .child(row().px(12.0).pb(14.0).child(commit.grow(1.0)));
     ui::side_slot(
         &s.changes.panes,
         panes_of,
@@ -920,7 +1342,7 @@ fn draft_rail(s: &State) -> El {
 /// answer can tell typing done before the ask (which pressing ✦ already
 /// agreed to replace) apart from typing done while it was in flight
 /// (which it must not).
-fn start_generate(s: &mut State) {
+pub fn start_generate(s: &mut State) {
     if s.changes.commit_rx.is_some() || !s.answered("files") {
         return;
     }
@@ -982,26 +1404,47 @@ pub fn poll(s: &mut State) -> bool {
             }
         }
         Err(error) => {
-            s.changes.commit_error = Some(error.clone());
-            s.notice = Some(format!("✦ {error}"));
+            // The draft rail shows it, with Retry beside it.
+            s.changes.commit_error = Some(error);
         }
     }
     true
 }
 
+/// Why the draft cannot be committed, when it cannot.
+fn no_commit(s: &State) -> Option<&'static str> {
+    if s.pending_commit {
+        Some("Committing")
+    } else if !s.answered("files") {
+        Some("Loading")
+    } else if !s.files.paths_in(Section::Conflicts).is_empty() {
+        Some("Unresolved conflicts")
+    } else if s.files.paths_in(Section::Staged).is_empty() {
+        Some("Nothing staged")
+    } else if s.summary.text.trim().is_empty() {
+        Some("No title")
+    } else {
+        None
+    }
+}
+
 /// The draft's title and body as one message, through the shared verb.
-fn commit_draft(s: &mut State) {
-    let title = s.summary.text.trim().to_string();
-    if title.is_empty() {
-        s.notice = Some("a commit needs a title".into());
+pub fn commit_draft(s: &mut State, tx: &mut Tx) {
+    if let Some(why) = no_commit(s) {
+        s.say_plain(why);
+        if s.summary.text.trim().is_empty() {
+            tx.focus("draft-title", true);
+        }
         return;
     }
-    let body = s.description.text.trim();
+    let title = s.summary.text.trim().to_string();
+    let body = s.description.text.trim().to_string();
     let message = if body.is_empty() {
-        title
+        title.clone()
     } else {
         format!("{title}\n\n{body}")
     };
+    s.changes.committed = (title, body);
     act::commit_message(s, message);
 }
 
@@ -1012,8 +1455,29 @@ mod tests {
     #[test]
     fn a_files_rows_run_through_its_hunk_headers() {
         // Two rows, then a header and one row.
-        let starts = [0, 2];
-        let all: Vec<_> = (0..4).map(|n| row_at(&starts, n)).collect();
+        let rows = Rows {
+            starts: [0, 2].into(),
+            total: 4,
+            first: false,
+        };
+        let all: Vec<_> = (0..4).map(|n| rows.at(n)).collect();
         assert_eq!(all, [(0, Some(0)), (0, Some(1)), (1, None), (1, Some(0))]);
+        // A header over the first hunk too, where it has buttons.
+        let rows = Rows {
+            starts: [0, 3].into(),
+            total: 5,
+            first: true,
+        };
+        let all: Vec<_> = (0..5).map(|n| rows.at(n)).collect();
+        assert_eq!(
+            all,
+            [
+                (0, None),
+                (0, Some(0)),
+                (0, Some(1)),
+                (1, None),
+                (1, Some(0))
+            ]
+        );
     }
 }

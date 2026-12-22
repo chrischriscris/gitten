@@ -243,11 +243,11 @@ fn apply_value(s: &mut State, id: &str, value: Value) {
     match outcome {
         Ok(warning) => {
             if let Some(warning) = warning {
-                s.notice = Some(warning);
+                s.say_plain(&warning);
             }
         }
         Err(error) => {
-            s.notice = Some(error);
+            s.say_failed(&error);
             return;
         }
     }

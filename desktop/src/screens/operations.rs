@@ -1,6 +1,7 @@
 //! Operations: the log of every change to HEAD, with a way to restore any
 //! entry. Built over HEAD's reflog until working-tree snapshots land under
-//! `refs/gitten/undo`; the restore verb is drawn but waits on that backend.
+//! `refs/gitten/undo`, so Restore moves the branch and keeps every change:
+//! `reflog.recover`, a soft reset that asks first.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -33,6 +34,9 @@ pub struct Model {
     loaded: bool,
     was_on: bool,
     was_pending: bool,
+    /// `State::refreshes` as of the last read: more since means the
+    /// repository was read again and this log is from before.
+    refreshes: u64,
     /// Index into [`Filter::ALL`], the segmented control's selection.
     filter: usize,
     /// Index into the rows the filter and search leave visible.
@@ -67,6 +71,7 @@ impl Default for Model {
             loaded: false,
             was_on: false,
             was_pending: false,
+            refreshes: 0,
             filter: 0,
             selected: 0,
             query: TextEdit::new(""),
@@ -87,6 +92,25 @@ impl Default for Model {
 }
 
 impl Model {
+    /// The selected operation, in the log's own order.
+    fn selected(&self) -> Option<(usize, &Row)> {
+        let at = self.selected.min(self.visible.len().saturating_sub(1));
+        let &i = self.visible.get(at)?;
+        Some((i, self.log.row(i)?))
+    }
+
+    /// Where Restore puts the branch: the entry under the selected one, which
+    /// is where HEAD was before it.
+    pub fn target(&self) -> Option<ReflogEntry> {
+        let (i, row) = self.selected()?;
+        Some(ReflogEntry {
+            commit: row.old.clone()?,
+            selector: format!("HEAD@{{{}}}", i + 1),
+            message: self.log.row(i + 1)?.message.clone(),
+            time: None,
+        })
+    }
+
     fn refilter(&mut self) {
         self.visible = self
             .log
@@ -114,6 +138,8 @@ pub fn poll(s: &mut State) -> bool {
     s.operations.was_on = on;
     s.operations.was_pending = pending_now;
 
+    let moved = s.operations.refreshes != s.refreshes;
+
     let mut changed = false;
     let answer = match s.operations.rx.as_ref().map(|rx| rx.try_recv()) {
         Some(Ok(answer)) => Some(Some(answer)),
@@ -132,7 +158,7 @@ pub fn poll(s: &mut State) -> bool {
                 changed = true;
             }
             Some(Err(error)) => {
-                s.notice = Some(error);
+                s.say_failed(&error);
                 s.operations.loaded = true;
                 changed = true;
             }
@@ -147,11 +173,12 @@ pub fn poll(s: &mut State) -> bool {
     let need = on
         && s.answered("branches")
         && s.operations.rx.is_none()
-        && (entering || !s.operations.loaded || finished_write);
+        && (entering || !s.operations.loaded || finished_write || moved);
     if need {
         let host = s.host.clone();
         let rx = s.spawn_read(move |repo| load_reflog(repo, &host));
         s.operations.rx = Some(rx);
+        s.operations.refreshes = s.refreshes;
         s.operations.loading = true;
         s.operations.loaded = true;
         changed = true;
@@ -447,9 +474,6 @@ fn footer(s: &State) -> El {
 }
 
 fn detail_rail(s: &State) -> El {
-    let visible = &s.operations.visible;
-    let at = s.operations.selected.min(visible.len().saturating_sub(1));
-    let selected = visible.get(at).and_then(|&i| s.operations.log.row(i));
     let rail = ui::rail("op-rail", s.operations.panes.width(ui::Side::Right), false)
         .px(16.0)
         .py(16.0)
@@ -465,7 +489,7 @@ fn detail_rail(s: &State) -> El {
             rail,
         )
     };
-    let Some(entry) = selected else {
+    let Some((_, entry)) = s.operations.selected() else {
         return wrap(rail.child(ui::muted("no operation selected")));
     };
     let old = entry
@@ -521,21 +545,35 @@ fn detail_rail(s: &State) -> El {
         ],
         80.0,
     );
-    let option = col()
-        .key("restore-this")
-        .w_full()
-        .gap(3.0)
-        .px(10.0)
-        .py(10.0)
-        .radius(t::RADIUS_CONTROL)
-        .fill(t::accent_well())
-        .border(1.0, t::accent_line())
-        .child(ui::words("This entry", t::ui_strong(), t::text_strong()))
-        .child(ui::words(
-            format!("HEAD back at {old}"),
-            t::caption(),
-            t::muted(),
-        ));
+    let rail = rail.child(head).child(facts);
+    if let Some(why) = no_restore(s, entry) {
+        return wrap(
+            rail.child(ui::spring())
+                .child(ui::words(why.clone(), t::caption(), t::muted()))
+                .child(
+                    Button::new("restore-entry", "Restore")
+                        .unavailable(why)
+                        .build()
+                        .w_full()
+                        .h(34.0),
+                ),
+        );
+    }
+    let branch = s
+        .head_branch()
+        .map_or_else(|| "HEAD".into(), |b| b.display().into_owned());
+    let effect = ui::facts(
+        &[
+            (
+                "Moves",
+                ui::mono(format!("{branch} → {old}"))
+                    .truncate()
+                    .help(old.clone()),
+            ),
+            ("Changes", ui::ui("kept, staged")),
+        ],
+        80.0,
+    );
     let restore_collapsed = s.operations.restore_collapsed;
     let runs_collapsed = s.operations.runs_collapsed;
     let mut restore_group = col().key("op-restore").w_full().gap(8.0).child(
@@ -555,12 +593,12 @@ fn detail_rail(s: &State) -> El {
     );
     if !restore_collapsed {
         restore_group = restore_group.child(
-            option
+            effect
                 .fold_glide(t::motion::FOLD)
                 .transition_motion(t::motion::INSTANT, t::motion::INSTANT),
         );
     }
-    let command = format!("git reset --keep {old}");
+    let command = format!("git reset --soft {old}");
     let mut runs = col().key("op-runs").w_full().gap(6.0).child(
         row()
             .w_full()
@@ -583,26 +621,54 @@ fn detail_rail(s: &State) -> El {
                 .transition_motion(t::motion::INSTANT, t::motion::INSTANT),
         );
     }
-    let restore = Button::new("restore-entry", "Restore entry")
-        .primary()
-        .keys("⌘⇧Z")
-        .unavailable("Not built yet")
-        .build()
-        .w_full()
-        .h(34.0);
     wrap(
-        rail.child(head)
-            .child(facts)
-            .child(restore_group)
+        rail.child(restore_group)
             .child(runs)
             .child(ui::spring())
-            .child(ui::words(
-                "Restore: logged as a new operation",
-                t::caption(),
-                t::muted(),
-            ))
-            .child(restore),
+            .child(
+                Button::new("restore-entry", "Restore")
+                    .primary()
+                    .keys("⇧⌘Z")
+                    .build()
+                    .w_full()
+                    .h(34.0)
+                    .on_press(|s: &mut State, _tx: &mut Tx| restore(s)),
+            ),
     )
+}
+
+/// Why the selected entry has nothing to restore, when it has not. Restore
+/// moves the branch HEAD is on, so an entry that moved another branch, or
+/// none, has nothing for it to undo.
+fn no_restore(s: &State, entry: &Row) -> Option<String> {
+    let Some(old) = &entry.old else {
+        return Some("First entry".into());
+    };
+    if *old == entry.commit {
+        return Some("No change".into());
+    }
+    if entry.kind == Kind::Checkout {
+        return Some("A checkout moves no branch".into());
+    }
+    let here = s.head_branch().map(|b| b.display().into_owned());
+    match (&entry.desk, here) {
+        (Some(on), Some(here)) if *on != here => Some(format!("Made on {on}")),
+        (Some(on), None) => Some(format!("Made on {on}")),
+        _ => None,
+    }
+}
+
+/// Puts the branch back where it was before the selected entry, through the
+/// shared verb, which asks first.
+pub fn restore(s: &mut State) {
+    let refused = match s.operations.selected() {
+        Some((_, entry)) => no_restore(s, entry),
+        None => Some("No operation selected".into()),
+    };
+    match refused {
+        Some(why) => s.say_plain(&why),
+        None => crate::notice::run(s, "reflog.recover"),
+    }
 }
 
 /// `HH:MM` today, `Dec 18` before, `—` when the reader had no date.

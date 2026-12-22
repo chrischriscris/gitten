@@ -973,12 +973,18 @@ pub fn numbered(prefix: &str, n: usize, emit: &mut dyn FnMut(&str)) {
 
 /// A muted row between hunks: a hunk header.
 pub fn fold(text: &str, theme: &Theme) -> El {
-    row().w_full().h(t::LINE_H).items_center().pl(106.0).child(
-        ui::words(text.to_string(), t::code(), color(theme.diff.hunk_fg))
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate(),
-    )
+    row()
+        .w_full()
+        .h(t::LINE_H)
+        .items_center()
+        .pl(106.0)
+        .pr(8.0)
+        .child(
+            ui::words(text.to_string(), t::code(), color(theme.diff.hunk_fg))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
 }
 
 fn refresh(s: &mut State) {
@@ -992,8 +998,7 @@ fn refresh(s: &mut State) {
 
 pub fn reload(s: &mut State) {
     s.review.invalidate_paint();
-    s.diff = None;
-    s.show_current_file();
+    s.redraw_diff();
 }
 
 fn layout(s: &mut State, i: usize) {
@@ -1002,21 +1007,33 @@ fn layout(s: &mut State, i: usize) {
 }
 
 pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
-    match crate::keys::command(s, "diff", ev) {
-        Some("diff.cycle-layout") => layout(s, usize::from(s.host.layout != "split")),
-        Some("diff.cycle-wrap") => {
+    let name = match crate::keys::command(s, "diff", ev) {
+        Some("diff.cycle-layout") => "diff.cycle-layout",
+        Some("diff.cycle-wrap") => "diff.cycle-wrap",
+        _ => return false,
+    };
+    cycle(s, name);
+    true
+}
+
+/// Moves the layout or the wrap on to its next value, by command name.
+pub fn cycle(s: &mut State, name: &str) {
+    match name {
+        "diff.cycle-layout" => layout(s, usize::from(s.host.layout != "split")),
+        "diff.cycle-wrap" => {
             let w = &mut s.host.wrap;
             w.select(w.names()[(w.selected_index() + 1) % w.len()]);
             refresh(s);
         }
-        _ => return false,
+        _ => {}
     }
-    true
 }
 
 pub fn controls(s: &State) -> El {
     let on = s.host.wrap.current().breaks_lines();
     row()
+        .key("diff-controls")
+        .shrink_by(0.0)
         .items_center()
         .gap(6.)
         .child(ui::segmented(
@@ -1026,25 +1043,22 @@ pub fn controls(s: &State) -> El {
             layout,
         ))
         .child(
-            ui::chip("Wrap", on)
-                .key("diff-wrap")
-                .focusable(true)
-                .on_press(|s: &mut State, _: &mut Tx| {
-                    let w = &mut s.host.wrap;
-                    if w.current().breaks_lines() {
-                        s.changes.last_wrap = Some(w.selected());
-                        w.select("off");
-                    } else {
-                        w.select(s.changes.last_wrap.unwrap_or("word"));
-                    }
-                    refresh(s);
-                }),
+            ui::toggle("diff-wrap", "Wrap", on).on_press(|s: &mut State, _: &mut Tx| {
+                let w = &mut s.host.wrap;
+                if w.current().breaks_lines() {
+                    s.changes.last_wrap = Some(w.selected());
+                    w.select("off");
+                } else {
+                    w.select(s.changes.last_wrap.unwrap_or("word"));
+                }
+                refresh(s);
+            }),
         )
         .child(
             ui::Button::new("diff-algorithm", format!("{} ⌄", s.host.differ.selected()))
-                .small()
                 .ghost()
                 .build()
+                .help("Diff algorithm")
                 .on_press(|s: &mut State, _: &mut Tx| {
                     s.changes.algorithm_menu = !s.changes.algorithm_menu
                 }),

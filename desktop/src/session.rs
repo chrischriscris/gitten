@@ -4,7 +4,8 @@
 //! screen, and the shared crate decides what a verb does with the answer.
 
 use gitten_app::act::{
-    BranchClient, Client, FileClient, FileSection, HistoryClient, SelectedCommit, SelectedFile,
+    BranchClient, Client, FileClient, FileSection, HistoryClient, ReflogClient, SelectedCommit,
+    SelectedFile, StashClient,
 };
 use gitten_app::jobs::Job;
 use gitten_app::panes::files;
@@ -12,19 +13,20 @@ use gitten_app::session::Session;
 use gitten_core::Commit;
 use gitten_core::clipboard::CherryClipboard;
 use gitten_core::operation::Operation;
-use gitten_core::refs::{HeadState, Target};
+use gitten_core::refs::{HeadState, ReflogEntry, StashId, Target};
 use gitten_core::status::PathBytes;
 use gitten_git::Handle;
 
+use crate::notice::{Kind, Notice};
 use crate::state::State;
 
 impl Client for State {
     fn say(&mut self, message: String) {
-        self.notice = Some(message);
+        self.say_plain(&message);
     }
 
     fn ask(&mut self, question: String) {
-        self.notice = Some(question);
+        self.notice = Some(Notice::new(&question, Kind::Question { command: None }));
     }
 
     fn repo(&self) -> Option<Handle> {
@@ -56,6 +58,13 @@ impl Client for State {
             self.arm = Some(key);
             false
         }
+    }
+
+    fn selected_conflict(&self) -> Option<PathBytes> {
+        self.files
+            .current_file()
+            .filter(|file| file.section == files::Section::Conflicts)
+            .map(|file| file.path.clone())
     }
 
     fn rebase_base(&self) -> Option<SelectedCommit> {
@@ -101,6 +110,32 @@ impl FileClient for State {
     fn confirm_or_arm_file(&mut self, target: &SelectedFile) -> bool {
         self.files
             .confirm_or_arm_discard(from_action(target.section), &target.path)
+    }
+}
+
+/// The stash a button in the rail was pressed on. The list has no cursor, so
+/// a press names its row first.
+impl StashClient for State {
+    fn selected_stash(&self) -> Option<StashId> {
+        self.changes.stash.clone()
+    }
+
+    fn confirm_or_arm_stash(&mut self, id: &StashId) -> bool {
+        self.confirm_or_arm("stashes.drop", id.commit.as_bytes())
+    }
+}
+
+impl ReflogClient for State {
+    fn reflog_target(&self) -> Option<ReflogEntry> {
+        self.operations.target()
+    }
+
+    fn confirm_or_arm_reflog(&mut self, selector: &str) -> bool {
+        self.confirm_or_arm("reflog.recover", selector.as_bytes())
+    }
+
+    fn head_state(&self) -> Option<HeadState> {
+        self.head.clone()
     }
 }
 
@@ -160,6 +195,14 @@ impl Session for State {
     }
 
     fn as_history(&mut self) -> Option<&mut dyn HistoryClient> {
+        Some(self)
+    }
+
+    fn as_stashes(&mut self) -> Option<&mut dyn StashClient> {
+        Some(self)
+    }
+
+    fn as_reflog(&mut self) -> Option<&mut dyn ReflogClient> {
         Some(self)
     }
 }

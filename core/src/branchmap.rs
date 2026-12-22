@@ -268,7 +268,7 @@ impl MapData {
 }
 
 /// The local branch facts passed to the worker.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSnap {
     pub name: String,
     pub commit: String,

@@ -401,8 +401,8 @@ pub fn start(s: &mut State, kind: Kind) {
     }
     let before = s.pending_jobs;
     match kind {
-        Kind::Pull => super::changes::run(s, "repo.pull"),
-        Kind::Push => super::changes::run(s, "repo.push"),
+        Kind::Pull => crate::notice::run(s, "repo.pull"),
+        Kind::Push => crate::notice::run(s, "repo.push"),
     }
     if s.pending_jobs > before {
         s.preview.running = Some(kind);

@@ -608,7 +608,7 @@ fn detail_rail(s: &State) -> El {
                 let sha = commit.sha.clone();
                 let short = commit.short.clone();
                 tx.copy(sha);
-                s.notice = Some(format!("{short} copied"));
+                s.say_done(&format!("{short} copied"));
             },
         ))
         .child(
@@ -649,7 +649,7 @@ fn file_row(file: &CommitFile) -> El {
 /// Runs a shared verb by name, exactly as a key would.
 fn run(s: &mut State, command: &str) {
     if dispatch(s, command) == Dispatched::NotMine {
-        s.notice = Some(format!("{command} is not available here"));
+        s.say_failed(&format!("{command} is not available here"));
     }
 }
 

@@ -1329,13 +1329,16 @@ pub fn strip(s: &State) -> El {
             .on_press(|s: &mut State, _: &mut Tx| s.review.menu = !s.review.menu)
     };
     strip
-        .child(trigger)
-        .child(ui::muted(counts))
-        .child(ui::spring())
+        .child(trigger.key("review-into"))
+        .child(ui::muted(counts).key("review-counts").min_w(0.0).truncate())
+        .child(ui::spring().key("strip-spring"))
         .child(diff::controls(s))
-        .child(ui::muted("reviewed"))
         .child(progress(ratio))
-        .child(ui::ui(format!("{reviewed} / {}", ui::count(total, "hunk"))).key("review-progress"))
+        .child(
+            ui::ui(format!("{reviewed} / {total} reviewed"))
+                .key("review-progress")
+                .shrink_by(0.0),
+        )
         .child(ui::pane_toggle(
             &s.review.panes.0,
             panes_of,
@@ -1351,6 +1354,9 @@ fn progress(ratio: f32) -> El {
     row()
         .key("review-progress-bar")
         .w(BAR_W)
+        // The count beside it says the same: first to go in a narrow window.
+        .min_w(0.0)
+        .shrink_by(1000.0)
         .h(BAR_H)
         .radius(t::RADIUS_KEY)
         .clip_rounded(t::RADIUS_KEY)

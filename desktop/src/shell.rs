@@ -5,12 +5,13 @@
 //! carries after the view switch, and its body. The shell owns everything
 //! around them, so switching screens never moves the chrome.
 
-use rune::{Align, Anim, Cx, El, Side, Transition, Tx, col, el, icon, row};
+use gitten_core::operation::Operation;
+use rune::{Anim, Cx, El, Transition, Tx, col, el, icon, row};
 
 use crate::screens;
 use crate::state::{DeskKind, Screen, State};
 use crate::tokens as t;
-use crate::ui::{self, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
+use crate::ui::{self, Button, ICON_CLOSE, ICON_MAP, ICON_OPERATIONS, ICON_PLUS};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The motion knob, every commit: off forces Rune's reduced motion,
@@ -32,7 +33,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t::bg())
-        .on_window_focus(|s: &mut State, focused, _tx: &mut Tx| s.focus_changed(focused));
+        .on_window_focus(|s: &mut State, focused, tx: &mut Tx| s.focus_changed(focused, tx));
     // The picker mounts before the titlebar that holds its anchor, so Rune
     // lifts the anchored overlay above the body painted after the strip.
     if crate::desks::is_open(s) {
@@ -51,17 +52,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(strip) = screens::strip(s) {
         root = root.child(strip);
     }
+    if let Some(operation) = s.operation.filter(|_| Screen::VIEWS.contains(&s.screen)) {
+        root = root.child(operation_bar(operation));
+    }
     root = root.child(screens::body(s).grow(1.0).min_h(0.0));
     if let Some(notice) = &s.notice {
-        root = root.child(
-            ui::floating("notice")
-                .absolute(16.0, 0.0)
-                .anchored("root", Side::Bottom, Align::Start, -52.0)
-                .px(14.0)
-                .py(9.0)
-                .on_press(|s: &mut State, _tx: &mut Tx| s.notice = None)
-                .child(ui::ui(notice.clone())),
-        );
+        root = root.child(crate::notice::view(notice));
     }
     root
 }
@@ -379,6 +375,52 @@ fn rename_ghost(g: &crate::state::DeskRename, color: rune::Color) -> El {
                 .opacity_motion(t::motion::TAB_RENAME_OPACITY)
                 .child(ui::words(g.old.clone(), t::ui(), color)),
         )
+}
+
+/// The band under the strip while a merge, rebase, cherry-pick or revert is
+/// unfinished: what it waits for, and the ways out of it.
+fn operation_bar(operation: Operation) -> El {
+    let word = operation.kind.word();
+    let left = match operation.conflicts {
+        0 => "no conflicts left".to_string(),
+        n => format!("{} left", ui::count(n, "conflict")),
+    };
+    let act = |key: &str, label: &str, command: &'static str| {
+        Button::new(key, label)
+            .build()
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::desks::command(s, command, tx))
+    };
+    let go_on = Button::new("operation-continue", "Continue").primary();
+    row()
+        .key("operation-bar")
+        .w_full()
+        .h(t::STRIP_H)
+        .shrink_by(0.0)
+        .px(16.0)
+        .gap(8.0)
+        .items_center()
+        .fill(t::warn_well())
+        .border_sides([0.0, 0.0, 1.0, 0.0], t::warn_line())
+        .child(ui::dot(t::warn(), 7.0))
+        .child(ui::words(
+            format!("{}{} in progress", word[..1].to_uppercase(), &word[1..]),
+            t::ui_strong(),
+            t::text_strong(),
+        ))
+        .child(ui::muted(left))
+        .child(ui::spring())
+        .child(act("operation-abort", "Abort", "operation.abort"))
+        .children(
+            operation
+                .can_skip()
+                .then(|| act("operation-skip", "Skip commit", "operation.skip")),
+        )
+        .child(match operation.conflicts {
+            0 => go_on.build().on_press(|s: &mut State, _tx: &mut Tx| {
+                crate::notice::run(s, "operation.continue")
+            }),
+            _ => go_on.unavailable("Unresolved conflicts").build(),
+        })
 }
 
 /// The strip under the title bar, opened with the view switch: a screen

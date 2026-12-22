@@ -11,7 +11,9 @@ use gitten_app::acquire::branch_map;
 use gitten_core::agent::{Agents, Identity};
 use gitten_core::branchmap::{BranchView, Filter, Kind, LocalSnap, MapData, default_selection};
 use gitten_core::branchmap::{Group, ListRow, Sort, matches};
+use gitten_core::desks::BranchRow;
 use gitten_core::host::Host;
+use gitten_core::refs::Target;
 use rune::tok::TextStyle;
 use rune::{Color, El, LineCap, Path, ScrollPos, Shape, Tx, canvas, col, el, row};
 use rune::{GrowthSpec, Key, KeyEvent, TextEdit, text_input};
@@ -76,6 +78,11 @@ pub struct Model {
     reveal: bool,
     rx: Option<Receiver<MapData>>,
     requested: bool,
+    /// The branches the map was last read from, and `State::refreshes` when
+    /// they were compared: a refresh that moved none of them draws nothing
+    /// new.
+    locals: Vec<LocalSnap>,
+    refreshes: u64,
     data: Option<MapData>,
     scene: RefCell<Option<(SceneKey, Scene)>>,
     /// The configured agent's identity, resolved from the host once per
@@ -126,6 +133,8 @@ impl Default for Model {
             show_merged: false,
             reveal: false,
             requested: false,
+            locals: Vec::new(),
+            refreshes: 0,
             rx: None,
             data: None,
             scene: RefCell::default(),
@@ -333,6 +342,26 @@ impl Model {
             self.reveal = true;
         }
     }
+    /// Turns the filters on when one of them hides the selected branch: a
+    /// branch asked for by name is shown.
+    fn unhide_selected(&mut self) {
+        let hidden = self.selected.as_ref().is_some_and(|name| {
+            self.data
+                .as_ref()
+                .and_then(|d| d.branch(name))
+                .is_some_and(|(_, b)| !self.branch_visible(b))
+        });
+        if hidden {
+            self.show_mine = true;
+            self.show_agent = true;
+            self.show_teammate = true;
+            self.show_origin = true;
+            self.show_stale = true;
+            self.show_merged = true;
+            self.rebuild();
+        }
+    }
+
     fn ensure_selection(&mut self) {
         let Some(data) = &self.data else {
             self.selected = None;
@@ -421,9 +450,21 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     let data = model.data.as_ref().unwrap();
                     model.opening =
                         data.opening_branch(head.as_deref(), |b| model.branch_visible(b));
-                    model.selected = model.opening.clone();
-                    model.ensure_selection();
+                    if model.selected.is_none() {
+                        model.selected = model.opening.clone();
+                    }
+                    model.unhide_selected();
                     model.reveal = true;
+                }
+                // A branch asked for by name may be one the map does not
+                // draw: its tip is on trunk. It stays selected while it is
+                // still a branch.
+                let undrawn = model.selected.as_ref().is_some_and(|name| {
+                    model.data.as_ref().unwrap().branch(name).is_none()
+                        && s.local.iter().any(|b| b.display() == name.as_str())
+                });
+                if !undrawn {
+                    model.ensure_selection();
                 }
             }
             Err(TryRecvError::Empty) => {
@@ -433,9 +474,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
 
-    // The map is read once, from the local branches: not before they are in.
-    if s.screen == Screen::Map && s.answered("branches") && !s.map.requested && s.map.data.is_none()
+    // The map is read from the local branches: not before they are in, and
+    // again once a refresh brings different ones.
+    let refreshed = s.map.refreshes != s.refreshes && s.loading == 0;
+    if s.screen == Screen::Map
+        && s.answered("branches")
+        && s.map.rx.is_none()
+        && (!s.map.requested || refreshed)
     {
+        s.map.refreshes = s.refreshes;
+        s.request_main_dirty();
         let locals: Vec<LocalSnap> = s
             .local
             .iter()
@@ -448,6 +496,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     .map(|u| (u.remote.to_string_lossy().into_owned(), u.ahead, u.behind)),
             })
             .collect();
+        if s.map.requested && s.map.locals == locals {
+            return changed;
+        }
+        s.map.locals = locals.clone();
         let trunk = s.trunk.clone().unwrap_or_else(|| "main".into());
         let now = gitten_app::clock::now();
         s.map.now = now;
@@ -1059,7 +1111,7 @@ fn outline_ring(shape: Shape, cx: f32, cy: f32, r: f32, width: f32, color: Color
 pub fn body(s: &State) -> El {
     row()
         .key("map")
-        .on_key(search_key)
+        .on_key(map_key)
         .w_full()
         .h_full()
         .child(filters_rail(s))
@@ -1084,11 +1136,13 @@ fn filters_rail(s: &State) -> El {
             s.map.first_match();
         })
         .single_line()
+        .label_static("Search branches")
         .placeholder("Search branches  ⌘F", t::muted())
         .color(t::text())
         .w_full()
         .min_w(0.);
     let mut list = col()
+        .key("map-filters")
         .w_full()
         .gap(2.)
         .px(16.)
@@ -1218,34 +1272,20 @@ fn filters_rail(s: &State) -> El {
         );
     }
 
-    let hint = |left: El, right: El| {
+    let hint = |label: &str, command: &str| {
         row()
             .w_full()
             .h(24.0)
             .items_center()
-            .gap(5.0)
-            .child(left)
+            .child(ui::words(label.to_string(), t::caption(), t::muted()))
             .child(ui::spring())
-            .child(right)
+            .child(ui::kbd(&crate::keys::cap(s, "branches", command)))
     };
     let hints = col()
         .w_full()
-        .child(hint(
-            ui::words("Drag onto branch", t::caption(), t::muted()),
-            ui::words("rebase", t::caption(), t::muted()),
-        ))
-        .child(hint(
-            row()
-                .items_center()
-                .gap(5.0)
-                .child(ui::kbd("⌥"))
-                .child(ui::words("drag", t::caption(), t::muted())),
-            ui::words("merge", t::caption(), t::muted()),
-        ))
-        .child(hint(
-            ui::words("Every drop", t::caption(), t::muted()),
-            ui::words("Operations", t::caption(), t::accent_text()),
-        ));
+        .child(hint("Merge branch", "branches.merge"))
+        .child(hint("Rebase onto branch", "commits.rebase-onto"))
+        .child(hint("Delete branch", "branches.delete"));
 
     wrap(
         ui::rail("map-left", s.map.panes.width(ui::Side::Left), true)
@@ -1460,7 +1500,13 @@ fn detail_rail(s: &State) -> El {
     let trunk_selected = selected.is_some_and(|n| n == data.trunk.name);
     let branch = selected.and_then(|name| data.branch(name).map(|(_, b)| b));
 
-    if !trunk_selected && branch.is_none() {
+    // A local branch whose tip is on trunk: nothing to draw, still a branch.
+    let undrawn = match selected {
+        Some(n) if !trunk_selected && branch.is_none() => s.local.iter().find(|b| b.display() == n),
+        _ => None,
+    };
+
+    if !trunk_selected && branch.is_none() && undrawn.is_none() {
         return wrap(
             rail.px(16.0)
                 .py(16.0)
@@ -1483,8 +1529,13 @@ fn detail_rail(s: &State) -> El {
             author,
             0u32,
             0u32,
-            &data.trunk.commits,
+            &data.trunk.commits[..],
         )
+    } else if let Some(local) = undrawn {
+        let name = local.display().into_owned();
+        let kind = gitten_core::branchmap::kind_for(&name, true, None);
+        let color = kind_color(&kind);
+        (name, kind, color, String::new(), 0, 0, &[][..])
     } else {
         let branch = branch.expect("checked above");
         (
@@ -1494,7 +1545,7 @@ fn detail_rail(s: &State) -> El {
             branch.last_author.clone(),
             branch.ahead,
             branch.behind,
-            &branch.commits,
+            &branch.commits[..],
         )
     };
 
@@ -1508,14 +1559,25 @@ fn detail_rail(s: &State) -> El {
         kind.fact().into_owned()
     };
     let arrows = gitten_core::refs::drift(ahead, behind).unwrap_or_else(|| "even".into());
-    let facts = ui::facts(
-        &[
-            ("Author", ui::words(author, t::ui(), t::text()).truncate()),
-            ("Kind", ui::words(kind_label, t::ui(), t::text())),
-            (&data.trunk.name, ui::words(arrows, t::ui(), t::text())),
-        ],
-        70.0,
-    );
+    let kind_fact = ("Kind", ui::words(kind_label, t::ui(), t::text()));
+    let facts = if undrawn.is_some() {
+        ui::facts(
+            &[
+                kind_fact,
+                (&data.trunk.name, ui::words("merged", t::ui(), t::text())),
+            ],
+            70.0,
+        )
+    } else {
+        ui::facts(
+            &[
+                ("Author", ui::words(author, t::ui(), t::text()).truncate()),
+                kind_fact,
+                (&data.trunk.name, ui::words(arrows, t::ui(), t::text())),
+            ],
+            70.0,
+        )
+    };
 
     let mut commit_list = col().w_full().gap(2.0);
     for commit in commits.iter().take(10) {
@@ -1551,47 +1613,94 @@ fn detail_rail(s: &State) -> El {
         }),
         None => review.unavailable("No checkout of this branch").build(),
     };
-    let worktree = Button::new("map-worktree", "Open its worktree").keys("O");
-    let worktree = match desk {
-        Some(i) if !here => worktree
-            .build()
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                s.switch_desk(i);
-                s.show(Screen::Changes);
-            }),
-        Some(_) => worktree.unavailable("This window's checkout").build(),
-        None => worktree.unavailable("No worktree for this branch").build(),
-    };
-    let not_yet = "Not built yet";
-    let actions = col()
+    // Merging, rebasing and deleting are the branch HEAD is on and this one,
+    // so each button says which way round it goes.
+    let local = s.local.iter().find(|b| b.display() == name);
+    let head = s.head_branch().map(|b| b.display().into_owned());
+    let mut actions = col().w_full().gap(6.0).child(review.w_full());
+    match desk {
+        Some(i) if !here => {
+            actions = actions.child(
+                Button::new("map-worktree", "Open its worktree")
+                    .build()
+                    .w_full()
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        s.switch_desk(i);
+                        s.show(Screen::Changes);
+                    }),
+            );
+        }
+        Some(_) => {}
+        None => {
+            let row = BranchRow {
+                display: name.clone(),
+                target: match (local, name.split_once('/')) {
+                    (None, Some((remote, branch))) => Target::Remote {
+                        remote: remote.into(),
+                        branch: branch.into(),
+                    },
+                    _ => Target::Local(name.as_str().into()),
+                },
+                open_path: None,
+            };
+            let checkout = if s.main_dirty {
+                "Stash and check out"
+            } else {
+                "Check out"
+            };
+            let at = row.clone();
+            actions = actions
+                .child(
+                    Button::new("map-checkout", checkout)
+                        .build()
+                        .w_full()
+                        .on_press(move |s: &mut State, _tx: &mut Tx| s.checkout_branch(&at)),
+                )
+                .child(
+                    Button::new("map-new-worktree", "New worktree")
+                        .build()
+                        .w_full()
+                        .on_press(move |s: &mut State, _tx: &mut Tx| {
+                            s.new_worktree_for_branch(&row)
+                        }),
+                );
+        }
+    }
+    let verb = |key: &str, label: String, command: &'static str, refused: Option<&str>| {
+        let button = Button::new(key, label).keys(crate::keys::cap(s, "branches", command));
+        match refused {
+            Some(why) => button.unavailable(why).build(),
+            None => button
+                .build()
+                .on_press(move |s: &mut State, _tx: &mut Tx| branch_verb(s, command)),
+        }
         .w_full()
-        .gap(6.0)
-        .child(review.w_full())
-        .child(
-            Button::new("map-rebase", "Rebase onto…")
-                .keys("R")
-                .unavailable(not_yet)
-                .build()
-                .w_full()
-                .justify_between(),
-        )
-        .child(
-            Button::new("map-merge", format!("Merge into {}", data.trunk.name))
-                .keys("M")
-                .unavailable(not_yet)
-                .build()
-                .w_full()
-                .justify_between(),
-        )
-        .child(worktree.w_full().justify_between())
-        .child(
-            Button::new("map-delete", "Delete branch")
-                .unavailable(not_yet)
-                .build()
-                .w_full()
-                .justify_between()
-                .child(ui::words("undoable", t::small(), t::muted())),
-        );
+        .justify_between()
+    };
+    let target = head.clone().unwrap_or_else(|| "HEAD".into());
+    let refused = |command| refusal(s, &name, command);
+    // Between a branch and itself there is nothing to offer.
+    if !local.is_some_and(|b| b.head) {
+        actions = actions
+            .child(verb(
+                "map-merge",
+                format!("Merge into {target}"),
+                "branches.merge",
+                refused("branches.merge"),
+            ))
+            .child(verb(
+                "map-rebase",
+                format!("Rebase {target} onto this"),
+                "commits.rebase-onto",
+                refused("commits.rebase-onto"),
+            ));
+    }
+    let actions = actions.child(verb(
+        "map-delete",
+        "Delete branch".into(),
+        "branches.delete",
+        refused("branches.delete"),
+    ));
 
     let mark = if stale_selected {
         ui::ring(t::neutral(), 10.0)
@@ -1609,27 +1718,30 @@ fn detail_rail(s: &State) -> El {
                     .min_w(0.),
             ),
         )
-        .child(el().w_full().pt(10.0).child(facts))
-        .child(
-            row()
-                .w_full()
-                .gap(4.0)
-                .pt(18.0)
-                .items_center()
-                .child(
-                    ui::disclosure("map-commits-toggle", !s.map.commits_collapsed)
-                        .focusable(true)
-                        .help(if s.map.commits_collapsed {
-                            "Expand"
-                        } else {
-                            "Fold"
-                        })
-                        .on_press(|s: &mut State, _tx: &mut Tx| {
-                            s.map.commits_collapsed = !s.map.commits_collapsed;
-                        }),
-                )
-                .child(ui::section("Commits")),
-        );
+        .child(el().w_full().pt(10.0).child(facts));
+    if undrawn.is_some() {
+        return wrap(rail.child(el().w_full().pt(18.0).child(actions)));
+    }
+    let rail = rail.child(
+        row()
+            .w_full()
+            .gap(4.0)
+            .pt(18.0)
+            .items_center()
+            .child(
+                ui::disclosure("map-commits-toggle", !s.map.commits_collapsed)
+                    .focusable(true)
+                    .help(if s.map.commits_collapsed {
+                        "Expand"
+                    } else {
+                        "Fold"
+                    })
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        s.map.commits_collapsed = !s.map.commits_collapsed;
+                    }),
+            )
+            .child(ui::section("Commits")),
+    );
     if s.map.commits_collapsed {
         wrap(rail.child(el().w_full().pt(18.0).child(actions)))
     } else {
@@ -1641,6 +1753,77 @@ fn detail_rail(s: &State) -> El {
 }
 
 // -------------------------------------------------------------------- tests
+
+/// Why a branch verb has nothing to do on `name`, when it has not.
+fn refusal(s: &State, name: &str, command: &str) -> Option<&'static str> {
+    let Some(branch) = s.local.iter().find(|b| b.display() == name) else {
+        return Some("No local branch");
+    };
+    if command == "branches.delete" {
+        return if s.trunk.as_deref() == Some(name) {
+            Some("The default branch")
+        } else if s.desks.iter().any(|d| d.name == name) {
+            Some("Checked out")
+        } else {
+            None
+        };
+    }
+    match s.head_branch() {
+        None => Some("No branch checked out"),
+        Some(_) if branch.head => Some("The branch checked out here"),
+        Some(head) if head.commit == branch.commit => Some("Same commit"),
+        Some(_) => None,
+    }
+}
+
+/// Runs a shared branch verb on the selected branch: the verbs read the
+/// branch model's cursor, so it goes there first.
+fn branch_verb(s: &mut State, command: &str) {
+    let Some(name) = s.map.selected.clone() else {
+        return;
+    };
+    if let Some(why) = refusal(s, &name, command) {
+        s.say_plain(why);
+        return;
+    }
+    let target = s
+        .local
+        .iter()
+        .find(|b| b.display() == name)
+        .map(|b| Target::Local(b.name.clone()));
+    if let Some(target) = target
+        && s.branches.go_to_key(&target)
+    {
+        crate::notice::run(s, command);
+    }
+}
+
+/// Selects a branch from outside the map, and brings it into view.
+pub fn select(s: &mut State, name: String) {
+    // Before the first read lands this only names the branch; the landing
+    // does the rest.
+    s.map.selected = Some(name);
+    s.map.unhide_selected();
+    s.map.reveal = s.map.data.is_some();
+}
+
+fn map_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if search_key(s, ev, tx) {
+        return true;
+    }
+    if tx.text_focused() {
+        return false;
+    }
+    let name = crate::keys::command(s, "branches", ev);
+    let verb = ["branches.merge", "commits.rebase-onto", "branches.delete"]
+        .into_iter()
+        .find(|v| Some(*v) == name);
+    let Some(verb) = verb else {
+        return false;
+    };
+    branch_verb(s, verb);
+    true
+}
 
 pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('f') {

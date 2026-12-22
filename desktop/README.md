@@ -102,13 +102,27 @@ task; match them.
 
 | screen | file | state |
 |---|---|---|
-| Changes | `changes.rs` | files, diff, one draft commit; reference |
-| History | `history.rs` | task 1 |
-| Operations | `operations.rs` | task 2 |
-| Map | `map.rs` | task 3 |
+| Changes | `changes.rs` | files, hunks, stashes, conflicts, one draft commit; reference |
+| History | `history.rs` | log, commit detail |
+| Operations | `operations.rs` | HEAD's reflog, Restore |
+| Map | `map.rs` | map and list; check out, worktree, merge, rebase, delete |
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |
 | Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
 | Push / Pull previews | `changes.rs` strip | task 5 |
+
+### What every screen shares
+
+- **Verbs** go through `notice::run(s, "command.name")`. It dispatches the
+  shared command, and a question the command asks comes back as a notice with
+  a button that says the verb. Never answer a click with "press again".
+- **Notices** (`notice.rs`): what finished leaves by itself, a failure and a
+  question stay until answered. Staging says nothing, since the row moves.
+- **Outside changes** (`live.rs`): the checkout is watched, and read again once
+  a burst settles. `State::refresh` is the read, and `s.refreshes` is how a
+  screen with data of its own knows to follow.
+- **Row actions** (`ui::row_actions`) show on hover and on the current row.
+  Anything they do has a key as well.
+- A disabled button carries its reason: `Button::unavailable("Same commit")`.
 
 ### Review threads
 

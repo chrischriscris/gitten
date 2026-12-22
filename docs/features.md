@@ -36,8 +36,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `view.down` | `global: j`, `global: down`, `picker: j`, `picker: down`, `todo: j`, `todo: down`, `builder: j`, `builder: down`, `settings: j`, `settings: down` |  | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row down |
-| `view.up` | `global: k`, `global: up`, `picker: k`, `picker: up`, `todo: k`, `todo: up`, `builder: k`, `builder: up`, `settings: k`, `settings: up` |  | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row up |
+| `view.down` | `global: j`, `global: down`, `picker: j`, `picker: down`, `todo: j`, `todo: down`, `builder: j`, `builder: down`, `settings: j`, `settings: down` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row down |
+| `view.up` | `global: k`, `global: up`, `picker: k`, `picker: up`, `todo: k`, `todo: up`, `builder: k`, `builder: up`, `settings: k`, `settings: up` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | one row up |
 | `view.page-down` | `global: ctrl-d`, `global: pagedown` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful down |
 | `view.page-up` | `global: ctrl-u`, `global: pageup` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | a screenful up |
 | `view.scroll-down` | `global: ctrl-e`, `global: wheeldown`, `help: j`, `help: down` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | the view down, not the cursor |
@@ -79,11 +79,11 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `diff.prev-file` | `diff: [`, `diff: backtab` |  | — | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the previous file's header |
 | `diff.next-hunk` | `diff: alt-down` |  | — | [diff.rs](../tui/src/diff.rs) | — | the next hunk's first row |
 | `diff.prev-hunk` | `diff: alt-up` |  | — | [diff.rs](../tui/src/diff.rs) | — | the previous hunk's first row |
-| `diff.cycle-layout` | `diff: s` |  | [diff.rs](../desktop/src/diff.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
-| `diff.cycle-wrap` | `diff: w` |  | [diff.rs](../desktop/src/diff.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next wrap |
-| `diff.stage-hunk` | `diff: space` | yes | — | [main.rs](../tui/src/main.rs) | — | stage the hunk under the keyboard into the index |
-| `diff.unstage-hunk` | `diff: u` | yes | — | [main.rs](../tui/src/main.rs) | — | take the hunk under the keyboard back out of the index |
-| `diff.discard-hunk` | `diff: D` | yes | — | [main.rs](../tui/src/main.rs) | — | discard the hunk under the keyboard from the working tree, asked twice |
+| `diff.cycle-layout` | `diff: s` |  | [desks.rs](../desktop/src/desks.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
+| `diff.cycle-wrap` | `diff: w` |  | [desks.rs](../desktop/src/desks.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next wrap |
+| `diff.stage-hunk` | `diff: space` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | stage the hunk under the keyboard into the index |
+| `diff.unstage-hunk` | `diff: u` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | take the hunk under the keyboard back out of the index |
+| `diff.discard-hunk` | `diff: D` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | discard the hunk under the keyboard from the working tree, asked twice |
 | `diff.toggle-line-selection` | `diff: a` |  | — | [diff.rs](../tui/src/diff.rs) | — | act on marked lines instead of the whole hunk |
 | `diff.search` | `diff: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the diff |
 | `diff.focus` | `global: 0` |  | — | [main.rs](../tui/src/main.rs) | — | focus the diff view |
@@ -151,7 +151,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `commits.mark-base` | `commits: B` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | mark this commit as the base a rebase counts from |
 | `commits.move-up` | `commits: alt-up` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move this commit one closer to HEAD |
 | `commits.move-down` | `commits: alt-down` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move this commit one further from HEAD |
-| `commits.rebase-onto` | `branches: r` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move the current branch onto the selected branch, asked twice |
+| `commits.rebase-onto` | `branches: r` | yes | [screens/map.rs](../desktop/src/screens/map.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move the current branch onto the selected branch, asked twice |
 | `commits.cherry-pick` | `commits: Y` | yes | [screens/history.rs](../desktop/src/screens/history.rs) | [dispatch.rs](../app/src/dispatch.rs) | [lib.rs](../web/src/lib.rs) | apply this commit onto the current branch as a new commit |
 | `commits.copy` | `commits: c` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | copy this commit — or the marked range — onto the cherry-pick clipboard |
 | `commits.paste` | `commits: V` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | cherry-pick every copied commit, in the order copied |
@@ -199,19 +199,19 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `files.focus` | `global: 2` |  | — | [main.rs](../tui/src/main.rs) | — | focus the working-tree pane |
 | `files.stage` | `files: space` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | stage or unstage the selected file |
 | `files.commit` | `files: c` | yes | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | commit the staged changes |
-| `files.generate-commit-message` | `files: ctrl-g` |  | [screens/changes.rs](../desktop/src/screens/changes.rs) | — | — | generate a commit message from the staged changes |
+| `files.generate-commit-message` | `files: ctrl-g` |  | [desks.rs](../desktop/src/desks.rs) | — | — | generate a commit message from the staged changes |
 | `files.amend` | `files: A` | yes | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | rewrite HEAD to hold the staged changes under a new message |
 | `files.discard` | `files: D` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | discard the selected file's changes, asked twice |
 | `files.stage-all` | `files: a` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | stage everything unstaged, or unstage everything staged |
-| `files.ignore` | `files: i` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | add the selected untracked file to .gitignore |
+| `files.ignore` | `files: i` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | add the selected untracked file to .gitignore |
 | `files.search` | `files: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the working tree |
 | `files.open-diff` | `files: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this file's side |
 | `files.toggle-side` | `files: tab` |  | — | [main.rs](../tui/src/main.rs) | — | switch the previewed file between its staged and unstaged side |
-| `files.resolve-ours` | `files: o` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking this side's version |
-| `files.resolve-theirs` | `files: t` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking the other side's version |
-| `files.resolve-both` | `files: b` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with both versions, this side first |
-| `files.resolve-keep` | `files: k` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with the file as it stands |
-| `files.stash` | `files: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
+| `files.resolve-ours` | `files: o` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking this side's version |
+| `files.resolve-theirs` | `files: t` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking the other side's version |
+| `files.resolve-both` | `files: b` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with both versions, this side first |
+| `files.resolve-keep` | `files: k` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with the file as it stands |
+| `files.stash` | `files: s` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
 | `files.stash-menu` | `files: S` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | choose which part of the working tree to park |
 | `files.stash-named` | `stash: m` | yes | — | [main.rs](../tui/src/main.rs) | — | park the working tree's changes under a message you type |
 | `files.stash-staged` | `stash: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | park what the index holds, leaving the unstaged work standing |
@@ -230,9 +230,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `operation.abort` | `commits: m` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | give up whichever operation is standing — merge, rebase, cherry-pick or revert — and put everything back where it started |
-| `operation.continue` | `commits: M` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | carry on whichever operation is standing once its conflicts are resolved |
-| `operation.skip` | `commits: S` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | step over the commit the rebase stopped on — its changes leave the branch |
+| `operation.abort` | `commits: m` | yes | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | give up whichever operation is standing — merge, rebase, cherry-pick or revert — and put everything back where it started |
+| `operation.continue` | `commits: M` | yes | [shell.rs](../desktop/src/shell.rs) | [main.rs](../tui/src/main.rs) | — | carry on whichever operation is standing once its conflicts are resolved |
+| `operation.skip` | `commits: S` | yes | [shell.rs](../desktop/src/shell.rs) | [main.rs](../tui/src/main.rs) | — | step over the commit the rebase stopped on — its changes leave the branch |
 
 ## branches
 
@@ -242,9 +242,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `branches.checkout` | `branches: space` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the selected branch |
 | `branches.new` | `branches: n` | yes | — | [main.rs](../tui/src/main.rs) | — | create a branch |
 | `branches.rename` | `branches: R` | yes | — | [main.rs](../tui/src/main.rs) | — | rename the selected branch |
-| `branches.delete` | `branches: d` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
+| `branches.delete` | `branches: d` | yes | [screens/map.rs](../desktop/src/screens/map.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
 | `branches.new-tag` | `branches: T` | yes | — | [main.rs](../tui/src/main.rs) | — | name the selected branch's commit with a new tag |
-| `branches.merge` | `branches: m` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
+| `branches.merge` | `branches: m` | yes | [screens/map.rs](../desktop/src/screens/map.rs) | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
 | `branches.merge-squash` | `branches: M` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | squash the selected branch into the branch you are on, staged and uncommitted |
 | `branches.search` | `branches: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the branches |
 | `branches.checkout-name` | `branches: c` | yes | — | [main.rs](../tui/src/main.rs) | — | check out a branch by typing its name |
@@ -309,9 +309,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 |---|---|---|---|---|---|---|
 | `stashes.new-worktree` | `stashes: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected entry's commit out into a new worktree |
 | `stashes.focus` | `global: 5` |  | — | [main.rs](../tui/src/main.rs) | — | focus the stash list |
-| `stashes.apply` | `stashes: space` | yes | — | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
-| `stashes.pop` | `stashes: g` | yes | — | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
-| `stashes.drop` | `stashes: d` | yes | — | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
+| `stashes.apply` | `stashes: space` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
+| `stashes.pop` | `stashes: g` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
+| `stashes.drop` | `stashes: d` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
 | `stashes.search` | `stashes: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the stash stack |
 | `stashes.open-diff` | `stashes: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this stash's changes |
 | `stashes.rename` | `stashes: r` | yes | — | [main.rs](../tui/src/main.rs) | — | give this stash a new message — it moves to the top of the stack |
@@ -322,7 +322,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
 | `reflog.focus` |  |  | — | [main.rs](../tui/src/main.rs) | — | focus the reflog pane |
-| `reflog.recover` | `reflog: space` | yes | — | [main.rs](../tui/src/main.rs) | — | put the current branch back onto the selected entry, asked twice |
+| `reflog.recover` | `reflog: space` | yes | [screens/operations.rs](../desktop/src/screens/operations.rs) | [main.rs](../tui/src/main.rs) | — | put the current branch back onto the selected entry, asked twice |
 | `reflog.search` | `reflog: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the reflog |
 
 ## review
@@ -341,17 +341,17 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `history.undo` | `global: z` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | walk the last HEAD move back, keeping index and worktree |
-| `history.redo` | `global: Z` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | walk forward again, behind our own undo only |
+| `history.undo` | `global: z` | yes | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | walk the last HEAD move back, keeping index and worktree |
+| `history.redo` | `global: Z` | yes | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | walk forward again, behind our own undo only |
 
 ## repo
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `repo.push` | `global: P` | yes | [screens/preview.rs](../desktop/src/screens/preview.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | send the current branch to its remote, setting the upstream if needed |
-| `repo.pull` | `global: p` | yes | [screens/preview.rs](../desktop/src/screens/preview.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | fast-forward the current branch onto its upstream |
-| `repo.fetch` | `global: f` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | update the remote-tracking branches |
-| `repo.refresh` | `global: R` |  | — | [main.rs](../tui/src/main.rs) | — | re-run every pane's reads from the repository |
+| `repo.push` | `global: P` | yes | [desks.rs](../desktop/src/desks.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | send the current branch to its remote, setting the upstream if needed |
+| `repo.pull` | `global: p` | yes | [desks.rs](../desktop/src/desks.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | fast-forward the current branch onto its upstream |
+| `repo.fetch` | `global: f` | yes | [desks.rs](../desktop/src/desks.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | update the remote-tracking branches |
+| `repo.refresh` | `global: R` |  | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | re-run every pane's reads from the repository |
 
 ## project
 
@@ -370,8 +370,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `workspace.changes` |  |  | — | — | — | enter the workspace's Changes destination |
 | `workspace.history` |  |  | — | — | — | enter the workspace's History destination |
 | `workspace.preview` |  |  | — | — | — | re-aim the workspace diff at the selected file |
-| `workspace.toggle-sidebar` |  |  | [ui.rs](../desktop/src/ui.rs) | — | — | show or hide the workspace's left sidebar |
-| `workspace.toggle-inspector` |  |  | [ui.rs](../desktop/src/ui.rs) | — | — | show or hide the Changes inspector |
+| `workspace.toggle-sidebar` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | show or hide the workspace's left sidebar |
+| `workspace.toggle-inspector` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | show or hide the Changes inspector |
 | `workspace.toggle-timeline` |  |  | — | — | — | show or hide the History timeline |
 
 ## pane

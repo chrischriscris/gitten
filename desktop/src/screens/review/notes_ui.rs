@@ -1175,13 +1175,13 @@ pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bo
     )]
 }
 const FILTERS: [&str; 7] = [
-    "Open", "finding", "clarify", "explain", "decision", "You", "Resolved",
+    "Open", "Finding", "Clarify", "Explain", "Decision", "You", "Resolved",
 ];
 fn matches_filter(t: &Thread, f: usize) -> bool {
     match f {
         6 => t.state == Status::Resolved,
         0 => t.state == Status::Open,
-        _ => t.state == Status::Open && label(t).0 == FILTERS[f],
+        _ => t.state == Status::Open && label(t).0.eq_ignore_ascii_case(FILTERS[f]),
     }
 }
 pub(super) fn rail(s: &State) -> El {
@@ -1229,10 +1229,25 @@ pub(super) fn rail(s: &State) -> El {
                 .help(e.clone()),
         )
     }
-    for group in [0..3, 3..5, 5..7] {
-        let mut chips = row().w_full().gap(4.);
-        for f in group {
+    // Only the filters with something behind them, and the one that is on.
+    let counts: Vec<(usize, usize)> = (0..FILTERS.len())
+        .map(|f| {
             let count = d.threads.iter().filter(|t| matches_filter(t, f)).count();
+            (f, count)
+        })
+        .filter(|&(f, count)| count > 0 || f == d.filter)
+        .collect();
+    if d.threads.is_empty() {
+        panel = panel.child(ui::muted("no threads"))
+    }
+    let rows = if d.threads.is_empty() {
+        &[][..]
+    } else {
+        &counts
+    };
+    for (n, group) in rows.chunks(3).enumerate() {
+        let mut chips = row().key(format!("filters-{n}")).w_full().gap(4.);
+        for &(f, count) in group {
             chips = chips.child(
                 row()
                     .key(format!("filter-{f}"))

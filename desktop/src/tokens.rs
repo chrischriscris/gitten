@@ -69,9 +69,14 @@ pub fn well() -> Color {
 pub fn on() -> Color {
     hex(palette().on)
 }
-/// A hovered or current row in a rail list.
+/// The current row in a rail list.
 pub fn row_on() -> Color {
     hex(palette().row_on)
+}
+/// A row under the pointer in a list that has a current one: half of it, so
+/// the two never read alike.
+pub fn row_hover() -> Color {
+    row_on().mix(rail(), 0.5)
 }
 /// A neutral count bubble.
 pub fn bubble() -> Color {
@@ -217,12 +222,19 @@ pub fn good_well() -> Color {
 pub fn warn() -> Color {
     hex(palette().warn)
 }
+/// A band waiting on a decision (an unfinished merge).
+pub fn warn_well() -> Color {
+    hex(palette().warn_well)
+}
 pub fn warn_line() -> Color {
     hex(palette().warn_line)
 }
 /// Bad: failing, removed.
 pub fn bad() -> Color {
     hex(palette().bad)
+}
+pub fn bad_well() -> Color {
+    hex(palette().bad_well)
 }
 /// The main branch and anything neutral on the map.
 pub fn neutral() -> Color {
@@ -291,8 +303,10 @@ struct Palette {
     good: Rgb,
     good_well: Rgb,
     warn: Rgb,
+    warn_well: Rgb,
     warn_line: Rgb,
     bad: Rgb,
+    bad_well: Rgb,
     neutral: Rgb,
     selected: Rgb,
     selected_bar: Rgb,
@@ -348,8 +362,10 @@ const CANVAS: Palette = Palette {
     good: 0x7fd19b,
     good_well: 0x163029,
     warn: 0xe8b878,
+    warn_well: 0x29231c,
     warn_line: 0x5a4a2f,
     bad: 0xf0938a,
+    bad_well: 0x452e2d,
     neutral: 0x6b7076,
     selected: 0x1b2c40,
     selected_bar: 0x6fa8ff,
@@ -427,8 +443,10 @@ impl Palette {
             good: d.adds_fg,
             good_well: mix(k.bg, d.adds_fg, 0.1652),
             warn: readable(0xe8b878, k.bg, 3.0),
+            warn_well: mix(k.bg, warn, 0.13),
             warn_line: mix(k.bg, warn, 0.3498),
             bad: k.error,
+            bad_well: mix(k.bg, k.error, 0.25),
             neutral: mix(k.bg, k.fg, 0.4557),
             selected: k.selected_bg,
             selected_bar: readable(0x6fa8ff, k.bg, 3.0),
@@ -929,6 +947,8 @@ mod tests {
             ("warn", p.warn, 0xe8b878),
             ("warn_line", p.warn_line, 0x5a4a2f),
             ("bad", p.bad, 0xf0938a),
+            ("bad_well", p.bad_well, 0x452e2d),
+            ("warn_well", p.warn_well, 0x29231c),
             ("neutral", p.neutral, 0x6b7076),
             ("selected", p.selected, 0x1b2c40),
             ("selected_bar", p.selected_bar, 0x6fa8ff),

@@ -103,10 +103,14 @@ pub fn path_parts(full: &str) -> (El, El) {
 
 /// A strip fact: `origin ↑2`, `branch main`. A muted name, then its value.
 pub fn fact(name: &str, value: &str) -> El {
+    // In a strip too narrow for everything the facts give way, never the
+    // controls after them.
     row()
+        .min_w(0.0)
+        .shrink_by(1.0)
         .gap(5.0)
-        .child(muted(name.to_string()))
-        .child(ui(value.to_string()))
+        .child(muted(name.to_string()).min_w(0.0).truncate())
+        .child(ui(value.to_string()).min_w(0.0).truncate())
 }
 
 /// `1 file`, `4 files`, `82,000 commits`, `200 entries`.
@@ -209,7 +213,7 @@ impl Tone {
             Tone::Info => t::info_well(),
             Tone::Good => t::good_well(),
             Tone::Warn => t::warn_line(),
-            Tone::Bad => t::bad().mix(t::bg(), 0.8),
+            Tone::Bad => t::bad_well(),
             Tone::Ai => t::ai_line(),
             Tone::Plain => t::bubble(),
         }
@@ -396,7 +400,8 @@ impl Button {
             // Keyboard-only, inset like the title-bar tabs: a press
             // leaves no ring behind it.
             .focus_ring(2.0, -2.0, t::accent())
-            .child(words(self.label, style, fg));
+            // Cut only where the caller gives the button less than it asks for.
+            .child(words(self.label, style, fg).min_w(0.0).truncate());
         if self.weight == Weight::Normal {
             let line = if self.halo {
                 t::accent()
@@ -442,6 +447,7 @@ pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
     };
     el().key(key.to_string())
         .size(t::TAB_H, t::TAB_H)
+        .shrink_by(0.0)
         .radius(t::RADIUS_CONTROL)
         .items_center()
         .justify_center()
@@ -453,6 +459,45 @@ pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
         .focusable(true)
         .focus_ring(2.0, 1.0, t::accent())
         .child(icon(glyph, 16.0).color(fg))
+}
+
+/// A small action on a row: an icon, named by its label and its tooltip.
+/// Not a tab stop, since the row it sits on answers the same by key.
+pub fn row_action(key: impl Into<String>, glyph: &'static Icon, name: &str) -> El {
+    el().key(key.into())
+        .size(22.0, 22.0)
+        .shrink_by(0.0)
+        .radius(t::RADIUS_KEY)
+        .items_center()
+        .justify_center()
+        .hover_fill(t::selected())
+        .press_scale(t::motion::PRESS_SCALE)
+        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
+        .label(name.to_string())
+        .help(name.to_string())
+        .child(icon(glyph, 13.0).color(t::text_soft()))
+}
+
+/// A row's actions, over its right end: always on the current row, and on
+/// the others while the pointer is on them. The row is their
+/// `hover_group`.
+pub fn row_actions(current: bool, actions: impl IntoIterator<Item = El>) -> El {
+    let actions = row().gap(2.0).items_center().children(actions);
+    if current {
+        return actions.shrink_by(0.0);
+    }
+    actions
+        .pin(None, Some(0.0), Some(0.0), Some(0.0))
+        .px(5.0)
+        .radius(t::RADIUS_ROW)
+        .fill(t::row_hover())
+        .group_opacity(0.0, 1.0)
+}
+
+/// A button that stays down: a view option, on or off.
+pub fn toggle(key: &str, label: &str, on: bool) -> El {
+    let button = Button::new(key, label).ghost().build();
+    if on { button.fill(t::on()) } else { button }
 }
 
 /// The title bar's command bar: `Go to…` with its keycap, at tab height.
@@ -550,11 +595,12 @@ pub fn segmented_on(
     }
     let mut control = row()
         .key(key.to_string())
+        .shrink_by(0.0)
         .px(2.0)
         .py(2.0)
         .radius(9.0)
         .fill(t::well())
-        .border(1.0, hex_well_line())
+        .border(1.0, t::line_card())
         .child(pills)
         .child(labels);
     if !enabled {
@@ -607,10 +653,6 @@ pub fn switch(key: &str, on: bool, enabled: bool, pick: impl Fn(&mut State) + 's
         track = track.layer_opacity(0.45);
     }
     track
-}
-
-fn hex_well_line() -> Color {
-    Color::srgb(0x232529)
 }
 
 // ------------------------------------------------------------- containers
@@ -1020,6 +1062,18 @@ pub fn bar(viewport: El) -> El {
 pub static ICON_PLUS: Icon = Icon::svg(
     "gitten-plus",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"#,
+);
+
+/// Takes a file back out of the index.
+pub static ICON_MINUS: Icon = Icon::svg(
+    "gitten-minus",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.2 8h9.6"/></svg>"#,
+);
+
+/// Throws a change away: an arrow turning back.
+pub static ICON_DISCARD: Icon = Icon::svg(
+    "gitten-discard",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 3L2.9 5.7L5.6 8.4"/><path d="M3.2 5.7H9.4a3.6 3.6 0 0 1 0 7.2H6"/></svg>"#,
 );
 
 /// The small close mark on a desk tab.

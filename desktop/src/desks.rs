@@ -13,19 +13,19 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == crate::state::Screen::Map && ev.is_command('f') {
         return crate::screens::map::search_key(s, ev, tx);
     }
+    if s.screen == crate::state::Screen::Changes && ev.key == Key::Enter && ev.mods.cmd {
+        crate::screens::changes::commit_draft(s, tx);
+        return true;
+    }
+    if s.screen == crate::state::Screen::Operations && ev.mods.shift && ev.is_command('z') {
+        crate::screens::operations::restore(s);
+        return true;
+    }
     // ⌘B / ⌥⌘B go to whichever screen is showing: each answers the
     // shared sidebar/inspector names through its own panes, and a side
     // a screen has no pane on answers false.
     if let Some(name) = crate::ui::pane_chord(ev, tx) {
-        let panes_of: Option<crate::ui::PanesOf> = match s.screen {
-            crate::state::Screen::Changes => Some(crate::screens::changes::panes_of),
-            crate::state::Screen::Review => Some(crate::screens::review::panes_of),
-            crate::state::Screen::History => Some(crate::screens::history::panes_of),
-            crate::state::Screen::Map => Some(crate::screens::map::panes_of),
-            crate::state::Screen::Operations => Some(crate::screens::operations::panes_of),
-            crate::state::Screen::Settings => None,
-        };
-        if let Some(panes_of) = panes_of {
+        if let Some(panes_of) = panes_of(s) {
             return panes_of(s).toggle(name);
         }
     }
@@ -50,7 +50,72 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::screens::settings::open(s, tx);
         return true;
     }
+    let global = crate::keys::command(s, gitten_core::command::GLOBAL, ev);
+    let named = [
+        "history.undo",
+        "history.redo",
+        "repo.refresh",
+        "repo.fetch",
+        "repo.pull",
+    ]
+    .into_iter()
+    .find(|name| Some(*name) == global);
+    if let Some(name) = named {
+        command(s, name, tx);
+        return true;
+    }
     false
+}
+
+/// Runs a command by name, for a button, a key or a list. The window's own are
+/// method calls; the rest are shared verbs.
+pub fn command(s: &mut State, name: &str, tx: &mut Tx) {
+    use crate::screens::{changes, preview};
+    use crate::state::Screen;
+    match name {
+        "desks.picker" => open(s, tx),
+        "repo.push" => preview::start(s, preview::Kind::Push),
+        "repo.pull" => preview::start(s, preview::Kind::Pull),
+        "repo.refresh" => s.refresh(),
+        "operation.abort" => ask_abort(s),
+        "files.generate-commit-message" => {
+            s.show(Screen::Changes);
+            changes::start_generate(s);
+        }
+        "diff.cycle-layout" | "diff.cycle-wrap" => crate::diff::cycle(s, name),
+        "workspace.toggle-sidebar" | "workspace.toggle-inspector" => {
+            if let Some(panes_of) = panes_of(s) {
+                panes_of(s).toggle(name);
+            }
+        }
+        name => crate::notice::run(s, name),
+    }
+}
+
+/// Aborting puts back what was there before, and takes any conflict already
+/// resolved with it, so it asks.
+fn ask_abort(s: &mut State) {
+    if let Some(operation) = s.operation {
+        crate::notice::ask(
+            s,
+            &format!("abort the {}?", operation.kind.word()),
+            "operation.abort",
+        );
+    }
+}
+
+/// The showing screen's side panes, when it has any.
+pub fn panes_of(s: &State) -> Option<crate::ui::PanesOf> {
+    use crate::screens::{changes, history, map, operations, review};
+    use crate::state::Screen;
+    Some(match s.screen {
+        Screen::Changes => changes::panes_of,
+        Screen::Review => review::panes_of,
+        Screen::History => history::panes_of,
+        Screen::Map => map::panes_of,
+        Screen::Operations => operations::panes_of,
+        Screen::Settings => return None,
+    })
 }
 
 pub fn dispatch(s: &mut State, name: &str, tx: &mut Tx) -> bool {
