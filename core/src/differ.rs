@@ -1127,7 +1127,7 @@ impl Whitespace {
                 for line in lines {
                     norm.clear();
                     self.normalize(line, &mut norm);
-                    let (id, key) = arena.intern(&norm);
+                    let (id, key) = arena.intern(&norm, line);
                     ids.push(id);
                     out.push(key);
                 }
@@ -1149,14 +1149,10 @@ struct KeyArena {
     /// so a file costs an allocation per *distinct* line and a refcount bump
     /// per occurrence of it.
     keys: Vec<Arc<str>>,
-    /// Hash of a key to the ids that share it. Almost always one entry long;
-    /// collisions extend it instead of lying.
-    ///
-    /// On [`crate::MapHasher`] like everything else, and here that saves two
-    /// hashes rather than one: the key was run through SipHash to get the `u64`,
-    /// and then the `u64` was run through SipHash again to place it. Whitespace
-    /// modes were 2–4× the cost of `Exact` and most of the gap was this.
-    buckets: crate::FxHashMap<u64, Vec<u32>>,
+    /// Hash of a key to the last id that has it, and from each id to the one
+    /// before. Collisions extend the list instead of lying.
+    buckets: crate::FxHashMap<u64, u32>,
+    before: Vec<Option<u32>>,
     /// Scratch for [`Whitespace::normalize`], reused across lines.
     norm: String,
 }
@@ -1165,21 +1161,35 @@ impl KeyArena {
     /// The id and handle for `key`'s content, inserting it when new. Ids are
     /// dense from zero and equal exactly when the content is, which is what lets
     /// a differ compare `u32`s without hashing the text a second time.
-    fn intern(&mut self, key: &str) -> (u32, Arc<str>) {
+    ///
+    /// `line` is what `key` was normalised from. Most lines are already normal,
+    /// and those share the caller's handle instead of allocating their own.
+    fn intern(&mut self, key: &str, line: &Arc<str>) -> (u32, Arc<str>) {
         let mut hasher = crate::MapHasher::default();
         hasher.write(key.as_bytes());
-        let hash = hasher.finish();
-        if let Some(ids) = self.buckets.get(&hash) {
-            for &id in ids {
-                if &*self.keys[id as usize] == key {
-                    return (id, Arc::clone(&self.keys[id as usize]));
-                }
-            }
-        }
         let id = self.keys.len() as u32;
-        self.keys.push(Arc::from(key));
-        self.buckets.entry(hash).or_default().push(id);
-        (id, Arc::clone(&self.keys[id as usize]))
+        let slot = self.buckets.entry(hasher.finish());
+        let mut at = match &slot {
+            std::collections::hash_map::Entry::Occupied(last) => Some(*last.get()),
+            std::collections::hash_map::Entry::Vacant(_) => None,
+        };
+        let before = at;
+        while let Some(found) = at {
+            let known = &self.keys[found as usize];
+            if **known == *key {
+                return (found, Arc::clone(known));
+            }
+            at = self.before[found as usize];
+        }
+        slot.insert_entry(id);
+        self.before.push(before);
+        let handle = if **line == *key {
+            Arc::clone(line)
+        } else {
+            Arc::from(key)
+        };
+        self.keys.push(Arc::clone(&handle));
+        (id, handle)
     }
 }
 
@@ -1987,6 +1997,7 @@ impl Differs {
                 // every stage below compares are those, equal exactly when the
                 // relation says so.
                 let mut arena = KeyArena::default();
+                arena.buckets.reserve(old.len().max(new.len()));
                 let (mut ko, mut kn) =
                     (Vec::with_capacity(old.len()), Vec::with_capacity(new.len()));
                 let (mut ido, mut idn) =
