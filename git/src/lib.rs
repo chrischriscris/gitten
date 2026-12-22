@@ -1855,34 +1855,27 @@ pub struct WatchTargets {
 ///
 /// `rev-parse` follows the indirections itself, so a `.git` *file* — a
 /// submodule's, a linked worktree's — is resolved rather than parsed here.
-/// `--show-toplevel` is asked in its own process because it refuses on a
-/// bare repository, and a bare repository still has state worth watching.
+/// One process, which matters because a window asks before it can draw. A bare
+/// repository refuses `--show-toplevel` and the rest of the question with it, and
+/// still has state worth watching, so it is asked again without.
 pub fn watch_targets(root: &Path) -> Option<WatchTargets> {
-    let layout = run(
-        root,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--absolute-git-dir",
-            "--git-common-dir",
-        ],
-    )
-    .ok()?;
+    const LAYOUT: [&str; 5] = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--absolute-git-dir",
+        "--git-common-dir",
+        "--show-toplevel",
+    ];
+    let layout = run(root, &LAYOUT)
+        .or_else(|_| run(root, &LAYOUT[..4]))
+        .ok()?;
     let mut lines = layout
         .split(|b| *b == b'\n')
         .map(trimmed)
         .filter(|l| !l.is_empty());
     let gitdir = join_raw(root, lines.next()?);
     let commondir = join_raw(root, lines.next()?);
-    let worktree = run(
-        root,
-        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-    )
-    .ok()
-    .and_then(|raw| {
-        let at = trimmed(raw.as_slice());
-        (!at.is_empty()).then(|| join_raw(root, at))
-    });
+    let worktree = lines.next().map(|at| join_raw(root, at));
     Some(WatchTargets {
         worktree,
         gitdir,
