@@ -148,7 +148,7 @@ pub fn intern(old: &[Arc<str>], new: &[Arc<str>]) -> (Vec<u32>, Vec<u32>) {
     (a, b)
 }
 
-/// Line text to id, on [`crate::FxHasher`].
+/// Line text to id, on [`crate::MapHasher`].
 ///
 /// **The hottest map in the application**, and it was the last one still on
 /// SipHash — the author map in `parse_log` moved years of measurement ago and
@@ -1097,7 +1097,7 @@ struct KeyArena {
     /// Hash of a key to the ids that share it. Almost always one entry long;
     /// collisions extend it instead of lying.
     ///
-    /// On [`crate::FxHasher`] like everything else, and here that saves two
+    /// On [`crate::MapHasher`] like everything else, and here that saves two
     /// hashes rather than one: the key was run through SipHash to get the `u64`,
     /// and then the `u64` was run through SipHash again to place it. Whitespace
     /// modes were 2–4× the cost of `Exact` and most of the gap was this.
@@ -1111,7 +1111,7 @@ impl KeyArena {
     /// dense from zero and equal exactly when the content is, which is what lets
     /// a differ compare `u32`s without hashing the text a second time.
     fn intern(&mut self, key: &str) -> (u32, Arc<str>) {
-        let mut hasher = crate::FxHasher::default();
+        let mut hasher = crate::MapHasher::default();
         hasher.write(key.as_bytes());
         let hash = hasher.finish();
         if let Some(ids) = self.buckets.get(&hash) {
