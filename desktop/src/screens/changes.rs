@@ -127,7 +127,7 @@ pub fn strip(s: &State) -> El {
         "Files",
         "Toggle files",
     );
-    let mut strip = shell::strip_led(s, false, Some(files_toggle));
+    let mut strip = shell::strip(s).child(files_toggle);
     // Mounted before its trigger so an anchored overlay lifts above the body
     // that paints after the strip.
     if let Some(popover) = preview::overlay(s) {
@@ -135,7 +135,7 @@ pub fn strip(s: &State) -> El {
     }
     // Every item is keyed by what it is, so a different item landing in the
     // strip never inherits another item's slot and morphs in over its text:
-    // the upstream fact, the uncommitted count and the loading placeholder
+    // the upstream fact and the loading placeholder
     // each mount and leave as themselves. `GLIDE` carries each one sideways
     // when a neighbour's width changes in a commit an input caused.
     let upstream = s.head_branch().and_then(|b| b.upstream.as_ref());
@@ -144,16 +144,6 @@ pub fn strip(s: &State) -> El {
         strip = strip.child(
             ui::fact(&remote, &arrows(up.ahead, up.behind))
                 .key("strip-upstream")
-                .frame_motion(t::motion::GLIDE),
-        );
-    }
-    let files = s.files.changed();
-    // What of it is staged is on the draft card, beside the button it is for.
-    let uncommitted = ui::count(files, "file");
-    if s.files.available() {
-        strip = strip.child(
-            ui::fact("uncommitted", &uncommitted)
-                .key("strip-uncommitted")
                 .frame_motion(t::motion::GLIDE),
         );
     }

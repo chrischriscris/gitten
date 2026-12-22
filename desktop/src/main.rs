@@ -19,6 +19,7 @@ mod repos;
 mod screens;
 mod session;
 mod shell;
+mod sidebar;
 mod state;
 mod tokens;
 mod ui;

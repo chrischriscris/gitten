@@ -1,6 +1,5 @@
 //! One module per screen of the design. Each answers two questions for the
-//! shell: what its strip carries (`None` for a screen with no strip), and
-//! its body. A screen draws from `State` and the shared models only; what it
+//! shell: what the header carries for it, and its body. A screen draws from `State` and the shared models only; what it
 //! needs to compute that a second client would also need belongs in
 //! `gitten-app` or `gitten-core`, not here.
 
@@ -33,14 +32,14 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     a || b || c || d || e || f || g || h
 }
 
-pub fn strip(s: &State) -> Option<El> {
+pub fn strip(s: &State) -> El {
     match s.screen {
-        Screen::Changes => Some(changes::strip(s)),
-        Screen::Review => Some(review::strip(s)),
-        Screen::History => Some(history::strip(s)),
-        Screen::Map => None,
-        Screen::Operations => None,
-        Screen::Settings | Screen::Repositories => None,
+        Screen::Changes => changes::strip(s),
+        Screen::Review => review::strip(s),
+        Screen::History => history::strip(s),
+        Screen::Map | Screen::Operations | Screen::Settings | Screen::Repositories => {
+            crate::shell::strip(s)
+        }
     }
 }
 

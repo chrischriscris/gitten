@@ -39,7 +39,8 @@ back.
 
 | Screen | |
 |---|---|
-| **Changes** | Uncommitted work: files, the selected file's diff, and a draft commit. Stage by hunk, write the message, commit. Pull and push from the title bar, with a preview of what moves. |
+| **Changes** | Uncommitted work: files, the selected file's diff, and a draft commit. Stage by hunk, write the message, commit. Pull and push from the header, with a preview of what moves. |
+| **Sidebar** | Your repositories and every worktree in them, yours and your agents': what each has changed, which is stopped on a conflict, and the idle ones folded away. |
 | **Review** | A branch against the base it is nearest, grouped by kind, file, commit or topic. Mark each hunk reviewed and the next one rises into its place; comment as you go. |
 | **History** | The commit graph in topo order, one colour per branch, with the cursor commit's files and diff beside it. |
 | **Map** | Every branch as a line leaving trunk where it forked: yours, your agents', your teammates', the stacked and the stale. Drag a branch onto another to rebase it, ⌥-drag to merge. |

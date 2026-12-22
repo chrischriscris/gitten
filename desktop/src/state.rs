@@ -81,7 +81,7 @@ impl Screen {
     /// The per-desk view this screen is, for the desk section memory:
     /// Map, Operations and Settings are the window's, not a desk's, so
     /// they have no desk view and are never remembered onto a desk —
-    /// leaving Settings by clicking a tab lands on that desk's own
+    /// leaving Settings by clicking a worktree lands on that desk's own
     /// remembered view, never on Settings.
     pub fn desk_view(self) -> Option<DeskView> {
         match self {
@@ -113,33 +113,18 @@ pub enum DeskKind {
     Agent,
 }
 
-/// One worktree of this repository, opened as a tab or reachable from the
-/// picker.
+/// One worktree of this repository.
 #[derive(Clone, Debug)]
 pub struct Desk {
     /// The branch it holds, or the short sha when detached.
     pub name: String,
     /// Where its working tree is.
     pub path: PathBuf,
-    /// The path's raw bytes, so tab identity stays exact.
+    /// The path's raw bytes, so identity stays exact.
     pub raw_path: Vec<u8>,
     pub kind: DeskKind,
     /// This window's own checkout.
     pub here: bool,
-}
-
-/// One rolling-away desk name: the branch a tab showed a frame ago.
-#[derive(Clone, Debug)]
-pub struct DeskRename {
-    /// The worktree whose branch changed, raw bytes as everywhere here.
-    pub path: Vec<u8>,
-    /// The name it had.
-    pub old: String,
-    /// The `Tx::clock` the change landed at.
-    pub born: f64,
-    /// False on the mounting frame (drawn whole), true once let go to
-    /// slide up and fade.
-    pub going: bool,
 }
 
 /// A popover hanging from the strip.
@@ -224,10 +209,10 @@ pub enum DeskPickerItem {
 /// its name — the follow-up is the picker's part of the same gesture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeskFollow {
-    /// Switch to the tab at this worktree path (a branch checked out in
+    /// Switch to the worktree at this path (a branch checked out in
     /// the main checkout).
     SwitchToPath(Vec<u8>),
-    /// Open the new worktree at this path as a tab and switch to it,
+    /// Open the new worktree at this path,
     /// once the worktree list has caught up with its creation.
     OpenPath(Vec<u8>),
     /// A pull request's head just fetched into its local branch: check
@@ -270,6 +255,7 @@ pub struct State {
     /// one. `repo` then answers nothing and nothing asks it.
     pub project: Option<Project>,
     pub repos: crate::repos::Model,
+    pub sidebar: crate::sidebar::Model,
     pub repo: Handle,
     pub repo_path: PathBuf,
     pub host: Host,
@@ -282,11 +268,11 @@ pub struct State {
     pub screen: Screen,
     /// Every non-bare worktree of the repository, as the map reads them.
     pub desks: Vec<Desk>,
-    /// The raw worktree listing, for tab reconciliation and the survey.
+    /// The raw worktree listing, for the sidebar and the survey.
     pub worktrees: Vec<Worktree>,
     /// The canonical root bytes of this checkout.
     pub here_bytes: Vec<u8>,
-    /// Open tab paths and the HEAD each worktree was last seen at.
+    /// The worktree shown, and the HEAD each was last seen at.
     pub opened: Opened,
     pub desks_file: Option<PathBuf>,
     /// The picker's arranged rows, filled by the latest survey.
@@ -295,8 +281,6 @@ pub struct State {
     pub desks_selected: usize,
     /// Rows that were fresh when the picker opened, kept tagged while open.
     pub desks_fresh_open: Vec<Vec<u8>>,
-    /// Worktrees not open with new work: the count bubble on `+`.
-    pub desk_badge: usize,
     /// The branches the picker's filter currently names, computed when
     /// the filter (or the listings behind it) changes — never on the
     /// render path.
@@ -314,26 +298,8 @@ pub struct State {
     pub pending_desk_action: Option<PendingDeskAction>,
     /// A created worktree to open once the listing shows it.
     pending_open_path: Option<Vec<u8>>,
-    /// The desk tab under the pointer, whose close button is open though it
-    /// is not this window's desk. Rune has no hover-driven layout, so the
-    /// title bar reads this to width the button in.
-    pub hovered_desk: Option<Vec<u8>>,
-    /// Desk tabs whose branch changed under them (a checkout in place, or
-    /// one made elsewhere): the old name, drawn rolling away in the tab
-    /// while the new one rises into its place. Detected when a worktree
-    /// listing lands with a different branch for a desk already drawn;
-    /// `going` flips on a later frame (a name mounted already travelling
-    /// would never be seen at rest), and the ghost leaves when its beat
-    /// ends.
-    pub renames: Vec<DeskRename>,
-    /// The selected desk tab's pill in flight.
-    pub tab_pill: crate::pill::TabPill,
-    /// And every segmented control's.
+    /// Every segmented control's pill in flight.
     pub pills: crate::pill::Pills,
-    /// Each desk's changed-file count as its files pane last read it, so a
-    /// tab keeps its width once this window leaves it. The strip's own:
-    /// the picker's survey stays as the survey wrote it.
-    desk_counts: std::collections::HashMap<Vec<u8>, usize>,
     desk_survey_rx: Option<Receiver<(u64, Vec<Entry>)>>,
     desk_survey_id: u64,
     desk_survey_pending: bool,
@@ -356,7 +322,7 @@ pub struct State {
     pub remote_branches: Vec<RemoteBranch>,
     pub remotes: Vec<Remote>,
     /// Which branch is trunk, per `gitten_core::refs::trunk`: the map's
-    /// spine and the desk tab drawn as trunk.
+    /// spine and the desk drawn as trunk.
     pub trunk: Option<String>,
     pub stashes: Vec<Stash>,
     pub diff: Option<ShownDiff>,
@@ -550,7 +516,7 @@ impl State {
         state.first_wave();
         state.show_current_file();
         // A launch with no `--screen` opens where the here desk was left,
-        // its section remembered in the desks file like its tab.
+        // its section remembered in the desks file.
         if !args.screen_explicit {
             state.apply_section(&state.here_bytes.clone());
         }
@@ -588,6 +554,7 @@ impl State {
         State {
             project: None,
             repos: Default::default(),
+            sidebar: Default::default(),
             repo,
             repo_path,
             host,
@@ -603,7 +570,6 @@ impl State {
             desks_filter: TextEdit::new(""),
             desks_selected: 0,
             desks_fresh_open: Vec::new(),
-            desk_badge: 0,
             desk_branch_rows: Vec::new(),
             desk_picker_items: Vec::new(),
             desk_pr: None,
@@ -611,11 +577,7 @@ impl State {
             main_dirty_rx: None,
             pending_desk_action: None,
             pending_open_path: None,
-            hovered_desk: None,
-            renames: Vec::new(),
-            tab_pill: Default::default(),
             pills: Default::default(),
-            desk_counts: Default::default(),
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
@@ -937,6 +899,7 @@ impl State {
                 self.opened
                     .reconcile(&self.worktrees, &self.here_bytes, self.desks_first_run);
                 self.desks_first_run = false;
+                self.opened.show(&self.here_bytes);
                 if self.opened != before {
                     self.save_desks();
                 }
@@ -959,7 +922,7 @@ impl State {
                 if self.popover == Some(Popover::Desks) || self.desk_survey_id == 0 {
                     self.request_desk_survey();
                 }
-                // A worktree the picker just created lands as a tab (and
+                // A worktree the picker just created is shown (and
                 // the switch to it) once this listing shows it.
                 self.try_open_pending_path();
             }
@@ -1070,8 +1033,7 @@ impl State {
     /// Moves the window onto another desk: its checkout becomes the
     /// repository every screen reads, and everything shown is read again.
     /// Opening the handle is cheap and synchronous; the reads are a wave.
-    /// The desk is remembered as an open tab; opening one from the map thus
-    /// adds its tab.
+    /// The desk is remembered as the one the repository was left on.
     pub fn switch_desk(&mut self, index: usize) {
         let Some(desk) = self.desks.get(index).cloned() else {
             return;
@@ -1085,8 +1047,7 @@ impl State {
             self.desks_fresh_open.clear();
         }
         let before = self.opened.clone();
-        self.opened.open(&desk.raw_path);
-        self.opened.visit(&desk.raw_path);
+        self.opened.show(&desk.raw_path);
         if let Some(w) = self.worktrees.iter().find(|w| w.path == desk.raw_path) {
             self.opened.mark_seen(std::slice::from_ref(w));
         }
@@ -1095,7 +1056,7 @@ impl State {
         }
         self.sync_desk_entries();
         if desk.here {
-            // Already this window's desk: re-landing on its tab restores
+            // Already this window's desk: picking it again restores
             // its section like any switch (from a global screen, that is
             // also the way back to the desk's views).
             let section = self.opened.section(&desk.raw_path);
@@ -1121,7 +1082,7 @@ impl State {
         self.diff_asked = None;
         // The new desk's files land as part of the switch the reader asked
         // for, so they move on screen like a write's do instead of snapping
-        // the pill and the tabs to their places mid-slide.
+        // the pill to its place mid-slide.
         self.animate_files = true;
         self.diff = None;
         self.diff_error = None;
@@ -1216,7 +1177,7 @@ impl State {
     }
 
     /// Moves the window onto `next`. What belongs to the window comes along:
-    /// its writes under way, its drafts, its recent repositories. The rest is
+    /// its writes under way, its drafts, its recent repositories, its sidebar. The rest is
     /// the old repository's, and so is any read of it still to come: the
     /// channel it would answer on goes too.
     pub fn become_next(&mut self, mut next: State) {
@@ -1228,6 +1189,7 @@ impl State {
         next.pending_commit = self.pending_commit.take();
         next.drafts = std::mem::take(&mut self.drafts);
         next.repos = std::mem::take(&mut self.repos);
+        next.sidebar = std::mem::take(&mut self.sidebar);
         std::mem::swap(&mut self.host, &mut next.host);
         *self = next;
         self.take_draft();
@@ -1235,47 +1197,21 @@ impl State {
         self.show_current_file();
     }
 
-    /// Saves the open-tab state to the repository's desks file, best effort.
+    /// Saves the desks' state to the repository's desks file, best effort.
     fn save_desks(&self) {
         if let Some(file) = &self.desks_file {
             gitten_app::desks::save(file, &self.opened);
         }
     }
 
-    /// How many files `desk` has changed: the files pane's answer on this
-    /// window's desk once its list has landed, else what the pane last
-    /// said there, else the picker's survey.
-    pub fn desk_changed(&self, desk: &Desk) -> Option<usize> {
-        if desk.here && self.files_read() {
-            return Some(self.files.changed());
-        }
-        self.desk_counts.get(&desk.raw_path).copied().or_else(|| {
-            self.desk_entries
-                .iter()
-                .find(|e| e.path == desk.raw_path)
-                .and_then(|e| e.dirty)
-        })
+    /// How many files are changed on this window's desk, once its list has
+    /// landed.
+    pub fn changed_files(&self) -> Option<usize> {
+        self.files_read().then(|| self.files.changed())
     }
 
     fn files_read(&self) -> bool {
         self.files.is_clean() || self.files.total_files() > 0
-    }
-
-    /// Every poll: a lookup, and an allocation only for a desk not seen.
-    fn remember_changed(&mut self) {
-        if !self.files_read() {
-            return;
-        }
-        let Some(desk) = self.desks.iter().find(|d| d.here) else {
-            return;
-        };
-        let changed = self.files.changed();
-        match self.desk_counts.get_mut(&desk.raw_path) {
-            Some(count) => *count = changed,
-            None => {
-                self.desk_counts.insert(desk.raw_path.clone(), changed);
-            }
-        }
     }
 
     /// The picker's row for this window's desk counts what the files list
@@ -1291,8 +1227,8 @@ impl State {
         }
     }
 
-    /// Recomputes the open/fresh flags of the picker's rows and the `+`
-    /// badge from the current tabs and worktree heads, then re-arranges.
+    /// Recomputes the open/fresh flags of the picker's rows from the
+    /// worktree on screen and every HEAD last seen, then re-arranges.
     fn sync_desk_entries(&mut self) {
         self.count_here();
         let fresh: Vec<Vec<u8>> = self
@@ -1301,7 +1237,6 @@ impl State {
             .into_iter()
             .map(|w| w.path.clone())
             .collect();
-        self.desk_badge = fresh.len();
         let picker_open = self.popover == Some(Popover::Desks);
         for e in &mut self.desk_entries {
             e.open = self.opened.is_open(&e.path);
@@ -1459,7 +1394,7 @@ impl State {
     }
 
     /// Check out row `at`'s branch in the main checkout, then land on
-    /// its tab. A branch already checked out somewhere only switches.
+    /// it. A branch already checked out somewhere only switches.
     /// Main's uncommitted changes park first, under a message naming
     /// the branch they were parked for.
     pub fn checkout_branch_row(&mut self, at: usize) {
@@ -1515,7 +1450,7 @@ impl State {
     }
 
     /// Give row `at`'s branch a new worktree under the configured
-    /// root and land on its tab once the listing shows it. A branch
+    /// root and land on it once the listing shows it. A branch
     /// already checked out somewhere only switches.
     pub fn new_worktree_for_branch_row(&mut self, at: usize) {
         if let Some(row) = self.desk_branch_rows.get(at).cloned() {
@@ -1672,7 +1607,7 @@ impl State {
         };
         // The configured root is spelled as written (`/var/…` under a
         // symlinked temp dir); git's listing canonicalizes. Compare
-        // canonical paths, or the new tab never matches its row.
+        // canonical paths, or the new worktree never matches its row.
         let wanted = canonical_path(&path_from_bytes(&path));
         if let Some(at) = self
             .desks
@@ -1719,59 +1654,18 @@ impl State {
         }
     }
 
-    /// Opens `path` as a tab (appended if new), switches to it and saves.
+    /// Moves the window onto the worktree at `path`.
     pub fn open_desk(&mut self, path: &[u8]) {
-        let before = self.opened.clone();
-        self.opened.open(path);
-        if self.opened != before {
-            self.save_desks();
-        }
-        if self.popover == Some(Popover::Desks) {
-            self.popover = None;
-            self.desks_fresh_open.clear();
-        }
-        self.sync_desk_entries();
         if let Some(i) = self.desks.iter().position(|d| d.raw_path == path) {
             self.switch_desk(i);
+        } else {
+            self.close_desk_picker();
         }
     }
 
     /// Opens a picker row: switches to the worktree and closes the picker.
     pub fn pick_desk(&mut self, path: &[u8]) {
         self.open_desk(path);
-    }
-
-    /// Closes `path`'s tab. Never deletes the worktree. Closing the active
-    /// tab switches to the tab on its right, else on its left; the last tab
-    /// refuses to close.
-    pub fn close_desk(&mut self, path: &[u8]) {
-        let Some(next) = self.opened.neighbour_after_close(path) else {
-            return;
-        };
-        if !self.opened.close(path) {
-            return;
-        }
-        self.save_desks();
-        if self.hovered_desk.as_deref() == Some(path) {
-            self.hovered_desk = None;
-        }
-        let was_here = self.here_bytes == path;
-        self.sync_desk_entries();
-        if was_here && let Some(i) = self.desks.iter().position(|d| d.raw_path == next) {
-            self.switch_desk(i);
-        }
-    }
-
-    pub fn close_active_desk(&mut self) {
-        let path = self
-            .desks
-            .iter()
-            .find(|d| d.here)
-            .map(|d| d.raw_path.clone())
-            .unwrap_or_else(|| self.here_bytes.clone());
-        if !path.is_empty() {
-            self.close_desk(&path);
-        }
     }
 
     /// A window focus transition: coming back reads the repository again,
@@ -1781,6 +1675,7 @@ impl State {
     pub fn focus_changed(&mut self, focused: bool, tx: &mut Tx) {
         if focused && !self.window_focused {
             self.live.touch();
+            crate::sidebar::focused(self, tx.clock());
             tx.request_poll();
         }
         self.window_focused = focused;
@@ -1933,7 +1828,6 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // relaunch) finds it remembered. Saves only on a change.
     s.remember_section();
     // They move through `Live` offsets, which wake the next frame themselves.
-    s.tab_pill.tick(tx.clock());
     s.pills.tick(tx.clock());
     let mut changed = crate::repos::poll(s, tx);
     while let Some(event) = s.runner.try_next() {
@@ -1947,7 +1841,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             s.pending_jobs = s.pending_jobs.saturating_sub(1);
             s.animate_files = true;
             // A picker write's finish owes the window a landing (the
-            // checkout's tab, a new worktree's tab). Taken whatever the
+            // checkout, a new worktree). Taken whatever the
             // outcome: a refusal lands nowhere and clears the debt.
             let follow = match s.pending_desk_action.as_ref() {
                 Some(p) if p.job_name == name => s.pending_desk_action.take().map(|p| p.follow),
@@ -1986,23 +1880,12 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    // Desk names before this poll's worktree listings land, for the
-    // rename roll below: only a listing that lands can rename a tab.
-    let mut names_before: Option<std::collections::HashMap<Vec<u8>, String>> = None;
     let was_loading = s.loading > 0;
     while let Ok(landed) = s.landed_rx.try_recv() {
         let mut animated = false;
         let mut files = false;
         let took = s.take(landed, |s, reload| {
             files = matches!(reload, Reload::Files { .. });
-            if matches!(reload, Reload::Worktrees { .. }) && names_before.is_none() {
-                names_before = Some(
-                    s.desks
-                        .iter()
-                        .map(|d| (d.raw_path.clone(), d.name.clone()))
-                        .collect(),
-                );
-            }
             animated = s.animate_files && files;
             if animated {
                 s.animate_files = false;
@@ -2016,56 +1899,6 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             if files {
                 changes::files_landed(s, tx);
             }
-            changed = true;
-        }
-    }
-    // A branch changed under a desk that was already drawn — a checkout
-    // in place, or one made elsewhere: its old name rolls away in the
-    // tab. Only desks present before and after count, so opening,
-    // closing and switching tabs never start a roll; the new name's own
-    // rise is its keyed label's entrance, and this commit is animated so
-    // the entrance (and the tab width's glide to it) actually plays.
-    if let Some(before) = names_before {
-        let now = tx.clock();
-        let reduced = s.review.is_reduced_motion();
-        for desk in &s.desks {
-            let Some(old) = before.get(&desk.raw_path) else {
-                continue;
-            };
-            if old == &desk.name || reduced {
-                continue;
-            }
-            s.renames.retain(|g| g.path != desk.raw_path);
-            s.renames.push(DeskRename {
-                path: desk.raw_path.clone(),
-                old: old.clone(),
-                born: now,
-                going: false,
-            });
-            changed = true;
-        }
-        if !s.renames.is_empty() {
-            tx.animated();
-            tx.wake_at(now + f64::from(crate::tokens::motion::TAB_RENAME_S) + 0.08);
-        }
-    }
-    // Let the ghosts go on a later frame than the one that mounted them
-    // (mounted already travelling, an old name would never be seen at
-    // rest), and retire each when its beat ends or its tab closes.
-    {
-        let now = tx.clock();
-        let total = f64::from(crate::tokens::motion::TAB_RENAME_S) + 0.08;
-        s.renames
-            .retain(|g| s.opened.is_open(&g.path) && now - g.born < total);
-        let mut flipped = false;
-        for g in &mut s.renames {
-            if !g.going && now > g.born {
-                g.going = true;
-                flipped = true;
-            }
-        }
-        if flipped {
-            tx.animated();
             changed = true;
         }
     }
@@ -2118,7 +1951,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     }
     crate::live::tick(s, tx);
     changed |= crate::notice::tick(s, tx);
-    s.remember_changed();
+    changed |= crate::sidebar::poll(s, tx);
     let screens = crate::screens::poll(s, tx);
     if s.hold_loading
         && (s.pending_jobs > 0 || s.reads.load(std::sync::atomic::Ordering::Relaxed) > 0)
@@ -2138,7 +1971,7 @@ mod tests {
     /// The section memory's capture rule: a desk's own three views map to
     /// desk views (and back), and the window-global screens map to
     /// nothing — they are never remembered onto a desk, so leaving
-    /// Settings by clicking a tab lands on that desk's own view.
+    /// Settings by clicking a worktree lands on that desk's own view.
     #[test]
     fn only_the_desks_own_views_are_remembered() {
         for (screen, view) in [

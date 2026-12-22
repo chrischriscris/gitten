@@ -69,7 +69,7 @@ const COMMANDS: [(&str, &str, &str); 18] = [
     ("operation.abort", "Abort", ""),
     ("diff.cycle-layout", "Unified or split diff", ""),
     ("diff.cycle-wrap", "Wrap lines", ""),
-    ("workspace.toggle-sidebar", "Left panel", "⌘B"),
+    ("workspace.toggle-sidebar", "Sidebar", "⌘B"),
     ("workspace.toggle-inspector", "Right panel", "⌥⌘B"),
     ("repo.refresh", "Refresh", ""),
 ];
@@ -341,7 +341,7 @@ pub fn overlay(s: &State) -> El {
         list = list.child(el().px(8.0).py(10.0).child(ui::muted("no matches")));
     }
     ui::floating("palette")
-        .anchored_fit("goto", Side::Bottom, Align::End, 6.0)
+        .anchored_fit("goto", Side::Bottom, Align::Start, 6.0)
         .w(480.0)
         .py(8.0)
         .gap(6.0)

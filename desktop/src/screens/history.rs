@@ -44,12 +44,9 @@ const OVERSHOOT: f32 = 0.5;
 // ----------------------------------------------------------------- the strip
 
 pub fn strip(s: &State) -> El {
-    let mut strip = shell::strip(s, false);
-    if let Some(branch) = s.head_branch() {
-        strip = strip.child(ui::fact("branch", &branch.display()));
-    }
+    let strip = shell::strip(s);
     let loaded = s.commits.commits().len();
-    strip = strip.child(ui::muted(if loaded == 0 && !s.answered("commits") {
+    let strip = strip.child(ui::muted(if loaded == 0 && !s.answered("commits") {
         "loading".to_string()
     } else {
         ui::count(loaded, "commit")

@@ -1318,7 +1318,7 @@ pub fn strip(s: &State) -> El {
         "Groups",
         "Toggle groups",
     );
-    let strip = shell::strip_led(s, false, Some(groups_toggle));
+    let strip = shell::strip(s).child(groups_toggle);
     let trigger = if m.candidates.is_empty() || branch(&m.loaded_head).is_none() || m.rx.is_some() {
         ui::muted(format!("into {}", m.base_name()))
     } else {

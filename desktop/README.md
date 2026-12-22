@@ -67,7 +67,7 @@ the bare binary; there is no Linux bundle, on purpose.
   composes these. A new kind of element goes in your screen file as a
   private `fn`, and your report names it so it can move into `ui.rs`.
 - **`src/screens/changes.rs` is the reference.** Copy its shape: a `strip`
-  that chains onto `shell::strip`, a `body` of rails and cards, stable keys
+  that chains onto `shell::strip`, the header, a `body` of rails and cards, stable keys
   (`file-unstaged-src/main.rs`, `op-3`, `branch-agent/x`) so a script can
   press them.
 - **Each screen owns its state.** `screens/NAME.rs` has a `Model` (held as
@@ -108,10 +108,19 @@ task; match them.
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |
 | Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
 | Push / Pull previews | `changes.rs` strip | task 5 |
+| Sidebar | `src/sidebar.rs` | repositories, their worktrees and the state of each; beside every screen |
 | Repositories | `src/repos.rs` | what a window outside any repository opens on |
 
 ### What every screen shares
 
+- **The sidebar** (`sidebar.rs`, ⌘B) is how the window moves between
+  worktrees and repositories; there are no tabs. What a row says is
+  `gitten_core::checkouts`, read by `gitten_app::checkouts` off the UI thread:
+  a repository only once it is unfolded, its worktrees in use every ten
+  seconds while the window is in front, its idle ones (two days untouched) on
+  coming back to it, once a minute at most. Those reads take no git lock,
+  since an agent may be writing there. Rows are in name order and never move
+  because of what happens in them.
 - **Verbs** go through `notice::run(s, "command.name")`. It dispatches the
   shared command, and a question the command asks comes back as a notice with
   a button that says the verb. Never answer a click with "press again".
@@ -133,7 +142,7 @@ task; match them.
   Anything they do has a key as well.
 - **Tabs** are `ui::segmented`, or `ui::Segmented` for a control that fills
   its place or has a choice to refuse. Both take `&s.pills`, which flies the
-  one pill they and the desk strip share (`pill.rs`). Never draw a selected
+  pill (`pill.rs`). Never draw a selected
   tab's fill yourself.
 - A disabled button carries its reason: `Button::unavailable("Same commit")`.
 

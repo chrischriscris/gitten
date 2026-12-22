@@ -1,5 +1,5 @@
-//! The desk-tab controls: the worktree picker hanging off the `+` button and
-//! the window's global `⌘T` / `⌘W` command names.
+//! The worktree picker hanging off the sidebar's `+`, and the window's
+//! global command names.
 
 use gitten_app::clock;
 use rune::{Align, El, Key, KeyEvent, Side, Tx, col, el, icon, row, text_input};
@@ -30,13 +30,8 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::screens::operations::restore(s);
         return true;
     }
-    // ⌘B / ⌥⌘B go to whichever screen is showing: each answers the
-    // shared sidebar/inspector names through its own panes, and a side
-    // a screen has no pane on answers false.
-    if let Some(name) = crate::ui::pane_chord(ev, tx)
-        && let Some(panes_of) = panes_of(s)
-    {
-        return panes_of(s).toggle(name);
+    if let Some(name) = crate::ui::pane_chord(ev, tx) {
+        return toggle_pane(s, name);
     }
     if ev.mods.shift && ev.is_command('p') {
         use crate::screens::preview;
@@ -48,10 +43,8 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('t') {
-        return dispatch(s, "desks.picker", tx);
-    }
-    if ev.is_command('w') {
-        return dispatch(s, "desks.close", tx);
+        open(s, tx);
+        return true;
     }
     // The keymap's global `,` — resolved through the shared map like
     // every other key here, never matched on the press itself. This
@@ -101,12 +94,19 @@ pub fn command(s: &mut State, name: &str, tx: &mut Tx) {
         }
         "diff.cycle-layout" | "diff.cycle-wrap" => crate::diff::cycle(s, name),
         "workspace.toggle-sidebar" | "workspace.toggle-inspector" => {
-            if let Some(panes_of) = panes_of(s) {
-                panes_of(s).toggle(name);
-            }
+            toggle_pane(s, name);
         }
         name => crate::notice::run(s, name),
     }
+}
+
+/// ⌘B is the window's sidebar, whatever the screen; ⌥⌘B the showing
+/// screen's own right rail. False when it has none.
+fn toggle_pane(s: &mut State, name: &str) -> bool {
+    if name == "workspace.toggle-sidebar" {
+        return crate::sidebar::panes_of(s).toggle(name);
+    }
+    panes_of(s).is_some_and(|panes_of| panes_of(s).toggle(name))
 }
 
 /// Aborting puts back what was there before, and takes any conflict already
@@ -133,20 +133,6 @@ pub fn panes_of(s: &State) -> Option<crate::ui::PanesOf> {
         Screen::Operations => operations::panes_of,
         Screen::Settings | Screen::Repositories => return None,
     })
-}
-
-pub fn dispatch(s: &mut State, name: &str, tx: &mut Tx) -> bool {
-    match name {
-        "desks.picker" => {
-            open(s, tx);
-            true
-        }
-        "desks.close" => {
-            s.close_active_desk();
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Opens the picker from anything: button, chord or command palette.
@@ -484,7 +470,7 @@ fn picker_row(
     if e.fresh {
         title = title.child(ui::tag("new", Tone::Good));
     }
-    if e.open {
+    if e.path == s.here_bytes {
         title = title.child(ui::words("open", t::small(), t::muted()));
     }
     let status = gitten_core::desks::status(e, s.trunk.as_deref(), now);

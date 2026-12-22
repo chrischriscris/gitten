@@ -37,6 +37,10 @@ pub fn strip() -> Color {
 pub fn strip_ai() -> Color {
     hex(palette().strip_ai)
 }
+/// The sidebar, a step under the page it sits beside.
+pub fn sidebar() -> Color {
+    hex(palette().sidebar)
+}
 /// Side rails (files, draft commits, groups, details).
 pub fn rail() -> Color {
     hex(palette().rail)
@@ -262,6 +266,7 @@ struct Palette {
     strip: Rgb,
     strip_ai: Rgb,
     rail: Rgb,
+    sidebar: Rgb,
     card: Rgb,
     card_head: Rgb,
     control: Rgb,
@@ -321,6 +326,7 @@ const CANVAS: Palette = Palette {
     strip: 0x0f1012,
     strip_ai: 0x13121f,
     rail: 0x121315,
+    sidebar: 0x08090a,
     card: 0x111214,
     card_head: 0x16171a,
     control: 0x1c1e21,
@@ -402,6 +408,7 @@ impl Palette {
             strip: k.status_bg,
             strip_ai: mix(k.bg, ai, 0.0539),
             rail: mix(k.bg, k.fg, 0.0291),
+            sidebar: mix(k.bg, k.fg, -0.0184),
             card: mix(k.bg, k.fg, 0.0245),
             card_head: mix(k.bg, k.fg, 0.0489),
             control: mix(k.bg, k.fg, 0.0795),
@@ -567,13 +574,8 @@ pub mod motion {
     /// A popover opening out of its button, and closing back into it.
     pub const OPEN: Spring = m::MORPH;
     pub const CLOSE: Spring = m::MORPH_EXIT;
-    /// A desk tab's own colours changing with the selection or the pointer:
-    /// its close button fading in and out, its name brightening. About four
-    /// fifths done in 150 ms with a soft tail, on the pill's beat.
-    pub const TAB_FADE: Spring = Spring::new(0.25, 0.0);
-    /// The pill travelling between tabs, the desks' and every segmented
-    /// control's (`pill.rs`): each edge runs on
-    /// a fast and a slow spring and is drawn at the one further out, so the
+    /// The pill travelling between a segmented control's
+    /// segments (`pill.rs`): each edge runs on a fast and a slow spring and is drawn at the one further out, so the
     /// leading edge arrives first (about 320 ms) and the trailing edge
     /// catches up (about 400 ms). Response and damping are fitted to a
     /// 60 fps recording of the pill this one copies.
@@ -588,16 +590,6 @@ pub mod motion {
     /// The most one frame may advance the pill: a switch that stalls a frame
     /// slows the flight instead of jumping it.
     pub const TAB_PILL_MAX_STEP: f32 = 1.0 / 30.0;
-    /// A desk tab's name rolling to the branch a checkout landed on: the
-    /// old name slides up and fades while the new one rises from below,
-    /// one short ease-out beat — the travel family of `SWITCH_*` below,
-    /// so a checkout reads as one event across the tab and the files
-    /// rail. Opacity runs linear on its own lane beside the travel.
-    pub const TAB_RENAME_S: f32 = 0.18;
-    /// How far the old name travels up, and the new one starts below.
-    pub const TAB_RENAME_Y: f32 = 6.0;
-    pub const TAB_RENAME: Curve = Curve::tween(TAB_RENAME_S, Easing::cubic(0.0, 0.0, 0.2, 1.0));
-    pub const TAB_RENAME_OPACITY: Curve = Curve::tween(TAB_RENAME_S, Easing::LINEAR);
     /// How far a press shrinks a small square control about its centre.
     pub const PRESS_SCALE: f32 = 0.94;
     /// The same for a wide one, a field: the same give in points
@@ -679,31 +671,19 @@ pub mod motion {
 
 // ------------------------------------------------------------------ sizes
 
-/// Title bar with the desk tabs.
-pub const TITLEBAR_H: f32 = 46.0;
+/// The header over the screen, and the top of the sidebar beside it.
+pub const TITLEBAR_H: f32 = 50.0;
 /// Minimum leading inset for the title bar: room for the traffic lights
-/// plus a gap, so a tab's fill or ring never touches them.
+/// plus a gap, so nothing drawn there touches them.
 pub const TITLEBAR_LEADING: f32 = 88.0;
-/// The view strip.
+/// A band under the header: an unfinished merge, a search.
 pub const STRIP_H: f32 = 40.0;
 /// A button.
 pub const BUTTON_H: f32 = 28.0;
 /// A small button inside a card or popover.
 pub const BUTTON_SM_H: f32 = 22.0;
-/// A desk tab and an icon button.
+/// An icon button, and a field beside one.
 pub const TAB_H: f32 = 30.0;
-/// A desk tab's close button, and the gap before it at rest and open alike.
-pub const TAB_CLOSE_W: f32 = 16.0;
-pub const TAB_CLOSE_GAP: f32 = 7.0;
-/// A desk tab's right padding when it has a close button, whose glyph sits
-/// inside its own box and so needs less.
-pub const TAB_CLOSE_PAD: f32 = 8.0;
-/// The desk strip's pill corner at rest, and the tab's: a third of `TAB_H`.
-pub const TAB_PILL_RADIUS: f32 = 10.0;
-/// Where a desk tab's name starts, from the tab's left edge: its padding
-/// (12) plus the kind dot (7) plus the gap after it — the x a leaving
-/// name is drawn at while it rolls away.
-pub const TAB_LABEL_X: f32 = 26.0;
 /// A segment inside a segmented control.
 pub const SEGMENT_H: f32 = 26.0;
 /// One diff line.
@@ -719,6 +699,10 @@ pub const RADIUS_ROW: f32 = 7.0;
 pub const RADIUS_TAG: f32 = 5.0;
 pub const RADIUS_KEY: f32 = 4.0;
 
+/// The sidebar of repositories and worktrees, and how far it can be dragged.
+pub const SIDEBAR_W: f32 = 292.0;
+pub const SIDEBAR_MIN_W: f32 = 220.0;
+pub const SIDEBAR_MAX_W: f32 = 440.0;
 /// The left rail on Changes (files).
 pub const RAIL_LEFT_W: f32 = 264.0;
 /// The right rail on Changes (draft commits).
@@ -801,6 +785,10 @@ pub fn section() -> TextStyle {
 /// A screen or popover title.
 pub fn title() -> TextStyle {
     TextStyle::new(13.5, 600.0)
+}
+/// What a title is of, beside it.
+pub fn title_quiet() -> TextStyle {
+    TextStyle::new(13.5, 400.0)
 }
 /// The large title on a detail rail.
 pub fn heading() -> TextStyle {
@@ -904,6 +892,7 @@ mod tests {
             ("strip", p.strip, 0x0f1012),
             ("strip_ai", p.strip_ai, 0x13121f),
             ("rail", p.rail, 0x121315),
+            ("sidebar", p.sidebar, 0x08090a),
             ("card", p.card, 0x111214),
             ("card_head", p.card_head, 0x16171a),
             ("control", p.control, 0x1c1e21),

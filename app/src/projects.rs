@@ -16,8 +16,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use gitten_core::desks::Opened;
-
 use crate::clock;
 
 /// How many repositories are remembered. Past this the oldest entry falls off.
@@ -163,28 +161,28 @@ pub struct Listed {
     pub root: PathBuf,
     pub name: String,
     pub place: String,
-    /// Its open tabs, when it has been opened with any.
-    pub tabs: usize,
+    /// How many checkouts it has.
+    pub worktrees: usize,
     /// When it was last opened.
     pub when: Option<i64>,
     /// Nothing is at its path any more.
     pub missing: bool,
 }
 
-/// The stored list with what to show of each. Reads a file per repository
-/// and runs no git, but a path may be on a disk that is slow to answer.
+/// The stored list with what to show of each. Reads a directory per
+/// repository and runs no git, but a path may be on a disk that is slow to answer.
 pub fn list() -> Vec<Listed> {
     entries()
         .into_iter()
         .map(|e| {
             let git = e.path.join(".git");
             let common = if git.is_dir() { &git } else { &e.path };
-            let tabs = std::fs::read(crate::desks::file_in(common))
-                .map_or(0, |raw| Opened::parse(&raw).tabs().len());
+            // A bare repository is no checkout of its own.
+            let linked = std::fs::read_dir(common.join("worktrees")).map_or(0, |dir| dir.count());
             Listed {
                 name: name(&e.path),
                 place: place(&e.path),
-                tabs,
+                worktrees: linked + usize::from(git.exists()),
                 when: e.when,
                 missing: !e.path.exists(),
                 root: e.path,
@@ -377,13 +375,12 @@ mod tests {
     fn a_list_says_when_each_was_opened_and_which_are_gone() {
         with_scratch("listed", |file| {
             let dir = std::env::temp_dir().join("gitten-projects-listed");
-            std::fs::create_dir_all(dir.join(".git/gitten")).unwrap();
-            std::fs::write(dir.join(".git/gitten/desks"), "open\t/a\nopen\t/b\n").unwrap();
+            std::fs::create_dir_all(dir.join(".git/worktrees/fix")).unwrap();
             // A line from before times were kept.
             std::fs::write(file, "/nowhere/old\n").unwrap();
             record(&dir);
             let list = list();
-            assert_eq!((list[0].tabs, list[0].missing), (2, false));
+            assert_eq!((list[0].worktrees, list[0].missing), (2, false));
             assert!(list[0].when.is_some());
             assert_eq!((list[1].name.as_str(), list[1].missing), ("old", true));
             assert_eq!(list[1].when, None);

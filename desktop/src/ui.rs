@@ -158,7 +158,7 @@ pub fn kbd_on_accent(keys: &str) -> El {
         .child(words(keys, t::key(), t::accent_ink()))
 }
 
-/// A round count beside a desk tab or a heading: `4`, `running`.
+/// A round count beside a heading: `4`, `running`.
 pub fn bubble(s: impl Into<String>, color: Color) -> El {
     el().h(16.0)
         .px(6.0)
@@ -439,7 +439,7 @@ impl Button {
     }
 }
 
-/// A square icon button in the title bar (branch map, operations).
+/// A square icon button.
 pub fn icon_button(key: &str, glyph: &'static Icon, on: bool) -> El {
     let (fill, fg) = if on {
         (t::on(), t::text_strong())
@@ -501,15 +501,12 @@ pub fn toggle(key: &str, label: &str, on: bool) -> El {
     if on { button.fill(t::on()) } else { button }
 }
 
-/// The title bar's command bar: `Go to…` with its keycap, at tab height.
-/// A field to look into, not a button to press: an inset well on the title
-/// bar, its line brightening on hover, the label quiet like a placeholder.
+/// The sidebar's command bar: `Go to…` with its keycap. A field to look
+/// into, not a button to press: an inset well, its line brightening on hover, the label quiet like a placeholder.
 /// Pressing it opens the palette ([`crate::palette`]), which hangs from it.
 pub fn goto_field() -> El {
     row()
         .key("goto")
-        .shrink_by(0.0)
-        .w(180.0)
         .h(t::TAB_H)
         .px(9.0)
         .gap(6.0)
@@ -600,8 +597,7 @@ impl<'a> Segment<'a> {
 }
 
 /// A segmented control: the view switch, a filter, a group-by. The one look
-/// and the one motion every set of tabs has; the desk strip's pill is the
-/// same one ([`tab_pill`]).
+/// and the one motion every set of tabs has.
 pub struct Segmented<'a> {
     key: &'a str,
     segments: Vec<Segment<'a>>,
@@ -946,7 +942,8 @@ pub fn pane_toggle(
             panes_of(s).toggle(name);
         });
     match side {
-        Side::Left => button.help_keys(["⌘B"]),
+        // ⌘B is the window's own sidebar.
+        Side::Left => button,
         Side::Right => button.help_keys(["⌥", "⌘B"]),
     }
 }
@@ -1118,13 +1115,13 @@ pub fn command(key: &str, cmd: &str) -> El {
 
 // ------------------------------------------------------------------- icons
 
-/// The branch-map glyph in the title bar.
+/// The branch-map glyph.
 pub static ICON_MAP: Icon = Icon::svg(
     "gitten-map",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="3.5" cy="8" r="1.6"/><circle cx="12.5" cy="3.5" r="1.6"/><circle cx="12.5" cy="12.5" r="1.6"/><path d="M5 8h3c2 0 2-4.5 3-4.5M8 8c2 0 2 4.5 3 4.5"/></svg>"#,
 );
 
-/// The operations (history clock) glyph in the title bar.
+/// The operations (history clock) glyph.
 pub static ICON_OPERATIONS: Icon = Icon::svg(
     "gitten-operations",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.2h2.2M8 5v3.2l2 1.3"/></svg>"#,
@@ -1157,10 +1154,16 @@ pub fn bar(viewport: El) -> El {
     )
 }
 
-/// The `+` that opens the worktree picker after the desk tabs.
+/// The `+` that opens the worktree picker.
 pub static ICON_PLUS: Icon = Icon::svg(
     "gitten-plus",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"#,
+);
+
+/// Brings the remotes up to date: two arrows going round.
+pub static ICON_FETCH: Icon = Icon::svg(
+    "gitten-fetch",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6.8A5.2 5.2 0 0 0 3.7 5M3 9.2A5.2 5.2 0 0 0 12.3 11"/><path d="M3.5 2.4V5.2H6.3M12.5 13.6V10.8H9.7"/></svg>"#,
 );
 
 /// A folder on disk.
@@ -1181,13 +1184,13 @@ pub static ICON_DISCARD: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 3L2.9 5.7L5.6 8.4"/><path d="M3.2 5.7H9.4a3.6 3.6 0 0 1 0 7.2H6"/></svg>"#,
 );
 
-/// The small close mark on a desk tab.
+/// The small close mark.
 pub static ICON_CLOSE: Icon = Icon::svg(
     "gitten-close",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4"/></svg>"#,
 );
 
-/// The gear in the title bar, opening Settings: a cog — an eight-tooth
+/// The gear, opening Settings: a cog — an eight-tooth
 /// outline round a centre hole.
 pub static ICON_GEAR: Icon = Icon::svg(
     "gitten-gear",

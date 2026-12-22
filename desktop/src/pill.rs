@@ -1,5 +1,5 @@
-//! The pill behind the selected tab, wherever tabs are: the desk strip and
-//! every segmented control (`ui::segmented`). How its edges travel, and what
+//! The pill behind the selected tab of every segmented control
+//! (`ui::segmented`). How its edges travel, and what
 //! outline it takes while they do.
 //!
 //! The pill is the selected tab's own rect plus four displacements: each

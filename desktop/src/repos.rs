@@ -1,4 +1,4 @@
-//! The repositories: the switcher on the title bar's name, the list a window
+//! The repositories: the list hanging from the sidebar's heading, the one a window
 //! outside any repository opens on, and moving the window from one to
 //! another.
 //!
@@ -58,7 +58,7 @@ pub struct Landing {
 
 /// What was picked, which decides the checkout it opens.
 enum Pick {
-    /// A repository from the list: the tab it was left on.
+    /// A repository from the list: the worktree it was left on.
     Recent(PathBuf),
     /// A folder: the checkout it is in.
     Folder(PathBuf),
@@ -161,6 +161,11 @@ pub fn open_recent(s: &mut State, root: PathBuf, tx: &mut Tx) {
         return;
     }
     pick(s, Pick::Recent(root), tx);
+}
+
+/// Opens the checkout at `path`, whichever repository it is of.
+pub fn open_checkout(s: &mut State, path: PathBuf, tx: &mut Tx) {
+    pick(s, Pick::Folder(path), tx);
 }
 
 /// Asks for a folder, and opens the repository it is in.
@@ -272,7 +277,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 
 fn land(s: &mut State, landing: Landing, tx: &mut Tx) {
     if is_here(s, &landing.root) {
-        // A folder of the repository already open: its worktree's tab.
+        // A folder of the repository already open: its worktree.
         use std::os::unix::ffi::OsStrExt;
         s.open_desk(landing.checkout.as_os_str().as_bytes());
         return;
@@ -357,41 +362,6 @@ pub fn start_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 // ------------------------------------------------------------- the look
-
-/// The repository's name in the title bar, before its tabs.
-pub fn button(s: &State) -> Option<El> {
-    let name = s.project.as_ref()?.name.clone();
-    Some(
-        row()
-            .key("repo")
-            .shrink_by(0.0)
-            .max_w(220.0)
-            .h(t::TAB_H)
-            .pl(10.0)
-            .pr(8.0)
-            .gap(6.0)
-            .items_center()
-            .radius(t::RADIUS_CONTROL)
-            .fill(if is_open(s) {
-                t::on()
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover_fill(t::on())
-            .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
-            .press_scale(t::motion::PRESS_SCALE)
-            .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, t::accent())
-            .on_press(|s: &mut State, tx: &mut Tx| toggle(s, tx))
-            .child(
-                ui::words(name, t::title(), t::text_strong())
-                    .min_w(0.0)
-                    .truncate(),
-            )
-            .child(icon(&ui::ICON_CHEVRON, 12.0).color(t::muted())),
-    )
-}
 
 pub fn backdrop() -> El {
     el().key("repos-backdrop")
@@ -497,8 +467,8 @@ fn repo_row(s: &State, r: &projects::Listed, at: usize, now: Option<i64>) -> El 
     let here = is_here(s, &r.root);
     let detail = if r.missing {
         format!("{} · not found", r.place)
-    } else if r.tabs > 0 {
-        format!("{} · {}", r.place, ui::count(r.tabs, "tab"))
+    } else if r.worktrees > 1 {
+        format!("{} · {}", r.place, ui::count(r.worktrees, "worktree"))
     } else {
         r.place.clone()
     };
@@ -647,7 +617,7 @@ mod tests {
                     root: Path::new("/r").join(name),
                     name: name.to_string(),
                     place: "/r".into(),
-                    tabs: 0,
+                    worktrees: 1,
                     when: None,
                     missing: false,
                 })
@@ -731,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn each_repository_comes_back_with_its_tab_and_its_draft() {
+    fn each_repository_comes_back_to_its_worktree_and_its_draft() {
         let dir = scratch("gitten-repos-switch");
         let api = repository(&dir, "api");
         let site = repository(&dir, "site");
@@ -752,7 +722,7 @@ mod tests {
         s.summary = TextEdit::new("for site");
 
         go(&mut s, Pick::Recent(api.clone()));
-        assert_eq!(s.repo_path, fix, "the tab it was left on");
+        assert_eq!(s.repo_path, fix, "the worktree it was left on");
         assert_eq!(s.summary.text, "for api");
         go(&mut s, Pick::Folder(api.clone()));
         assert_eq!(s.repo_path, api, "a folder is the checkout asked for");

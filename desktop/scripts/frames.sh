@@ -19,7 +19,7 @@ if [ "${1:-}" = --script ]; then
   steps=$2
 else
   python3 -c 'import json; print(json.dumps([
-    {"t": 14 + i / 2, "type": "scroll", "x": 500, "y": 500, "dy": -1800, "dur": 0.4}
+    {"t": 14 + i / 2, "type": "scroll", "x": 800, "y": 500, "dy": -1800, "dur": 0.4}
     for i in range(6)]))' > "$steps"
 fi
 cargo build -q --release --features rune/frame-profile

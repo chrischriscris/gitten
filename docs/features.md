@@ -23,8 +23,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `desks.picker` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | open a worktree as a tab |
-| `desks.close` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | close this tab |
+| `desks.picker` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | open a worktree or branch |
 
 ## settings
 

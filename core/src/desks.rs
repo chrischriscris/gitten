@@ -214,6 +214,16 @@ impl Opened {
         }
     }
 
+    /// Notes that the window is on `path` and nowhere else, for a client that
+    /// shows one worktree at a time: work in any of the others is then
+    /// [`fresh`](Self::fresh).
+    pub fn show(&mut self, path: &[u8]) {
+        if !path.is_empty() {
+            self.tabs = vec![path.to_vec()];
+            self.visit(path);
+        }
+    }
+
     /// The tab the repository was last on: where coming back to it lands.
     pub fn last(&self) -> Option<&[u8]> {
         self.last.as_deref()
@@ -223,35 +233,6 @@ impl Opened {
     pub fn visit(&mut self, path: &[u8]) {
         if !path.is_empty() && self.last.as_deref() != Some(path) {
             self.last = Some(path.to_vec());
-        }
-    }
-
-    /// Closes the tab at `path`, refusing the last remaining tab. True when
-    /// one was removed.
-    pub fn close(&mut self, path: &[u8]) -> bool {
-        if self.tabs.len() <= 1 {
-            return false;
-        }
-        let Some(i) = self.tabs.iter().position(|p| p == path) else {
-            return false;
-        };
-        self.tabs.remove(i);
-        true
-    }
-
-    /// The tab to switch to if `path` were closed: the one on its right, else
-    /// on its left. `None` when it is not open or is the last tab.
-    pub fn neighbour_after_close(&self, path: &[u8]) -> Option<Vec<u8>> {
-        if self.tabs.len() <= 1 {
-            return None;
-        }
-        let i = self.tabs.iter().position(|p| p == path)?;
-        if i + 1 < self.tabs.len() {
-            Some(self.tabs[i + 1].clone())
-        } else if i > 0 {
-            Some(self.tabs[i - 1].clone())
-        } else {
-            None
         }
     }
 
@@ -717,29 +698,22 @@ mod tests {
     }
 
     #[test]
-    fn open_keeps_position_and_close_refuses_the_last_tab() {
+    fn work_in_every_worktree_but_the_one_shown_is_fresh() {
         let mut opened = Opened::default();
-        opened.open(b"/a");
-        opened.open(b"/b");
-        opened.open(b"/a");
-        assert_eq!(opened.tabs(), &[b"/a".to_vec(), b"/b".to_vec()]);
-        assert_eq!(opened.neighbour_after_close(b"/a"), Some(b"/b".to_vec()));
-        assert_eq!(opened.neighbour_after_close(b"/b"), Some(b"/a".to_vec()));
-        assert!(opened.close(b"/a"));
-        assert_eq!(opened.tabs(), &[b"/b".to_vec()]);
-        assert!(!opened.close(b"/b"), "the last tab stays");
-        assert_eq!(opened.neighbour_after_close(b"/b"), None);
-    }
-
-    #[test]
-    fn closing_the_middle_tab_prefers_the_right_neighbour() {
-        let mut opened = Opened::default();
-        opened.open(b"/a");
-        opened.open(b"/b");
-        opened.open(b"/c");
-        assert_eq!(opened.neighbour_after_close(b"/b"), Some(b"/c".to_vec()));
-        assert_eq!(opened.neighbour_after_close(b"/c"), Some(b"/b".to_vec()));
-        assert_eq!(opened.neighbour_after_close(b"/missing"), None);
+        let mut trees = [wt("/a", "1", Some("a")), wt("/b", "2", Some("b"))];
+        opened.mark_seen(&trees);
+        opened.show(b"/a");
+        opened.show(b"/b");
+        for t in &mut trees {
+            t.head = "3".into();
+        }
+        let fresh: Vec<_> = opened
+            .fresh(&trees)
+            .iter()
+            .map(|w| w.path.clone())
+            .collect();
+        assert_eq!(fresh, [b"/a".to_vec()]);
+        assert_eq!(opened.last(), Some(b"/b".as_slice()));
     }
 
     #[test]
