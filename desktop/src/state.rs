@@ -883,6 +883,7 @@ impl State {
         match loaded {
             Reloaded::Files { prepared, .. } => {
                 self.files.replace(prepared);
+                self.count_here();
                 // A fresh list earns a failed diff one more try, and the
                 // shown one a new read when everything is being read again.
                 if std::mem::take(&mut self.diff_due) || self.diff.is_none() {
@@ -1277,9 +1278,23 @@ impl State {
         }
     }
 
+    /// The picker's row for this window's desk counts what the files list
+    /// says, once it has landed: the survey leaves that one to it.
+    fn count_here(&mut self) {
+        if !self.files_read() {
+            return;
+        }
+        let changed = self.files.changed();
+        let here = &self.here_bytes;
+        if let Some(row) = self.desk_entries.iter_mut().find(|e| e.path == *here) {
+            row.dirty = Some(changed);
+        }
+    }
+
     /// Recomputes the open/fresh flags of the picker's rows and the `+`
     /// badge from the current tabs and worktree heads, then re-arranges.
     fn sync_desk_entries(&mut self) {
+        self.count_here();
         let fresh: Vec<Vec<u8>> = self
             .opened
             .fresh(&self.worktrees)
@@ -1790,8 +1805,10 @@ impl State {
         let worktrees = self.worktrees.clone();
         let trunk = self.trunk.clone();
         let opened = self.opened.clone();
+        let here = self.here_bytes.clone();
         let rx = self.spawn_read(move |repo| {
-            let entries = gitten_app::desks::survey(repo, &worktrees, trunk.as_deref(), &opened);
+            let entries =
+                gitten_app::desks::survey(repo, &worktrees, trunk.as_deref(), &opened, &here);
             (id, entries)
         });
         self.desk_survey_rx = Some(rx);
@@ -2148,6 +2165,58 @@ mod tests {
         ]);
         assert_eq!(heads["a"], ["main", "topic"]);
         assert_eq!(heads["b"], ["old"]);
+    }
+
+    /// The survey leaves this window's own row alone, so the files list fills
+    /// it, whichever of the two lands first.
+    #[test]
+    fn the_pickers_row_for_this_desk_counts_its_files() {
+        let mut status = gitten_core::status::Status::default();
+        for path in ["a", "b"] {
+            status.untracked.push(gitten_core::status::UntrackedEntry {
+                path: gitten_core::status::PathBytes::from_bytes(path.as_bytes()),
+            });
+        }
+        let rows = || {
+            ["/r/here", "/r/other"].map(|path| Entry {
+                path: path.into(),
+                name: path.into(),
+                ahead: None,
+                dirty: None,
+                when: None,
+                contained: false,
+                fresh: false,
+                open: false,
+            })
+        };
+        for survey_first in [true, false] {
+            let mut s = State {
+                here_bytes: b"/r/here".to_vec(),
+                ..State::nowhere()
+            };
+            let files = Reloaded::Files {
+                label: String::new(),
+                prepared: files::prepare(&status, "", Default::default()),
+            };
+            if survey_first {
+                s.install_survey(rows().to_vec());
+                assert!(s.desk_entries.iter().all(|e| e.dirty.is_none()));
+            }
+            let reload = Reload::Files { hunk_counts: true };
+            s.land(reload, Ok(files), Ready::Nothing);
+            if !survey_first {
+                s.install_survey(rows().to_vec());
+            }
+            let count = |path: &[u8]| {
+                s.desk_entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .unwrap()
+                    .dirty
+            };
+            assert_eq!(count(b"/r/here"), Some(2), "survey first: {survey_first}");
+            assert_eq!(count(b"/r/other"), None);
+        }
     }
 
     /// A wave's answers come back in whatever order the reads finish.
