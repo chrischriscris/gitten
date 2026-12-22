@@ -27,6 +27,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Review's mark runs on app-driven timing, decided in a key handler
     // that has no `Cx` to ask; it reads this commit's answer instead.
     s.review.set_reduced_motion(cx.is_reduced_motion());
+    s.pills.measure(cx.is_reduced_motion(), |control, slot| {
+        cx.layout_in(control, slot)
+    });
     let leading = cx.chrome_insets().leading.max(t::TITLEBAR_LEADING);
     let mut root = col()
         .key("root")
@@ -301,9 +304,7 @@ fn titlebar(s: &State, leading: f32, cx: &Cx<State>) -> El {
 }
 
 /// One pill for the selected desk, in the strip and behind every tab, so
-/// it never mounts or unmounts on a switch. Its outline is built as it
-/// paints, from the selected tab as presented and the four offsets the
-/// flight keeps on unseen markers (`pill.rs`). No pill on a window-global
+/// it never mounts or unmounts on a switch. No pill on a window-global
 /// screen.
 fn pill(s: &State, cx: &Cx<State>, tabs: &mut El) {
     let desk = s.desks.iter().find(|d| d.here);
@@ -314,40 +315,8 @@ fn pill(s: &State, cx: &Cx<State>, tabs: &mut El) {
     let tab_key = format!("desk:{}", String::from_utf8_lossy(&desk.raw_path));
     let rect = cx.layout_in("desk-strip", &tab_key);
     let tab_key = s.tab_pill.aim(&tab_key, rect, cx.is_reduced_motion());
-    const MARKS: [&str; 4] = [
-        "pill-left",
-        "pill-left-slow",
-        "pill-right",
-        "pill-right-slow",
-    ];
-    let mut row = std::mem::replace(tabs, el());
-    for (key, live) in MARKS.iter().zip(s.tab_pill.live()) {
-        row = row.child(
-            el().key(*key)
-                .absolute(0.0, 0.0)
-                .size(1.0, 1.0)
-                .live_offset(live),
-        );
-    }
-    let color = t::on();
-    let [a, b, c, d] = MARKS.map(String::from);
-    *tabs = row.child(
-        el().key("desk-pill")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .paint_order(-1)
-            .shape_between([tab_key, a, b, c, d], move |rects, shape| {
-                let Some([tab, marks @ ..]) = rects else {
-                    return shape;
-                };
-                let (left, right, lag_left, lag_right) =
-                    crate::pill::edges(tab[0], tab[0] + tab[2], marks.map(|m| m[0]));
-                let rect = [left, tab[1], right - left, tab[3]];
-                let path = crate::pill::outline(rect, t::TAB_PILL_RADIUS, lag_left, lag_right);
-                shape.fill_path(&path, color)
-            }),
-    );
+    let row = std::mem::replace(tabs, el());
+    *tabs = ui::tab_pill(row, &s.tab_pill, tab_key, t::TAB_PILL_RADIUS);
 }
 
 /// The old name of a renamed desk, rolling away: drawn where the name
@@ -458,6 +427,7 @@ pub fn strip_led(s: &State, ai: bool, lead: Option<El>) -> El {
 /// The Changes / Review / History switch at the head of a desk's strip.
 pub fn view_switch(s: &State) -> El {
     ui::segmented(
+        &s.pills,
         "views",
         &["Changes", "Review", "History"],
         s.screen.view_index().unwrap_or(0),

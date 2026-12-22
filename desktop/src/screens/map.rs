@@ -1264,6 +1264,7 @@ fn filters_rail(s: &State) -> El {
                 .fold_glide(t::motion::FOLD)
                 .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                 .child(ui::segmented(
+                    &s.pills,
                     "map-space",
                     &["Order", "Date"],
                     space_index,
@@ -1862,6 +1863,7 @@ fn toolbar(s: &State) -> El {
             "Toggle filters",
         ))
         .child(ui::segmented(
+            &s.pills,
             "map-view",
             &["Map", "List"],
             s.map.list as usize,
@@ -1872,6 +1874,7 @@ fn toolbar(s: &State) -> El {
         ));
     if s.map.list {
         bar = bar.child(ui::muted("Group")).child(ui::segmented(
+            &s.pills,
             "map-group",
             &["None", "Ticket", "Author"],
             s.map.group as usize,

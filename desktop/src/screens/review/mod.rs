@@ -31,7 +31,7 @@ use crate::diff;
 use crate::shell;
 use crate::state::{Screen, State};
 use crate::tokens as t;
-use crate::ui::{self, Button, Tone};
+use crate::ui::{self, Button, Segment, Segmented, Tone};
 
 mod lay;
 mod notes_ui;
@@ -1389,11 +1389,13 @@ fn set_document(m: &mut Model, f: usize, h: usize, rendered: bool) {
     m.rows_version = m.rows_version.wrapping_add(1);
 }
 
-fn presentation(m: &Model, item: &HunkItem, inert: bool) -> Option<El> {
+fn presentation(s: &State, item: &HunkItem, inert: bool) -> Option<El> {
+    let m = &s.review;
     let &(f, h) = m.painted_at.get(&item.id)?;
     let file = &m.painted[f];
     file.markdown().then(|| {
         ui::document_switch(
+            &s.pills,
             &format!("document-{}", item.index),
             file.hunks[h].rendering,
             !inert,
@@ -1699,11 +1701,7 @@ fn left_rail(s: &State) -> El {
         .child(list);
     let mut rail = ui::rail("review-groups", m.panes.0.width(ui::Side::Left), true)
         .py(12.0)
-        .child(
-            el().w_full()
-                .px(10.0)
-                .child(kind_switcher(m, !s.host.topics.is_empty())),
-        );
+        .child(el().w_full().px(10.0).child(kind_switcher(s)));
     let mut content = ui::bar(viewport);
     if m.by == By::Topic {
         let status = col().w_full().px(16.0).py(10.0).gap(8.0);
@@ -1866,120 +1864,45 @@ fn tone(kind: Kind) -> Tone {
     }
 }
 
-/// `Kind · File · Commit · ✦ Topic`, the same segmented look as
-/// `ui::segmented` with the topic's star in the AI hue. It follows
-/// `segmented`'s pill structure rather than calling it: these slots grow to
-/// fill the rail, use the caption style, and Topic's label is two colours —
-/// none of which the shared control's plain text items carry.
+/// `Kind · File · Commit · ✦ Topic`, across the rail.
 ///
 /// Commit becomes available after the branch's individual diffs land.
 /// Topic is offered when `gitten.toml` names a topics command.
-fn kind_switcher(m: &Model, topics: bool) -> El {
-    let by = m.by;
+fn kind_switcher(s: &State) -> El {
+    const BY: [By; 4] = [By::Kind, By::File, By::Commit, By::Topic];
+    let m = &s.review;
     let commit = if !m.loaded || m.commit_rx.is_some() {
-        (None, Some("Loading commits"))
+        Some("Loading commits")
     } else if let Some(reason) = m.commit_error {
-        (None, Some(reason))
+        Some(reason)
     } else if m.commit_diffs.is_empty() {
-        (None, Some("No commits on this branch"))
+        Some("No commits on this branch")
     } else {
-        (Some(By::Commit), None)
+        None
     };
-    // Two rows laid out alike: the pill's behind, the labels' in front. One
-    // pill per switcher, matched across slots, so picking Kind or File slides
-    // it there; in a row of its own it flies under every label. The slots
-    // grow, so the pills row is pinned between the well's padding edges to
-    // take exactly the width the labels row grows into.
-    let label = |i: usize, main: rune::Color, star: rune::Color| match i {
-        3 => row()
-            .gap(4.0)
-            .items_center()
-            .child(ui::words("✦", t::caption(), star))
-            .child(ui::words("Topic", t::caption(), main)),
-        2 => ui::words("Commit", t::caption(), main),
-        1 => ui::words("File", t::caption(), main),
-        _ => ui::words("Kind", t::caption(), main),
-    };
-    let slot = |key: String, content: El| {
-        el().key(key)
-            .h(t::SEGMENT_H)
-            .grow(1.0)
-            .px(12.0)
-            .items_center()
-            .justify_center()
-            .child(content)
-    };
-    let mut pills =
-        row()
-            .key("review-kind-pills")
-            .gap(2.0)
-            .pin(Some(2.0), Some(2.0), Some(2.0), None);
-    let mut labels = row().key("review-kind-labels").gap(2.0).grow(1.0);
-    let choices: [(Option<By>, Option<&str>); 4] = [
-        (Some(By::Kind), None),
-        (Some(By::File), None),
-        commit,
-        if topics {
-            (Some(By::Topic), None)
-        } else {
-            (None, Some("No topics command in gitten.toml"))
-        },
+    let topic = s
+        .host
+        .topics
+        .is_empty()
+        .then_some("No topics command in gitten.toml");
+    let segments = vec![
+        Segment::new("Kind"),
+        Segment::new("File"),
+        Segment::new("Commit").unavailable(commit),
+        Segment::new("Topic").ai().unavailable(topic),
     ];
-    for (i, (choice, help)) in choices.into_iter().enumerate() {
-        let on = choice == Some(by);
-        let mut under = slot(
-            format!("review-kind-slot-{i}"),
-            label(i, rune::Color::TRANSPARENT, rune::Color::TRANSPARENT),
-        );
-        if on {
-            under = under.child(
-                el().key("review-kind-pill")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .radius(t::RADIUS_SEGMENT)
-                    .fill(t::on())
-                    .matched("review-kind-pill")
-                    .matched_in_place()
-                    .matched_motion(t::motion::SLIDE),
-            );
-        }
-        pills = pills.child(under);
-        let main = match choice {
-            Some(_) if on => t::text_strong(),
-            Some(_) => t::idle(),
-            None => t::faint(),
-        };
-        let mut segment = slot(
-            format!("review-kind-{i}"),
-            label(i, main, t::ai().alpha(0.5)),
-        )
-        .radius(t::RADIUS_SEGMENT);
-        if let Some(choice) = choice {
-            segment = segment
-                .hover_fill(if on { t::on() } else { t::row_on() })
-                .focusable(true)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    finalize_leaving(s, tx, false);
-                    s.review.group_by(choice)
-                });
-        }
-        if let Some(help) = help {
-            segment = segment.help(help);
-        }
-        labels = labels.child(segment);
-    }
-    row()
-        .key("review-kind")
-        .mx(2.0)
-        .mb(10.0)
-        .px(2.0)
-        .py(2.0)
-        .radius(t::RADIUS_CONTROL)
-        .fill(t::well())
-        .border(1.0, t::line())
-        .child(pills)
-        .child(labels)
+    Segmented::new(
+        "review-kind",
+        segments,
+        BY.iter().position(|by| *by == m.by),
+    )
+    .fill()
+    .build(&s.pills, |s, i, tx| {
+        finalize_leaving(s, tx, false);
+        s.review.group_by(BY[i])
+    })
+    .mx(2.0)
+    .mb(10.0)
 }
 
 fn marker(kind: Kind) -> El {
@@ -2525,7 +2448,7 @@ fn card_row(s: &State, i: usize) -> El {
     if let Some(leaving) = m.leaving_here()
         && i == leaving.pos
     {
-        let inner = hunk_card(m, &leaving.item, &mark, &s.host.theme, false, true);
+        let inner = hunk_card(s, &leaving.item, &mark, false, true);
         return el()
             .w_full()
             .pb(12.0)
@@ -2547,7 +2470,7 @@ fn card_row(s: &State, i: usize) -> El {
     // `scroll_current` and `finalize_leaving`), so the next card is at
     // the top at once.
     let reviewed = m.reviewed.contains(&item.id);
-    let inner = hunk_card(m, item, &mark, &s.host.theme, reviewed, false);
+    let inner = hunk_card(s, item, &mark, reviewed, false);
     el().w_full()
         .pb(12.0)
         .fold_glide(t::motion::FOLD)
@@ -2576,16 +2499,10 @@ fn card_estimate(s: &State, i: usize) -> f32 {
 /// A hunk's card drawn in the given reviewed state. The leaving
 /// snapshot passes `reviewed = false, inert = true`: it is the card as
 /// it was drawn before the mark, sliding away, and nothing on it acts.
-fn hunk_card(
-    m: &Model,
-    item: &HunkItem,
-    mark: &str,
-    theme: &Theme,
-    reviewed: bool,
-    inert: bool,
-) -> El {
+fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool, inert: bool) -> El {
+    let (m, theme) = (&s.review, &s.host.theme);
     if item.kind == Kind::Moved {
-        return moved_card(m, item, reviewed, mark, theme, inert);
+        return moved_card(s, item, reviewed, mark, inert);
     }
     // One shrinking row for the path and its range, the rail's hunk row
     // flattened the same way: the directory truncates first, then the
@@ -2615,7 +2532,7 @@ fn hunk_card(
             .child(label)
             .child(ui::tag(item.kind.tag(), tone(item.kind)))
             .child(ui::spring())
-            .children(presentation(m, item, inert))
+            .children(presentation(s, item, inert))
             .child(reviewed_button(item, reviewed, mark, inert)),
     );
     // The lines fold away rather than vanish, so the card shrinks to its
@@ -2629,14 +2546,8 @@ fn hunk_card(
     )
 }
 
-fn moved_card(
-    m: &Model,
-    item: &HunkItem,
-    reviewed: bool,
-    mark: &str,
-    theme: &Theme,
-    inert: bool,
-) -> El {
+fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str, inert: bool) -> El {
+    let (m, theme) = (&s.review, &s.host.theme);
     let expanded = m.shown.contains(&item.id) && (!reviewed || m.peek(item));
     let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
@@ -2672,7 +2583,7 @@ fn moved_card(
         .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
         .child(label)
         .child(ui::spring())
-        .children(presentation(m, item, inert))
+        .children(presentation(s, item, inert))
         .child(
             Button::new(
                 format!("hunk-{}-show", item.index),

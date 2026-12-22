@@ -1038,6 +1038,7 @@ pub fn controls(s: &State) -> El {
         .items_center()
         .gap(6.)
         .child(ui::segmented(
+            &s.pills,
             "diff-layout",
             &["Unified", "Split"],
             usize::from(s.host.layout == "split"),

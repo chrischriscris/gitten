@@ -456,7 +456,22 @@ pub fn body(s: &State) -> El {
 
 fn nav(s: &State) -> El {
     let searching = !query(s).is_empty();
-    let mut list = col().w_full().gap(2.0);
+    const ROW_H: f32 = 30.0;
+    const GAP: f32 = 2.0;
+    let mut list = col().key("settings-nav-list").w_full().gap(GAP);
+    if !searching {
+        // One highlight behind every row, sliding to the section picked.
+        list = list.child(
+            el().key("settings-nav-pill")
+                .absolute(0.0, s.settings.section as f32 * (ROW_H + GAP))
+                .w_full()
+                .h(ROW_H)
+                .radius(t::RADIUS_ROW)
+                .fill(t::on())
+                .paint_order(-1)
+                .frame_motion(t::motion::SLIDE),
+        );
+    }
     for (i, section) in s.settings.sections.iter().enumerate() {
         let nav_id = section.id;
         let current = !searching && i == s.settings.section;
@@ -464,16 +479,15 @@ fn nav(s: &State) -> El {
             row()
                 .key(format!("settings-nav-{}", section.id))
                 .w_full()
-                .h(30.0)
+                .h(ROW_H)
                 .px(10.0)
                 .items_center()
                 .radius(t::RADIUS_ROW)
-                .fill(if current {
-                    t::on()
-                } else {
+                .hover_fill(if current {
                     rune::Color::TRANSPARENT
+                } else {
+                    t::row_on()
                 })
-                .hover_fill(t::row_on())
                 .focusable(true)
                 .focus_ring(2.0, -2.0, t::accent())
                 .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -747,11 +761,11 @@ fn control(s: &State, row: &SettingRow) -> El {
                 let current = row.value.as_choice().unwrap_or_default();
                 let selected = options.iter().position(|o| o == current).unwrap_or(0);
                 let all = options.clone();
-                ui::segmented_on(
+                ui::segmented(
+                    &s.pills,
                     &format!("setting-{id}"),
                     &refs,
                     selected,
-                    true,
                     move |s: &mut State, i: usize| {
                         if let Some(choice) = all.get(i) {
                             apply_value(s, &id, Value::Choice(choice.clone()));

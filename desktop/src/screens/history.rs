@@ -418,7 +418,7 @@ fn file_pane(s: &State, open: &Open) -> El {
         .child(step("history-next-file", "Next", 1));
     let card = match &open.painted {
         Some(file) if file.hunks.is_empty() => ui::muted(format!("{} · no text", open.path)),
-        Some(file) => file_card(0, file, &s.host.theme, OPEN, None),
+        Some(file) => file_card(s, 0, file, OPEN, None),
         None => ui::muted("loading").enter_delay(t::motion::LOADING_DELAY),
     };
     let pane = col()

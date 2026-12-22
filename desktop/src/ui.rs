@@ -14,6 +14,7 @@ use rune::{
 use rune_kit_core::PaneState;
 use rune_kit_core::shell::{INSPECTOR, SIDEBAR};
 
+use crate::pill::{Pills, TabPill};
 use crate::state::State;
 use crate::tokens as t;
 
@@ -529,85 +530,182 @@ pub fn goto_field() -> El {
         .on_press(|s: &mut State, tx: &mut Tx| crate::palette::toggle(s, tx))
 }
 
-/// A segmented control: the view switch, a filter, a group-by. `pick` runs
-/// with the segment's index when one is pressed.
-pub fn segmented(key: &str, items: &[&str], selected: usize, pick: fn(&mut State, usize)) -> El {
-    segmented_on(key, items, selected, true, pick)
+/// Draws `pill` in `row`, behind the child keyed `slot`: the selected tab's
+/// box as presented, its edges displaced by the flight. The outline is built
+/// as it paints, from the four offsets the flight keeps on unseen markers
+/// (`pill.rs`), so a flight rebuilds no view.
+pub fn tab_pill(mut row: El, pill: &TabPill, slot: String, radius: f32) -> El {
+    const MARKS: [&str; 4] = [
+        "pill-left",
+        "pill-left-slow",
+        "pill-right",
+        "pill-right-slow",
+    ];
+    for (key, live) in MARKS.iter().zip(pill.live()) {
+        row = row.child(
+            el().key(*key)
+                .absolute(0.0, 0.0)
+                .size(1.0, 1.0)
+                .live_offset(live),
+        );
+    }
+    let color = t::on();
+    let [a, b, c, d] = MARKS.map(String::from);
+    row.child(
+        el().key("tab-pill")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .paint_order(-1)
+            .shape_between([slot, a, b, c, d], move |rects, shape| {
+                let Some([tab, marks @ ..]) = rects else {
+                    return shape;
+                };
+                let (left, right, lag_left, lag_right) =
+                    crate::pill::edges(tab[0], tab[0] + tab[2], marks.map(|m| m[0]));
+                let rect = [left, tab[1], right - left, tab[3]];
+                let path = crate::pill::outline(rect, radius, lag_left, lag_right);
+                shape.fill_path(&path, color)
+            }),
+    )
 }
 
-/// A segment pick a control holds: `segmented_on`'s whole reason is
-/// that the pick is not a bare function pointer, and every segment
-/// needs its own clone of it to press.
-type SegmentPick = std::rc::Rc<dyn Fn(&mut State, usize)>;
+/// One choice of a [`Segmented`] control.
+pub struct Segment<'a> {
+    text: &'a str,
+    ai: bool,
+    refused: Option<&'static str>,
+}
 
-/// [`segmented`] for a caller whose pick needs more than an index — a
-/// settings row's id, say — and which can be turned off whole, the way a
-/// disabled row is drawn: dimmed, and pressing a segment does nothing.
-pub fn segmented_on(
+impl<'a> Segment<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Segment {
+            text,
+            ai: false,
+            refused: None,
+        }
+    }
+
+    /// Led by the AI's star.
+    pub fn ai(mut self) -> Self {
+        self.ai = true;
+        self
+    }
+
+    /// Faint, and it says why instead of being pressed.
+    pub fn unavailable(mut self, why: Option<&'static str>) -> Self {
+        self.refused = why;
+        self
+    }
+}
+
+/// A segmented control: the view switch, a filter, a group-by. The one look
+/// and the one motion every set of tabs has; the desk strip's pill is the
+/// same one ([`tab_pill`]).
+pub struct Segmented<'a> {
+    key: &'a str,
+    segments: Vec<Segment<'a>>,
+    selected: Option<usize>,
+    enabled: bool,
+    fill: bool,
+}
+
+impl<'a> Segmented<'a> {
+    pub fn new(key: &'a str, segments: Vec<Segment<'a>>, selected: Option<usize>) -> Self {
+        Segmented {
+            key,
+            segments,
+            selected,
+            enabled: true,
+            fill: false,
+        }
+    }
+
+    /// Turned off whole when not: dimmed, and a press does nothing.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// As wide as its place, the segments sharing it.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
+    /// `pick` runs with the segment's index when one is pressed.
+    pub fn build(self, pills: &Pills, pick: impl Fn(&mut State, usize, &mut Tx) + 'static) -> El {
+        let key = self.key;
+        let pick = std::rc::Rc::new(pick);
+        let (pill, on) = pills.aim(key, self.segments.len(), self.selected);
+        let mut labels = row().key(format!("{key}-labels")).gap(2.0);
+        if self.fill {
+            labels = labels.grow(1.0);
+        }
+        if let Some(on) = on {
+            labels = tab_pill(labels, &pill, on, t::RADIUS_SEGMENT);
+        }
+        for (i, item) in self.segments.into_iter().enumerate() {
+            let color = if item.refused.is_some() {
+                t::faint()
+            } else if self.selected == Some(i) {
+                t::text_strong()
+            } else {
+                t::idle()
+            };
+            let mut segment = row()
+                .key(crate::pill::slot_key(key, i))
+                .h(t::SEGMENT_H)
+                .px(if self.fill { 6.0 } else { 12.0 })
+                .gap(4.0)
+                .items_center()
+                .justify_center()
+                .radius(t::RADIUS_SEGMENT)
+                .focus_ring(2.0, -2.0, t::accent())
+                .children(
+                    item.ai
+                        .then(|| words("✦", t::caption(), t::ai().alpha(0.5))),
+                )
+                .child(words(item.text.to_string(), t::ui(), color));
+            if self.fill {
+                segment = segment.grow(1.0);
+            }
+            segment = match item.refused {
+                Some(why) => segment.help(why),
+                None => segment.focusable(self.enabled),
+            };
+            if self.enabled && item.refused.is_none() {
+                let pick = pick.clone();
+                segment = segment.on_press(move |s: &mut State, tx: &mut Tx| pick(s, i, tx));
+            }
+            labels = labels.child(segment);
+        }
+        let mut control = row()
+            .key(key.to_string())
+            .shrink_by(0.0)
+            .px(2.0)
+            .py(2.0)
+            .radius(9.0)
+            .fill(t::well())
+            .border(1.0, t::line_card())
+            .child(labels);
+        if !self.enabled {
+            control = control.layer_opacity(0.45);
+        }
+        control
+    }
+}
+
+/// [`Segmented`] with nothing said but its choices.
+pub fn segmented(
+    pills: &Pills,
     key: &str,
     items: &[&str],
     selected: usize,
-    enabled: bool,
     pick: impl Fn(&mut State, usize) + 'static,
 ) -> El {
-    let pick: SegmentPick = std::rc::Rc::new(pick);
-    // Two rows laid out alike: the pill's behind, the labels' in front. One
-    // pill per control, matched across slots, so picking another segment
-    // slides it there; in a row of its own it flies under every label.
-    let slot = |i: usize, item: &str, color: Color| {
-        el().key(format!("{key}-{i}"))
-            .h(t::SEGMENT_H)
-            .px(12.0)
-            .items_center()
-            .justify_center()
-            .child(words(item.to_string(), t::ui(), color))
-    };
-    let mut pills = row()
-        .key(format!("{key}-pills"))
-        .gap(2.0)
-        .absolute(2.0, 2.0);
-    let mut labels = row().key(format!("{key}-labels")).gap(2.0);
-    for (i, item) in items.iter().enumerate() {
-        let on = i == selected;
-        let mut under = slot(i, item, Color::TRANSPARENT).key(format!("{key}-slot-{i}"));
-        if on {
-            under = under.child(
-                el().key(format!("{key}-pill"))
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .radius(t::RADIUS_SEGMENT)
-                    .fill(t::on())
-                    .matched(format!("{key}-pill"))
-                    .matched_in_place()
-                    .matched_motion(t::motion::SLIDE),
-            );
-        }
-        pills = pills.child(under);
-        let pick = pick.clone();
-        let mut label = slot(i, item, if on { t::text_strong() } else { t::idle() })
-            .radius(t::RADIUS_SEGMENT)
-            .focusable(enabled)
-            .focus_ring(2.0, -2.0, t::accent());
-        if enabled {
-            label = label.on_press(move |s: &mut State, _tx: &mut Tx| pick(s, i));
-        }
-        labels = labels.child(label);
-    }
-    let mut control = row()
-        .key(key.to_string())
-        .shrink_by(0.0)
-        .px(2.0)
-        .py(2.0)
-        .radius(9.0)
-        .fill(t::well())
-        .border(1.0, t::line_card())
-        .child(pills)
-        .child(labels);
-    if !enabled {
-        control = control.layer_opacity(0.45);
-    }
-    control
+    let segments = items.iter().map(|text| Segment::new(text)).collect();
+    Segmented::new(key, segments, Some(selected)).build(pills, move |s, i, _| pick(s, i))
 }
 
 /// A switch: a track and a thumb that springs to its other end. `pick`
@@ -1152,19 +1250,16 @@ pub fn agent_mark(id: &str, size: f32, color: Color) -> El {
 }
 
 pub fn document_switch(
+    pills: &Pills,
     key: &str,
     rendered: bool,
     enabled: bool,
     pick: impl Fn(&mut State, bool) + 'static,
 ) -> El {
-    segmented_on(
-        key,
-        &["Source", "Rendered"],
-        usize::from(rendered),
-        enabled,
-        move |s, i| pick(s, i == 1),
-    )
-    .shrink_by(0.)
+    let segments = vec![Segment::new("Source"), Segment::new("Rendered")];
+    Segmented::new(key, segments, Some(usize::from(rendered)))
+        .enabled(enabled)
+        .build(pills, move |s, i, _| pick(s, i == 1))
 }
 
 pub fn map_field(field: El) -> El {

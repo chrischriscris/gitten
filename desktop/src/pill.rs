@@ -1,5 +1,6 @@
-//! The selected desk tab's pill: how its edges travel, and what outline it
-//! takes while they do.
+//! The pill behind the selected tab, wherever tabs are: the desk strip and
+//! every segmented control (`ui::segmented`). How its edges travel, and what
+//! outline it takes while they do.
 //!
 //! The pill is the selected tab's own rect plus four displacements: each
 //! side edge follows its target on a fast spring and on a slow one, and is
@@ -15,7 +16,8 @@
 //! measured against the tab as it is presented, so a resize or a tab
 //! closing never leaves it behind.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use rune::shape::Path;
 use rune::{Live, Spring};
@@ -186,6 +188,94 @@ impl TabPill {
             live.set([m.d, 0.0]);
         }
     }
+}
+
+/// The pills of the segmented controls on screen, by control key. A control
+/// is built without a `Cx`, so the view measures them all before it builds
+/// any, and a control only says which of its segments is on.
+#[derive(Default)]
+pub struct Pills {
+    controls: RefCell<Vec<Control>>,
+    /// Reduced motion, as the view last answered it.
+    still: Cell<bool>,
+}
+
+struct Control {
+    key: String,
+    slots: Vec<String>,
+    rects: Vec<Option<[f32; 4]>>,
+    on: Option<usize>,
+    pill: Rc<TabPill>,
+    /// Built by the last view, so it may have no layout to measure yet.
+    fresh: bool,
+}
+
+impl Pills {
+    /// Reads where every segment was laid out: `layout` answers a slot's rect
+    /// inside its control. A control that left the screen is forgotten, so
+    /// coming back it has its pill in place rather than in flight.
+    pub fn measure(&self, still: bool, layout: impl Fn(&str, &str) -> Option<[f32; 4]>) {
+        self.still.set(still);
+        self.controls.borrow_mut().retain_mut(|c| {
+            for (rect, slot) in c.rects.iter_mut().zip(&c.slots) {
+                *rect = layout(&c.key, slot);
+            }
+            let fresh = std::mem::take(&mut c.fresh);
+            // Where the pill is, before this view says where it goes.
+            if let Some(on) = c.on {
+                c.pill.aim(&c.slots[on], c.rects[on], still);
+            }
+            fresh || c.rects.iter().any(Option::is_some)
+        });
+    }
+
+    /// Sends the pill of the control `key`, of `count` segments, to segment
+    /// `on`. Answers the pill and the key of the segment to draw it on.
+    pub fn aim(&self, key: &str, count: usize, on: Option<usize>) -> (Rc<TabPill>, Option<String>) {
+        let on = on.filter(|&i| i < count);
+        let mut controls = self.controls.borrow_mut();
+        let at = controls.iter().position(|c| c.key == key);
+        let at = at.unwrap_or_else(|| {
+            controls.push(Control {
+                key: key.to_string(),
+                slots: Vec::new(),
+                rects: Vec::new(),
+                on: None,
+                pill: Rc::default(),
+                fresh: true,
+            });
+            controls.len() - 1
+        });
+        let c = &mut controls[at];
+        if c.slots.len() != count {
+            // Other segments: the pill starts over on them.
+            c.slots = (0..count).map(|i| slot_key(key, i)).collect();
+            c.rects = vec![None; count];
+            c.fresh = true;
+            c.pill.hide();
+        }
+        c.on = on;
+        let slot = match on {
+            Some(i) => Some(c.pill.aim(&c.slots[i], c.rects[i], self.still.get())),
+            None => {
+                c.pill.hide();
+                None
+            }
+        };
+        (c.pill.clone(), slot)
+    }
+
+    /// Steps every flight to `now`.
+    pub fn tick(&self, now: f64) {
+        for c in self.controls.borrow().iter() {
+            c.pill.tick(now);
+        }
+    }
+}
+
+/// The element key of a control's segment.
+pub fn slot_key(key: &str, i: usize) -> String {
+    format!("{key}-{i}")
 }
 
 /// The pill's side edges and each side's lag, from the tab's own edges and
@@ -630,5 +720,56 @@ mod tests {
         pill.aim("b", Some([100.0, 0.0, 90.0, H]), false);
         pill.tick(2.0);
         assert!(pill.live()[0].get()[0] < -40.0);
+    }
+
+    /// Two segments, 60 and 80 wide, at `x`.
+    fn two(x: f32) -> impl Fn(&str, &str) -> Option<[f32; 4]> {
+        move |_, slot| {
+            Some(match slot {
+                "c-0" => [x, 0.0, 60.0, 26.0],
+                _ => [x + 62.0, 0.0, 80.0, 26.0],
+            })
+        }
+    }
+
+    #[test]
+    fn the_first_pick_flies_though_nothing_was_drawn_in_between() {
+        let pills = Pills::default();
+        pills.tick(0.0);
+        pills.aim("c", 2, Some(0));
+        pills.measure(false, two(0.0));
+        let (pill, slot) = pills.aim("c", 2, Some(1));
+        assert_eq!(slot.as_deref(), Some("c-1"));
+        assert_eq!(pill.live()[1].get()[0], -62.0);
+        assert!(pill.tick(0.016));
+    }
+
+    #[test]
+    fn a_control_that_moves_or_comes_back_has_its_pill_in_place() {
+        let pills = Pills::default();
+        pills.aim("c", 2, Some(0));
+        pills.measure(false, two(0.0));
+        pills.aim("c", 2, Some(0));
+        pills.measure(false, two(40.0));
+        let (pill, _) = pills.aim("c", 2, Some(0));
+        assert_eq!(pill.live()[1].get()[0], 0.0);
+
+        pills.measure(false, |_, _| None);
+        assert!(pills.controls.borrow().is_empty());
+        pills.aim("c", 2, Some(1));
+        pills.measure(false, two(0.0));
+        let (pill, slot) = pills.aim("c", 2, Some(1));
+        assert_eq!(slot.as_deref(), Some("c-1"));
+        assert!(!pill.tick(0.016));
+    }
+
+    #[test]
+    fn reduced_motion_lands_the_pill() {
+        let pills = Pills::default();
+        pills.aim("c", 2, Some(0));
+        pills.measure(true, two(0.0));
+        let (pill, _) = pills.aim("c", 2, Some(1));
+        assert_eq!(pill.live()[1].get()[0], 0.0);
+        assert!(!pill.tick(0.016));
     }
 }

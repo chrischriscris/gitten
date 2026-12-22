@@ -253,6 +253,7 @@ fn header(s: &State, n: usize) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
         .child(ui::words("Operations", t::title(), t::text_strong()))
         .child(ui::segmented(
+            &s.pills,
             "ops-filter",
             &FILTERS,
             s.operations.filter,

@@ -308,8 +308,10 @@ pub struct State {
     /// would never be seen at rest), and the ghost leaves when its beat
     /// ends.
     pub renames: Vec<DeskRename>,
-    /// The selected tab's pill in flight.
+    /// The selected desk tab's pill in flight.
     pub tab_pill: crate::pill::TabPill,
+    /// And every segmented control's.
+    pub pills: crate::pill::Pills,
     /// Each desk's changed-file count as its files pane last read it, so a
     /// tab keeps its width once this window leaves it. The strip's own:
     /// the picker's survey stays as the survey wrote it.
@@ -556,6 +558,7 @@ impl State {
             hovered_desk: None,
             renames: Vec::new(),
             tab_pill: Default::default(),
+            pills: Default::default(),
             desk_counts: Default::default(),
             desk_survey_rx: None,
             desk_survey_id: 0,
@@ -1771,8 +1774,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // The desk keeps its section current as it is left, so a switch (or a
     // relaunch) finds it remembered. Saves only on a change.
     s.remember_section();
-    // Moves through `Live` offsets, which wake the next frame themselves.
+    // They move through `Live` offsets, which wake the next frame themselves.
     s.tab_pill.tick(tx.clock());
+    s.pills.tick(tx.clock());
     let mut changed = false;
     while let Some(event) = s.runner.try_next() {
         if let JobEvent::Finished {

@@ -768,7 +768,7 @@ fn diff_pane(s: &State) -> El {
             let conflict = s.selected_conflict().is_some();
             let side = hunk_side(&diff.source).filter(|_| !conflict);
             for (i, file) in diff.painted.iter().enumerate() {
-                main = main.child(file_card(i, file, &s.host.theme, SHOWN, side));
+                main = main.child(file_card(s, i, file, SHOWN, side));
             }
         }
     }
@@ -977,12 +977,13 @@ const SHOWN: Cards = Cards {
 
 /// One file's diff as a card. `side` offers the hunk verbs of that side.
 pub fn file_card(
+    s: &State,
     i: usize,
     file: &diff::File,
-    theme: &Theme,
     cards: Cards,
     side: Option<HunkSide>,
 ) -> El {
+    let theme = &s.host.theme;
     let key = cards.key;
     // The counts never shrink: the path beside them is what gives.
     let mut stats = row()
@@ -1007,6 +1008,7 @@ pub fn file_card(
             .child(ui::spring())
             .children(file.markdown().then(|| {
                 ui::document_switch(
+                    &s.pills,
                     &format!("{key}-document-{i}"),
                     file.hunks.first().is_some_and(|h| h.rendering),
                     true,

@@ -124,6 +124,10 @@ task; match them.
   screen with data of its own knows to follow.
 - **Row actions** (`ui::row_actions`) show on hover and on the current row.
   Anything they do has a key as well.
+- **Tabs** are `ui::segmented`, or `ui::Segmented` for a control that fills
+  its place or has a choice to refuse. Both take `&s.pills`, which flies the
+  one pill they and the desk strip share (`pill.rs`). Never draw a selected
+  tab's fill yourself.
 - A disabled button carries its reason: `Button::unavailable("Same commit")`.
 
 ### Review threads

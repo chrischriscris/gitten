@@ -528,7 +528,7 @@ pub mod motion {
     /// arriving one (review's cards and rail rows when a mark regroups).
     pub const INSTANT: Anim = Anim::INSTANT;
 
-    /// A selection pill sliding to the segment just picked.
+    /// A thumb or a list's highlight sliding to the place just picked.
     pub const SLIDE: Spring = m::SNAP;
     /// A row leaving one list for another: a staged file, a reviewed hunk.
     pub const MOVE: Spring = m::REFLOW;
@@ -571,12 +571,12 @@ pub mod motion {
     /// its close button fading in and out, its name brightening. About four
     /// fifths done in 150 ms with a soft tail, on the pill's beat.
     pub const TAB_FADE: Spring = Spring::new(0.25, 0.0);
-    /// The desk pill travelling between tabs (`pill.rs`): each edge runs on
+    /// The pill travelling between tabs, the desks' and every segmented
+    /// control's (`pill.rs`): each edge runs on
     /// a fast and a slow spring and is drawn at the one further out, so the
     /// leading edge arrives first (about 320 ms) and the trailing edge
     /// catches up (about 400 ms). Response and damping are fitted to a
-    /// 60 fps recording of the pill this one copies. Desk tabs only: the
-    /// segmented controls keep `SLIDE`.
+    /// 60 fps recording of the pill this one copies.
     pub const TAB_PILL_LEAD: Spring = Spring::from_response(0.295, 1.0);
     /// The slow one: what makes the stretch.
     pub const TAB_PILL_TRAIL: Spring = Spring::from_response(0.44, 0.87);
@@ -698,7 +698,7 @@ pub const TAB_CLOSE_GAP: f32 = 7.0;
 /// A desk tab's right padding when it has a close button, whose glyph sits
 /// inside its own box and so needs less.
 pub const TAB_CLOSE_PAD: f32 = 8.0;
-/// The desk pill's corner at rest, and the tab's: a third of `TAB_H`.
+/// The desk strip's pill corner at rest, and the tab's: a third of `TAB_H`.
 pub const TAB_PILL_RADIUS: f32 = 10.0;
 /// Where a desk tab's name starts, from the tab's left edge: its padding
 /// (12) plus the kind dot (7) plus the gap after it — the x a leaving
