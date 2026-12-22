@@ -103,10 +103,101 @@ pub struct StrRule {
     pub multiline: bool,
 }
 
+/// A set of words that answers without comparing strings.
+///
+/// Nearly every word of a file is looked up and most are not keywords, so this
+/// is the scanner's hottest question. A binary search asked it with half a dozen
+/// string compares, each through a pointer. Here a word of up to sixteen bytes
+/// is two integers, and one probe of a sparse table settles almost all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Words {
+    /// Open addressing, a quarter full at most, so a probe always meets an empty
+    /// slot (`len` zero). A power of two long, or empty.
+    slots: Vec<Word>,
+    /// Too long to pack. No built-in table has one.
+    long: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Word {
+    bytes: (u64, u64),
+    len: usize,
+}
+
+impl Word {
+    /// `None` for a word that does not fit. For one length no two words pack
+    /// alike: the reads overlap, and between them they cover every byte.
+    #[inline]
+    fn pack(w: &[u8]) -> Option<Self> {
+        let eight = |at: usize| u64::from_le_bytes(w[at..at + 8].try_into().expect("eight"));
+        let four = |at: usize| u32::from_le_bytes(w[at..at + 4].try_into().expect("four"));
+        let bytes = match w.len() {
+            0 | 17.. => return None,
+            n @ 1..=3 => (
+                u64::from(w[0]) | u64::from(w[n / 2]) << 8 | u64::from(w[n - 1]) << 16,
+                0,
+            ),
+            n @ 4..=7 => (u64::from(four(0)), u64::from(four(n - 4))),
+            n => (eight(0), eight(n - 8)),
+        };
+        Some(Self {
+            bytes,
+            len: w.len(),
+        })
+    }
+
+    #[inline]
+    fn hash(self) -> usize {
+        let h = (self.bytes.0 ^ self.bytes.1.rotate_left(29) ^ self.len as u64)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (h >> 32) as usize
+    }
+}
+
+impl Words {
+    fn new(words: &[String]) -> Self {
+        let mut out = Self {
+            slots: vec![Word::default(); (words.len() * 4).next_power_of_two()],
+            long: Vec::new(),
+        };
+        for w in words {
+            match Word::pack(w.as_bytes()) {
+                Some(word) => {
+                    let mut at = word.hash() & (out.slots.len() - 1);
+                    while out.slots[at].len != 0 {
+                        at = (at + 1) & (out.slots.len() - 1);
+                    }
+                    out.slots[at] = word;
+                }
+                None => out.long.push(w.clone()),
+            }
+        }
+        out
+    }
+
+    #[inline]
+    fn contains(&self, w: &[u8]) -> bool {
+        if self.slots.is_empty() {
+            return false;
+        }
+        let Some(word) = Word::pack(w) else {
+            return self.long.iter().any(|l| l.as_bytes() == w);
+        };
+        let mut at = word.hash() & (self.slots.len() - 1);
+        while self.slots[at].len != 0 {
+            if self.slots[at] == word {
+                return true;
+            }
+            at = (at + 1) & (self.slots.len() - 1);
+        }
+        false
+    }
+}
+
 /// Everything the scanner needs to know about one language.
 ///
 /// Build with [`Syntax::new`] and the setters; they sort the keyword list and
-/// precompute the opener lookup, so nothing derived is recomputed per file.
+/// precompute the lookups, so nothing derived is recomputed per file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Syntax {
     line: Vec<String>,
@@ -118,24 +209,14 @@ pub struct Syntax {
     call_heuristic: bool,
     line_needs_boundary: bool,
     quote_after_eq: bool,
-    /// Bytes that could open a comment or a string here. Without it every byte
-    /// of every file walks every rule; with it only the few bytes that could
-    /// start something pay. Worth ~2x on every language measured.
-    opens: [bool; 256],
-    /// The same lookup split per rule category, and this is why the split
-    /// exists: a word character reaches the rule walk for every identifier in
-    /// the file, and almost no rule opens with a word character — so the walk
-    /// is skipped whole rather than walked to a failing compare per identifier.
-    line_opens: [bool; 256],
-    block_opens: [bool; 256],
-    string_opens: [bool; 256],
-    /// First bytes, and the length range, of the keywords. Most words in code
-    /// are not keywords, and these two checks reject one without touching a
-    /// single heap-allocated keyword string; what survives still goes through
-    /// the binary search below, which stays authoritative.
-    kw_first: [bool; 256],
-    kw_min_len: usize,
-    kw_max_len: usize,
+    /// What each byte could be here: part of a word, a digit, or the start of a
+    /// comment or a string, as bits. One load says all of it, and the many bytes
+    /// that are none of these — spaces, brackets, operators — are skipped as a
+    /// run. The openers are a bit per category because a rule walk is worth
+    /// skipping whole: an identifier would otherwise fail a compare per rule.
+    class: [u8; 256],
+    /// The keywords again, as the scanner asks for them.
+    words: Words,
 }
 
 impl Default for Syntax {
@@ -144,20 +225,14 @@ impl Default for Syntax {
     }
 }
 
-/// Records a pattern's first byte in one category's table and in the union.
-/// An empty opener matches at any byte, so the degenerate config marks every
-/// byte — the tables stay exact and the scanner stays correct, just without
-/// its fast path, which no real table forfeits.
-fn mark(table: &mut [bool; 256], opens: &mut [bool; 256], pat: &str) {
+/// Marks a pattern's first byte as opening `what`. An empty opener matches at any
+/// byte, so the degenerate config marks every byte — the table stays exact and
+/// the scanner stays correct, just without its fast path, which no real table
+/// forfeits.
+fn mark(class: &mut [u8; 256], what: u8, pat: &str) {
     match pat.as_bytes().first() {
-        Some(&b) => {
-            table[b as usize] = true;
-            opens[b as usize] = true;
-        }
-        None => {
-            table.fill(true);
-            opens.fill(true);
-        }
+        Some(&b) => class[b as usize] |= what,
+        None => class.iter_mut().for_each(|c| *c |= what),
     }
 }
 
@@ -173,20 +248,15 @@ impl Syntax {
             call_heuristic: false,
             line_needs_boundary: false,
             quote_after_eq: false,
-            opens: [false; 256],
-            line_opens: [false; 256],
-            block_opens: [false; 256],
-            string_opens: [false; 256],
-            kw_first: [false; 256],
-            kw_min_len: usize::MAX,
-            kw_max_len: 0,
+            class: WORDS,
+            words: Words::default(),
         }
     }
 
     /// Comment markers that run to the end of the line: `//`, `#`, `--`.
     pub fn line(mut self, pats: &[&str]) -> Self {
         for p in pats {
-            mark(&mut self.line_opens, &mut self.opens, p);
+            mark(&mut self.class, LINE, p);
             self.line.push((*p).to_string());
         }
         self
@@ -195,7 +265,7 @@ impl Syntax {
     /// Delimited comments: `("/*", "*/")`, `("<!--", "-->")`.
     pub fn block(mut self, pairs: &[(&str, &str)]) -> Self {
         for (o, c) in pairs {
-            mark(&mut self.block_opens, &mut self.opens, o);
+            mark(&mut self.class, BLOCK, o);
             self.block.push(((*o).to_string(), (*c).to_string()));
         }
         self
@@ -210,7 +280,7 @@ impl Syntax {
     /// String rules, longest opener first: `"""` must be tried before `"`.
     pub fn strings(mut self, rules: &[(&str, &str, bool, bool)]) -> Self {
         for (open, close, escape, multiline) in rules {
-            mark(&mut self.string_opens, &mut self.opens, open);
+            mark(&mut self.class, STRING, open);
             self.strings.push(StrRule {
                 open: (*open).to_string(),
                 close: (*close).to_string(),
@@ -221,26 +291,12 @@ impl Syntax {
         self
     }
 
-    /// Keywords, in any order — they are sorted here for binary search, and
-    /// the first-byte/length tables are filled from them so a non-keyword is
-    /// rejected before any string compare happens.
+    /// Keywords, in any order.
     pub fn keywords(mut self, words: &[&str]) -> Self {
         self.keywords.extend(words.iter().map(|w| (*w).to_string()));
         self.keywords.sort_unstable();
         self.keywords.dedup();
-        for w in &self.keywords {
-            let n = w.len();
-            self.kw_min_len = self.kw_min_len.min(n);
-            self.kw_max_len = self.kw_max_len.max(n);
-            if let Some(&b) = w.as_bytes().first() {
-                self.kw_first[b as usize] = true;
-            }
-        }
-        if self.keywords.is_empty() {
-            // No keywords: the gate below rejects everything.
-            self.kw_min_len = usize::MAX;
-            self.kw_max_len = 0;
-        }
+        self.words = Words::new(&self.keywords);
         self
     }
 
@@ -485,26 +541,30 @@ impl Highlighter for Highlighters {
 
 // ---------------------------------------------------------------- the scanner
 
-/// Word bytes, precomputed: the run-length scan below is the hottest loop in
-/// the scanner, and one indexed load beats the three comparisons an
-/// `is_ascii_alphanumeric || == '_'` chain costs every character.
-const WORD: [bool; 256] = {
-    let mut t = [false; 256];
-    let mut c = 0usize;
+/// The bits of [`Syntax`]'s byte classes.
+const WORD: u8 = 1;
+const DIGIT: u8 = 2;
+const LINE: u8 = 4;
+const BLOCK: u8 = 8;
+const STRING: u8 = 16;
+
+/// The classes every language starts from. No byte above ASCII has one, so a
+/// multi-byte character is skipped like any other byte that opens nothing.
+const WORDS: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut c = 0;
     while c < 256 {
-        t[c] = (c >= b'a' as usize && c <= b'z' as usize)
-            || (c >= b'A' as usize && c <= b'Z' as usize)
-            || (c >= b'0' as usize && c <= b'9' as usize)
-            || c == b'_' as usize;
+        let b = c as u8;
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            t[c] = WORD;
+        }
+        if b.is_ascii_digit() {
+            t[c] |= DIGIT;
+        }
         c += 1;
     }
     t
 };
-
-#[inline]
-fn is_word(c: u8) -> bool {
-    WORD[c as usize]
-}
 
 #[inline]
 fn at(b: &[u8], i: usize, p: &[u8]) -> bool {
@@ -536,20 +596,21 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
     'scan: while i < b.len() {
         let c = b[i];
 
-        // The common case by a wide margin: a byte that cannot open anything.
-        if !syn.opens[c as usize] && !is_word(c) {
+        // The common case by a wide margin: bytes that cannot open anything.
+        let class = syn.class[c as usize];
+        if class == 0 {
             i += 1;
-            while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            while i < b.len() && syn.class[b[i] as usize] == 0 {
                 i += 1;
             }
             continue;
         }
 
-        // Each category is gated on its own first-byte table before any rule
+        // Each category is gated on its own bit before any rule
         // in it is walked, so an identifier — most of the bytes of code —
         // reaches the word branch without a single failing compare.
 
-        if syn.line_opens[c as usize] {
+        if class & LINE != 0 {
             // The boundary test does not depend on the pattern; computing it
             // once keeps a `#`-after-whitespace language from re-deriving it
             // per marker.
@@ -559,10 +620,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                     let p = pat.as_bytes();
                     if may_open(p, c) && at(b, i, p) {
                         let start = i;
-                        i += b[i..]
-                            .iter()
-                            .position(|&d| d == b'\n')
-                            .unwrap_or(b.len() - i);
+                        i = src[i..].find('\n').map_or(b.len(), |n| start + n);
                         push(start, i, Kind::Comment);
                         continue 'scan;
                     }
@@ -570,7 +628,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             }
         }
 
-        if syn.block_opens[c as usize] {
+        if class & BLOCK != 0 {
             for (open, close) in &syn.block {
                 let o = open.as_bytes();
                 if may_open(o, c) && at(b, i, o) {
@@ -597,7 +655,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             }
         }
 
-        if syn.string_opens[c as usize] {
+        if class & STRING != 0 {
             for r in &syn.strings {
                 let op = r.open.as_bytes();
                 if !(may_open(op, c) && at(b, i, op)) {
@@ -633,13 +691,13 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             }
         }
 
-        if c.is_ascii_digit() {
+        if class & DIGIT != 0 {
             let start = i;
             // Suffixes and separators stay inside the literal: 0xFF, 1_000, 3.5,
             // 10ms. A `.` only continues a number if a digit follows, so `x.0.1`
             // and a range `0..n` do not swallow the operator.
             while i < b.len()
-                && (is_word(b[i])
+                && (syn.class[b[i] as usize] & WORD != 0
                     || (b[i] == b'.' && matches!(b.get(i + 1), Some(d) if d.is_ascii_digit())))
             {
                 i += 1;
@@ -648,37 +706,26 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             continue;
         }
 
-        if is_word(c) {
+        if class & WORD != 0 {
             let start = i;
-            while i < b.len() && is_word(b[i]) {
+            while i < b.len() && syn.class[b[i] as usize] & WORD != 0 {
                 i += 1;
             }
             let word = &src[start..i];
-            // The tables say no keyword could match here without a single
-            // string compare; the binary search stays authoritative for what
-            // gets past them.
-            let len = word.len();
-            if syn.kw_first[c as usize]
-                && len >= syn.kw_min_len
-                && len <= syn.kw_max_len
-                && syn
-                    .keywords
-                    .binary_search_by(|k| k.as_str().cmp(word))
-                    .is_ok()
-            {
+            if syn.words.contains(word.as_bytes()) {
                 push(start, i, Kind::Keyword);
             } else if syn.capitalized_types && c.is_ascii_uppercase() {
                 let shouty = word.len() > 2 && !word.bytes().any(|b| b.is_ascii_lowercase());
                 push(start, i, if shouty { Kind::Constant } else { Kind::Type });
             } else if syn.call_heuristic {
                 let next = b[i..].iter().find(|c| !c.is_ascii_whitespace()).copied();
-                let prev = b[..start]
-                    .iter()
-                    .rposition(|c| !c.is_ascii_whitespace())
-                    .filter(|&p| b[p] == b'.');
                 if matches!(next, Some(b'(') | Some(b'!')) {
                     push(start, i, Kind::Func);
-                } else if let Some(dot) = prev {
+                } else if let Some(dot) = b[..start]
+                    .iter()
+                    .rposition(|c| !c.is_ascii_whitespace())
+                    .filter(|&p| b[p] == b'.')
+                {
                     // `x.y` is a field, but `0..n` and `a..b` are ranges: the
                     // dot before this one makes it an operator, which is the
                     // check `!trim_end().ends_with("..")` used to do — here
@@ -733,35 +780,34 @@ pub fn lex_lines(lines: &[&str], syn: &Syntax) -> Vec<Vec<Token>> {
     let mut flat = Vec::with_capacity(joined.len() / 16 + 4);
     lex(&joined, syn, &mut flat);
 
-    let mut out = vec![Vec::new(); lines.len()];
-    let mut row = 0;
-    for t in flat {
-        // Tokens come out in order, so the row only ever moves forward.
-        while row + 1 < lines.len() && t.start as usize >= starts[row + 1] {
-            row += 1;
-        }
-        // A block comment or a multi-line string covers several rows; clip it
-        // into each one so a row's spans always index its own text.
-        let mut r = row;
-        loop {
-            let base = starts[r];
-            let len = lines[r].len();
-            let start = (t.start as usize).saturating_sub(base).min(len);
-            let end = (t.end as usize - base).min(len);
-            if start < end {
-                out[r].push(Token {
-                    start: start as u32,
-                    end: end as u32,
+    // Each row is allocated once, at its size. Tokens come out in order, so the
+    // ones a row needs are a run that starts no earlier than the last row's did.
+    let mut first = 0;
+    lines
+        .iter()
+        .zip(&starts)
+        .map(|(line, &base)| {
+            let end = base + line.len();
+            while flat.get(first).is_some_and(|t| t.end as usize <= base) {
+                first += 1;
+            }
+            let mut last = first;
+            // A blank row inside a multi-line token has nothing to colour.
+            while base < end && flat.get(last).is_some_and(|t| (t.start as usize) < end) {
+                last += 1;
+            }
+            // A block comment or a multi-line string covers several rows; clip it
+            // into each one so a row's spans always index its own text.
+            flat[first..last]
+                .iter()
+                .map(|t| Token {
+                    start: (t.start as usize).saturating_sub(base) as u32,
+                    end: ((t.end as usize).min(end) - base) as u32,
                     kind: t.kind,
-                });
-            }
-            if r + 1 >= lines.len() || t.end as usize <= starts[r + 1] {
-                break;
-            }
-            r += 1;
-        }
-    }
-    out
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Tokens for every line of a hunk, one side at a time.
@@ -1836,6 +1882,14 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_row_inside_a_comment_carries_no_token() {
+        let lexer = Lexer::builtin();
+        let rows = lexer.highlight("a.rs", &["/* one", "", "two */ x", ""]);
+        let kinds: Vec<usize> = rows.iter().map(Vec::len).collect();
+        assert_eq!(kinds, [1, 0, 1, 0], "{rows:?}");
+    }
+
+    #[test]
     fn per_line_ranges_index_their_own_line() {
         let lexer = Lexer::builtin();
         let lines = ["fn a() {}", "let s = \"hello\";"];
@@ -2139,6 +2193,30 @@ mod tests {
         let got = md(&["caf\u{e9} **cr\u{e8}me** \u{1f600} `caf\u{e9}`"]);
         assert_eq!(got[0][0], (Kind::Strong, "**cr\u{e8}me**".into()));
         assert_eq!(got[0][1], (Kind::Str, "`caf\u{e9}`".into()));
+    }
+
+    #[test]
+    fn a_keyword_is_found_and_its_near_misses_are_not() {
+        for (ext, syn) in &builtin_languages().by_ext {
+            for word in &syn.keywords {
+                assert!(syn.words.contains(word.as_bytes()), "{ext}: {word}");
+            }
+        }
+        // Every length that packs a different way, and one too long to pack.
+        let words: Vec<String> = (1..=18)
+            .map(|n| "abcdefghijklmnopqr"[..n].to_string())
+            .collect();
+        let set = Words::new(&words);
+        for word in &words {
+            assert!(set.contains(word.as_bytes()), "{word}");
+            for at in 0..word.len() {
+                let mut near = word.clone().into_bytes();
+                near[at] = b'_';
+                assert!(!set.contains(&near), "{word}, byte {at}");
+            }
+        }
+        assert!(!set.contains(b"abcdefghijklmnopqrs"));
+        assert!(!Words::default().contains(b"a"));
     }
 
     #[test]

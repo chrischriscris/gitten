@@ -27,14 +27,15 @@ picks an implementation per path.
 comments, strings, numbers, words. Everything language-specific is data.
 
 Per position it tries, in order: line-comment openers, block-comment openers,
-string openers, digits, word characters. First-byte tables built with the
-`Syntax` skip work no rule could do. The union table (`opens: [bool; 256]`)
-skips the whole rule walk for any byte that cannot open anything — worth about
-2× on every language measured — and per-category tables (`line_opens`,
-`block_opens`, `string_opens`) let each attempt decline on its first byte
-instead of walking its patterns; keywords get the same gate (`kw_first`) plus a
-minimum-length check, so a word too short to be any keyword never reaches the
-binary search.
+string openers, digits, word characters. `Syntax::class` says which of those a
+byte could be, as bits: one load per byte. A byte that is none of them — a space,
+a bracket, an operator — is skipped, and so is the rest of its run. The openers
+have a bit per category, so each attempt declines on the first byte instead of
+walking its patterns.
+
+Nearly every word is looked up as a possible keyword and most are not one, so the
+lookup compares no strings: `Words` packs a word of up to sixteen bytes into two
+integers and probes a sparse table for it.
 
 The one non-obvious invariant: **a byte whose opener matched but whose rule then
 declined must still advance the cursor.** An apostrophe in HTML prose, a `#`
@@ -49,7 +50,7 @@ Syntax::new()
     .block(&[("/*", "*/")]).nested_block()            // Rust nests, C does not
     .strings(&[("r#\"", "\"#", false, true),          // longest opener first
                ("\"", "\"", true, true)])             // (open, close, escape, multiline)
-    .keywords(&["fn", "let", "match"])                // sorted here, binary searched later
+    .keywords(&["fn", "let", "match"])                // in any order
     .capitalized_types()                              // Foo is a type, FOO_BAR a constant
     .call_heuristic()                                 // name before `(` is a call, after `.` a field
     .line_needs_boundary()                            // `#` only after whitespace

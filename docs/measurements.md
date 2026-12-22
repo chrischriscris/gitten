@@ -209,6 +209,26 @@ is now the heaviest intraline case in the set. Code diffs replace whole lines;
 prose diffs replace words inside them, and nothing in the code fixtures showed
 that.
 
+### The December 2026 highlighting pass
+
+Keywords looked up in a packed table instead of a binary search, a row's tokens
+allocated once, and one table of byte classes. The tokens are the same as before.
+
+```
+cargo run -q -p gitten-app --example bench --release   # fixtures/big.diff: this repo's root..9c6a1c1
+```
+
+198,903 diff lines and 305,402 tokens, `main` at `9c6a1c1` against the pass, median
+of six interleaved rounds on an i5-1035G1 under Linux with its clock capped at
+1 GHz, so read the ratios and not the times:
+
+| | before | after |
+|---|---|---|
+| `prepare`, wall on 8 threads | 44.2 ms | 34.6 ms |
+| of which syntax, cpu | 176 ms | 126 ms |
+
+What is left is mostly the scan itself, about nine cycles a byte.
+
 ### The Markdown layout pass
 
 `markdown::lay_out` — block classification, marker removal, range remapping. Runs
