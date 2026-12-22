@@ -24,8 +24,12 @@ pub fn file(root: &Path) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("GITTEN_DESKS") {
         return Some(PathBuf::from(path));
     }
-    let targets = gitten_git::watch_targets(root)?;
-    Some(targets.commondir.join("gitten").join("desks"))
+    Some(file_in(&gitten_git::watch_targets(root)?.commondir))
+}
+
+/// The file inside a repository's shared git directory, `GITTEN_DESKS` aside.
+pub fn file_in(common: &Path) -> PathBuf {
+    common.join("gitten").join("desks")
 }
 
 /// Loads the file and says whether this is the first launch for the

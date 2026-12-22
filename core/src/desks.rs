@@ -61,6 +61,7 @@ pub struct Opened {
     tabs: Vec<Vec<u8>>,
     seen: Vec<(Vec<u8>, String)>,
     sections: Vec<(Vec<u8>, DeskSection)>,
+    last: Option<Vec<u8>>,
 }
 
 impl Opened {
@@ -76,6 +77,8 @@ impl Opened {
                 if !path.is_empty() && !opened.is_open(path) {
                     opened.tabs.push(path.to_vec());
                 }
+            } else if let Some(path) = line.strip_prefix(b"last\t") {
+                opened.last = (!path.is_empty()).then(|| path.to_vec());
             } else if let Some(rest) = line.strip_prefix(b"seen\t") {
                 let Some(split) = rest.iter().position(|&b| b == b'\t') else {
                     continue;
@@ -124,12 +127,17 @@ impl Opened {
         opened
     }
 
-    /// The file's bytes: one `open` line per tab in order, then one `seen`
-    /// line per remembered worktree.
+    /// The file's bytes: one `open` line per tab in order, the `last` one
+    /// the window was on, then one `seen` line per remembered worktree.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for path in &self.tabs {
             out.extend_from_slice(b"open\t");
+            out.extend_from_slice(path);
+            out.push(b'\n');
+        }
+        if let Some(path) = &self.last {
+            out.extend_from_slice(b"last\t");
             out.extend_from_slice(path);
             out.push(b'\n');
         }
@@ -206,6 +214,18 @@ impl Opened {
         }
     }
 
+    /// The tab the repository was last on: where coming back to it lands.
+    pub fn last(&self) -> Option<&[u8]> {
+        self.last.as_deref()
+    }
+
+    /// Notes that the window is on `path`'s tab now.
+    pub fn visit(&mut self, path: &[u8]) {
+        if !path.is_empty() && self.last.as_deref() != Some(path) {
+            self.last = Some(path.to_vec());
+        }
+    }
+
     /// Closes the tab at `path`, refusing the last remaining tab. True when
     /// one was removed.
     pub fn close(&mut self, path: &[u8]) -> bool {
@@ -247,6 +267,7 @@ impl Opened {
         if !here.is_empty() && !self.is_open(here) {
             self.tabs.insert(0, here.to_vec());
         }
+        self.visit(here);
         if first_run {
             self.mark_seen(worktrees);
         }
@@ -584,6 +605,7 @@ mod tests {
         opened.open(b"/repo/a\tb");
         opened.open(b"/repo/plain");
         opened.mark_seen(&[wt("/repo/a\tb", "abc123", Some("main"))]);
+        opened.visit(b"/b\tb");
         let raw = opened.to_bytes();
         assert_eq!(Opened::parse(&raw), opened);
         assert_eq!(Opened::parse(&raw).tabs()[0], b"/repo/a\tb");
