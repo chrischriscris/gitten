@@ -32,7 +32,9 @@
 //! correct diff — true before the heuristic was ported, and it hid a real bug:
 //! the port scored a position's indentation by magnitude where git compares it by
 //! sign, which slid hunks to plausible-looking places git does not put them. The
-//! line counts were identical throughout. Compare the positions.
+//! line counts were identical throughout. Compare the positions. Myers and
+//! patience have theirs printed but not failed on: a different minimal script,
+//! or a different choice of anchors, puts hunks elsewhere and is still right.
 //!
 //! The function-name suffix is not compared: ours stops looking 400 lines above
 //! the hunk and git's does not, which is a bounded difference in a string nobody
@@ -320,14 +322,19 @@ fn main() {
         // script licensed to drift in length is a different object, and its
         // hunks landing somewhere else is what that length difference means,
         // not a bug. Myers is exempt for its own reason: two equal-length
-        // minimal scripts can still disagree in shape. Every other algorithm
-        // is held to exact positions only when drift is 0; histogram, the
-        // shipped default, runs at drift 0 against git in every repository
-        // checked here, so this leaves it exactly as strict as before.
+        // minimal scripts can still disagree in shape. Patience is exempt for
+        // the reason its length has a tolerance: it anchors differently from
+        // git's, and two totals that happen to agree do not make them the same
+        // script. Every other algorithm is held to exact positions when drift
+        // is 0; histogram, the shipped default, runs at drift 0 against git in
+        // every repository checked here.
         let mut mode_mismatches = 0u32;
         let hunk_note = match (misplaced, name) {
             (0, _) => String::new(),
             (n, "myers") => format!(" · {n}/{hunks} placed differently (both minimal)"),
+            (n, "patience") if drift == 0 => {
+                format!(" · {n}/{hunks} placed differently (anchors differ from git's)")
+            }
             (n, _) if drift != 0 => {
                 format!(" · {n}/{hunks} placed differently (script is {drift:+} lines)")
             }
