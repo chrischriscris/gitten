@@ -792,35 +792,34 @@ pub fn lex_lines(lines: &[&str], syn: &Syntax) -> Vec<Vec<Token>> {
     let mut flat = Vec::with_capacity(joined.len() / 16 + 4);
     lex(&joined, syn, &mut flat);
 
-    let mut out = vec![Vec::new(); lines.len()];
-    let mut row = 0;
-    for t in flat {
-        // Tokens come out in order, so the row only ever moves forward.
-        while row + 1 < lines.len() && t.start as usize >= starts[row + 1] {
-            row += 1;
-        }
-        // A block comment or a multi-line string covers several rows; clip it
-        // into each one so a row's spans always index its own text.
-        let mut r = row;
-        loop {
-            let base = starts[r];
-            let len = lines[r].len();
-            let start = (t.start as usize).saturating_sub(base).min(len);
-            let end = (t.end as usize - base).min(len);
-            if start < end {
-                out[r].push(Token {
-                    start: start as u32,
-                    end: end as u32,
+    // Each row is allocated once, at its size. Tokens come out in order, so the
+    // ones a row needs are a run that starts no earlier than the last row's did.
+    let mut first = 0;
+    lines
+        .iter()
+        .zip(&starts)
+        .map(|(line, &base)| {
+            let end = base + line.len();
+            while flat.get(first).is_some_and(|t| t.end as usize <= base) {
+                first += 1;
+            }
+            let mut last = first;
+            // A blank row inside a multi-line token has nothing to colour.
+            while base < end && flat.get(last).is_some_and(|t| (t.start as usize) < end) {
+                last += 1;
+            }
+            // A block comment or a multi-line string covers several rows; clip it
+            // into each one so a row's spans always index its own text.
+            flat[first..last]
+                .iter()
+                .map(|t| Token {
+                    start: (t.start as usize).saturating_sub(base) as u32,
+                    end: ((t.end as usize).min(end) - base) as u32,
                     kind: t.kind,
-                });
-            }
-            if r + 1 >= lines.len() || t.end as usize <= starts[r + 1] {
-                break;
-            }
-            r += 1;
-        }
-    }
-    out
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Tokens for every line of a hunk, one side at a time.
@@ -1892,6 +1891,14 @@ mod tests {
             }
         );
         assert!(got[2].iter().any(|t| t.kind == Kind::Keyword));
+    }
+
+    #[test]
+    fn a_blank_row_inside_a_comment_carries_no_token() {
+        let lexer = Lexer::builtin();
+        let rows = lexer.highlight("a.rs", &["/* one", "", "two */ x", ""]);
+        let kinds: Vec<usize> = rows.iter().map(Vec::len).collect();
+        assert_eq!(kinds, [1, 0, 1, 0], "{rows:?}");
     }
 
     #[test]
