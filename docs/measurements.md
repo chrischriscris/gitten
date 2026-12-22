@@ -133,6 +133,16 @@ default 150 is roughly a 1440px window of text in the shipped 14px face.
 | `md.diff` | 71,756 | 3.0 ms | 42 ns | 72,257 (1.01×) | 74,959 (1.04×) |
 | synthetic 1M | 928,577 | 44.3 ms | 48 ns | 928,577 (1.00×) | — |
 
+Those rows predate December 2026, when `word` and `char` stopped reading lines that
+fit: a line no longer than the budget in bytes cannot be too wide. On this
+repository's whole history as one diff, 198,903 lines, `main` at `9c6a1c1` against
+that change, median of six interleaved rounds on an i5-1035G1 under Linux:
+
+| budget | before | after |
+|---|---|---|
+| 150 | 10.4 ms | 2.2 ms |
+| 80 | 10.9 ms | 3.0 ms |
+
 Two numbers matter and neither is the total.
 
 **Per line is what decides whether reflowing on resize is viable**, because a
