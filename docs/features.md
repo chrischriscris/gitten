@@ -75,8 +75,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `diff.next-file` | `diff: ]`, `diff: tab` |  | — | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next file's header |
-| `diff.prev-file` | `diff: [`, `diff: backtab` |  | — | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the previous file's header |
+| `diff.next-file` | `diff: ]`, `diff: tab` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next file's header |
+| `diff.prev-file` | `diff: [`, `diff: backtab` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the previous file's header |
 | `diff.next-hunk` | `diff: alt-down` |  | — | [diff.rs](../tui/src/diff.rs) | — | the next hunk's first row |
 | `diff.prev-hunk` | `diff: alt-up` |  | — | [diff.rs](../tui/src/diff.rs) | — | the previous hunk's first row |
 | `diff.cycle-layout` | `diff: s` |  | [desks.rs](../desktop/src/desks.rs) | [diff.rs](../tui/src/diff.rs) | [lib.rs](../web/src/lib.rs) | the next presentation |
@@ -132,7 +132,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `commits.open-diff` | `commits: enter` |  | — | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the diff pane, loaded with this commit |
+| `commits.open-diff` | `commits: enter` |  | [screens/history.rs](../desktop/src/screens/history.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | show the diff pane, loaded with this commit |
 | `commits.search` | `commits: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the commits |
 | `commits.reset-soft` | `reset: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move this branch here, keeping every change staged |
 | `commits.reset-mixed` | `reset: m` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move this branch here, unstaging what it holds |

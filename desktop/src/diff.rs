@@ -989,6 +989,7 @@ pub fn fold(text: &str, theme: &Theme) -> El {
 
 fn refresh(s: &mut State) {
     s.review.reflow(&s.host);
+    s.history.reflow(&s.host);
     if let Some(d) = &mut s.diff {
         for file in &mut d.painted {
             file.reflow(s.changes.width, &s.host);

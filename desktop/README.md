@@ -103,7 +103,7 @@ task; match them.
 | screen | file | state |
 |---|---|---|
 | Changes | `changes.rs` | files, hunks, stashes, conflicts, one draft commit; reference |
-| History | `history.rs` | log, commit detail |
+| History | `history.rs` | log, commit detail, a file's diff in place of the list |
 | Operations | `operations.rs` | HEAD's reflog, Restore |
 | Map | `map.rs` | map and list; check out, worktree, merge, rebase, delete |
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |

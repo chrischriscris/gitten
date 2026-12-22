@@ -5,20 +5,24 @@
 //! this file owns only what the window adds — the planned graph, the relative
 //! and absolute clocks, and the one commit diff the detail rail is showing.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use gitten_app::dispatch::{Dispatched, dispatch};
 use gitten_app::refresh::{self, Reload, Reloaded};
 use gitten_core::differ::Overrides;
 use gitten_core::graph::{Draw, MAX_LANES, plan};
+use gitten_core::prepared::Prepared;
 use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
-use gitten_core::{Commit, LineKind, assign_lanes};
+use gitten_core::{Commit, FileDiff, LineKind, assign_lanes};
 use rune::{
-    Color, El, GrowthSpec, KeyEvent, LineCap, Path, ScrollPos, ScrollSpec, Shape, Tx, canvas, col,
-    el, row,
+    Color, El, GrowthSpec, Key, KeyEvent, LineCap, Path, ScrollPos, ScrollSpec, Shape, Tx, canvas,
+    col, el, row,
 };
 
+use crate::diff;
+use crate::notice::run;
+use crate::screens::changes::{Cards, file_card};
 use crate::shell;
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -50,7 +54,12 @@ pub fn strip(s: &State) -> El {
     } else {
         ui::count(loaded, "commit")
     }));
-    strip.child(ui::spring()).child(ui::pane_toggle(
+    let strip = strip.child(ui::spring());
+    let strip = match &s.history.open {
+        Some(_) => strip.child(diff::controls(s)),
+        None => strip,
+    };
+    strip.child(ui::pane_toggle(
         &s.history.panes,
         panes_of,
         ui::Side::Right,
@@ -74,10 +83,14 @@ pub struct Model {
     files: Option<Vec<CommitFile>>,
     /// The commit the loaded files belong to.
     files_for: Option<String>,
-    files_rx: Option<Receiver<Result<Vec<CommitFile>, String>>>,
+    files_rx: Option<Receiver<Read>>,
     /// The commit a read in flight belongs to.
     files_pending: Option<String>,
     files_error: Option<String>,
+    /// The commit's body, read with its files.
+    body: String,
+    /// The file whose diff stands where the commit list was.
+    open: Option<Open>,
     rows: usize,
     focus_pending: bool,
     /// The detail rail's Files section folded away to its heading.
@@ -95,6 +108,8 @@ impl Default for Model {
             files_rx: None,
             files_pending: None,
             files_error: None,
+            body: String::new(),
+            open: None,
             rows: 30,
             focus_pending: true,
             files_collapsed: false,
@@ -133,17 +148,126 @@ impl Graph {
     }
 }
 
-#[derive(Clone)]
+/// A commit's files with its body.
+type Read = Result<(Vec<CommitFile>, String), String>;
+
 struct CommitFile {
-    path: String,
+    diff: Arc<FileDiff>,
     added: usize,
     removed: usize,
+}
+
+/// A commit's file, open in the main pane.
+struct Open {
+    sha: String,
+    path: String,
+    /// Its colours, on their way from a worker.
+    rx: Option<Receiver<Prepared>>,
+    painted: Option<diff::File>,
+    width: f32,
+}
+
+/// How [`file_card`] finds the open file.
+const OPEN: Cards = Cards {
+    key: "history",
+    get: |s, _| s.history.open.as_ref()?.painted.as_ref(),
+    get_mut: |s, _| s.history.open.as_mut()?.painted.as_mut(),
+};
+
+impl Model {
+    /// Lays the open file out again, for a layout or a wrap that changed.
+    pub fn reflow(&mut self, host: &gitten_core::host::Host) {
+        if let Some(open) = &mut self.open
+            && let Some(file) = &mut open.painted
+        {
+            file.reflow(open.width, host);
+        }
+    }
+
+    /// The file `by` places from the open one, among the commit's.
+    fn beside(&self, by: isize) -> Option<String> {
+        let open = self.open.as_ref()?;
+        let files = self.files.as_ref()?;
+        let at = files.iter().position(|f| f.diff.path == open.path)?;
+        let next = at.checked_add_signed(by)?;
+        Some(files.get(next)?.diff.path.clone())
+    }
+}
+
+/// Opens one of the current commit's files where the list was.
+fn open_file(s: &mut State, path: &str) {
+    let m = &s.history;
+    let Some(sha) = m.files_for.clone() else {
+        return;
+    };
+    let file = m
+        .files
+        .iter()
+        .flatten()
+        .find(|f| f.diff.path == path)
+        .map(|f| f.diff.clone());
+    let Some(file) = file else {
+        return;
+    };
+    let host = s.host.clone();
+    let rx = s.spawn_read(move |_| diff::prepare(std::slice::from_ref(&*file), &host));
+    let width = s.history.open.as_ref().map_or(0.0, |o| o.width);
+    s.history.open = Some(Open {
+        sha,
+        path: path.to_string(),
+        rx: Some(rx),
+        painted: None,
+        width,
+    });
+}
+
+/// Back to the commit list, where it was left.
+fn close_file(s: &mut State) {
+    s.history.open = None;
+    s.history.focus_pending = true;
+}
+
+/// Selects a commit from outside the list, and brings it into view.
+pub fn select(s: &mut State, sha: &str, tx: &mut Tx) {
+    let at = (0..s.commits.visible_len()).find(|&i| s.commits.at(i).is_some_and(|c| c.sha == sha));
+    if let Some(at) = at {
+        left_commit(s);
+        s.commits.go_to(at);
+        // The list may not be mounted yet; when it is, it goes there itself.
+        s.history.focus_pending = true;
+        tx.scroll_to_instant("history-list", 0.0, s.commits.top() as f32 * ROW_H);
+    }
+}
+
+/// Moves the commit cursor, and with it whatever was open or being asked of
+/// the commit it leaves.
+fn left_commit(s: &mut State) {
+    s.history.open = None;
+    s.drop_question();
 }
 
 /// Folds in this screen's background answers; true when something visible
 /// changed.
 pub fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    if let Some(open) = &mut s.history.open
+        && let Some(rx) = &open.rx
+    {
+        match rx.try_recv() {
+            Ok(prepared) => {
+                open.painted = diff::paint(&prepared, &s.host, open.width)
+                    .into_iter()
+                    .next();
+                open.rx = None;
+                changed = true;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                s.history.open = None;
+                changed = true;
+            }
+        }
+    }
     if let Some(rx) = s.history.files_rx.take() {
         match rx.try_recv() {
             Ok(result) => {
@@ -154,12 +278,14 @@ pub fn poll(s: &mut State) -> bool {
                     && current == sha
                 {
                     match result {
-                        Ok(files) => {
+                        Ok((files, body)) => {
                             s.history.files = Some(files);
+                            s.history.body = body;
                             s.history.files_error = None;
                         }
                         Err(error) => {
                             s.history.files = Some(Vec::new());
+                            s.history.body.clear();
                             s.history.files_error = Some(error);
                         }
                     }
@@ -201,12 +327,18 @@ fn start_files_read(s: &mut State, sha: String) {
     let host = s.host.clone();
     let request = sha.clone();
     let rx = s.spawn_read(move |repo| {
+        // A body that cannot be read is a body not shown; the files still are.
+        let body = repo
+            .commit_message(&request)
+            .ok()
+            .and_then(|m| Some(m.split_once("\n\n")?.1.trim().to_string()))
+            .unwrap_or_default();
         let reload = Reload::Diff {
             source: DiffSource::Commit { sha: request },
         };
         refresh::load(&reload, repo, &host, &Overrides::default()).map(|loaded| match loaded {
-            Reloaded::Diff { files, .. } => files.into_iter().map(count_file).collect(),
-            _ => Vec::new(),
+            Reloaded::Diff { files, .. } => (files.into_iter().map(count_file).collect(), body),
+            _ => (Vec::new(), body),
         })
     });
     s.history.files_rx = Some(rx);
@@ -224,7 +356,7 @@ fn count_file(file: gitten_core::FileDiff) -> CommitFile {
         }
     }
     CommitFile {
-        path: file.path,
+        diff: Arc::new(file),
         added,
         removed,
     }
@@ -238,8 +370,103 @@ pub fn body(s: &State) -> El {
         .w_full()
         .h_full()
         .fill(t::bg())
-        .child(commit_list(s))
+        .child(match &s.history.open {
+            Some(open) => file_pane(s, open),
+            None => commit_list(s),
+        })
         .child(detail_rail(s))
+}
+
+// -------------------------------------------------------------- open file
+
+/// One of the commit's files, where the list was. The rail beside it keeps
+/// listing the rest.
+fn file_pane(s: &State, open: &Open) -> El {
+    let subject = s
+        .commits
+        .current()
+        .map(|c| c.subject.clone())
+        .unwrap_or_default();
+    let step = |key: &str, label: &str, by: isize| {
+        let button = Button::new(key, label);
+        match s.history.beside(by) {
+            Some(path) => button
+                .build()
+                .on_press(move |s: &mut State, _tx: &mut Tx| open_file(s, &path)),
+            None => button.unavailable("No more files").build(),
+        }
+    };
+    let bar = row()
+        .key("history-file-bar")
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            Button::new("history-back", "‹ Commits")
+                .keys("Esc")
+                .build()
+                .on_press(|s: &mut State, _tx: &mut Tx| close_file(s)),
+        )
+        .child(ui::mono_muted(gitten_core::short_sha(&open.sha)).shrink_by(0.0))
+        .child(
+            ui::words(subject, t::ui(), t::text_soft())
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(step("history-prev-file", "Previous", -1))
+        .child(step("history-next-file", "Next", 1));
+    let card = match &open.painted {
+        Some(file) if file.hunks.is_empty() => ui::muted(format!("{} · no text", open.path)),
+        Some(file) => file_card(0, file, &s.host.theme, OPEN, None),
+        None => ui::muted("loading").enter_delay(t::motion::LOADING_DELAY),
+    };
+    let pane = col()
+        // Keyed by the file, so the next one opens at its top.
+        .key(format!("history-file-{}", open.path))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(20.0)
+        .pb(16.0)
+        .child(card)
+        .scroll(ScrollSpec::default());
+    col()
+        .key("history-file")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .focusable(true)
+        .no_focus_ring()
+        .on_key(file_key)
+        .on_escape(|s: &mut State, _tx: &mut Tx| close_file(s))
+        .on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
+            let width = r[2] - t::DIFF_INSET;
+            let Some(open) = &mut s.history.open else {
+                return;
+            };
+            if open.width == 0.0 {
+                tx.focus("history-file", false);
+            }
+            if width != open.width {
+                open.width = width;
+                s.history.reflow(&s.host);
+            }
+        })
+        .child(el().w_full().px(20.0).py(12.0).child(bar))
+        .child(ui::bar(pane))
+}
+
+fn file_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    let by = match crate::keys::command(s, "diff", ev) {
+        Some("diff.next-file") => 1,
+        Some("diff.prev-file") => -1,
+        _ => return diff::key(s, ev),
+    };
+    if let Some(path) = s.history.beside(by) {
+        open_file(s, &path);
+    }
+    true
 }
 
 // ------------------------------------------------------------- commit list
@@ -270,7 +497,8 @@ fn commit_list(s: &State) -> El {
         .min_h(0.0)
         .h_full()
         .focusable(true)
-        .focus_ring(2.0, 1.0, t::accent())
+        // The current row is where the keys are.
+        .no_focus_ring()
         .on_key(list_key)
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             let rows = ((rect[3] / ROW_H).floor() as usize).max(1);
@@ -279,6 +507,8 @@ fn commit_list(s: &State) -> El {
             if s.screen == Screen::History && s.history.focus_pending {
                 s.history.focus_pending = false;
                 tx.focus("history-list", false);
+                let y = s.commits.top() as f32 * ROW_H;
+                tx.scroll_to_instant("history-list", 0.0, y);
             }
         })
         .scroll(ScrollSpec::default())
@@ -321,9 +551,14 @@ fn commit_row(s: &State, shown: usize) -> El {
         .items_center()
         .radius(t::RADIUS_ROW)
         .fill(fill)
-        .hover_fill(t::row_on())
+        .hover_fill(if current { t::row_on() } else { t::row_hover() })
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.commits.go_to(shown))
+        .on_press(move |s: &mut State, _tx: &mut Tx| {
+            if s.commits.cursor() != shown {
+                left_commit(s);
+            }
+            s.commits.go_to(shown);
+        })
         .child(graph)
         .child(
             ui::words(
@@ -375,6 +610,19 @@ fn list_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.commits.visible_len() == 0 {
         return false;
     }
+    if crate::keys::command(s, "commits", ev) == Some("commits.open-diff") && ev.key == Key::Enter {
+        let first = s
+            .history
+            .files
+            .iter()
+            .flatten()
+            .next()
+            .map(|f| f.diff.path.clone());
+        if let Some(path) = first {
+            open_file(s, &path);
+        }
+        return true;
+    }
     s.commits.set_height(s.history.rows.max(1));
     let moved = match crate::keys::command(s, "commits", ev) {
         Some("view.down") => {
@@ -404,6 +652,7 @@ fn list_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => false,
     };
     if moved {
+        left_commit(s);
         let y = s.commits.top() as f32 * ROW_H;
         tx.scroll_to_instant("history-list", 0.0, y);
     }
@@ -546,15 +795,27 @@ fn detail_rail(s: &State) -> El {
         58.0,
     );
     let files_collapsed = s.history.files_collapsed;
+    let loaded = s.history.files_for.as_deref() == Some(sha.as_str());
     let mut content = col()
         .key("commit-detail-content")
         .w_full()
         .px(16.0)
         .gap(12.0)
-        .child(ui::words(commit.subject.clone(), t::heading(), t::text_strong()).w_full())
-        .child(facts)
+        .child(
+            ui::words(commit.subject.clone(), t::heading(), t::text_strong())
+                .key("commit-subject")
+                .w_full(),
+        )
+        .children((loaded && !s.history.body.is_empty()).then(|| {
+            ui::words(s.history.body.clone(), t::ui(), t::text_soft())
+                .key("commit-body")
+                .w_full()
+                .wrap()
+        }))
+        .child(facts.key("commit-facts"))
         .child(
             row()
+                .key("commit-files-head")
                 .w_full()
                 .gap(4.0)
                 .items_center()
@@ -568,7 +829,6 @@ fn detail_rail(s: &State) -> El {
                 )
                 .child(ui::section("Files")),
         );
-    let loaded = s.history.files_for.as_deref() == Some(sha.as_str());
     if files_collapsed {
         // Folded to its heading: loading, error and file rows alike wait
         // under the chevron.
@@ -582,9 +842,13 @@ fn detail_rail(s: &State) -> El {
         if files.is_empty() {
             content = content.child(ui::muted("no files"));
         } else {
+            let open = s.history.open.as_ref().map(|o| o.path.as_str());
+            // A list of rows, not of the rail's sections: closer together.
+            let mut list = col().key("commit-files").w_full().gap(1.0);
             for file in files {
-                content = content.child(file_row(file));
+                list = list.child(file_row(file, open == Some(file.diff.path.as_str())));
             }
+            content = content.child(list);
         }
     }
     let scroll = col()
@@ -624,16 +888,28 @@ fn detail_rail(s: &State) -> El {
     wrap(rail.child(el().w_full().px(16.0).child(actions)))
 }
 
-fn file_row(file: &CommitFile) -> El {
+/// One of the commit's files: pressing it opens its diff.
+fn file_row(file: &CommitFile, current: bool) -> El {
+    let path = file.diff.path.clone();
     row()
-        .key(format!("commit-file-{}", file.path))
+        .key(format!("commit-file-{path}"))
         .fold_glide(t::motion::FOLD)
         .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .w_full()
+        .h(28.0)
+        .px(8.0)
         .gap(8.0)
-        .py(2.0)
         .items_center()
-        .child(ui::path(&file.path).grow(1.0).min_w(0.0))
+        .radius(t::RADIUS_ROW)
+        .fill(if current {
+            t::row_on()
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if current { t::row_on() } else { t::row_hover() })
+        .focusable(true)
+        .on_press(move |s: &mut State, _tx: &mut Tx| open_file(s, &path))
+        .child(ui::path(&file.diff.path).grow(1.0).min_w(0.0))
         .child(if file.added > 0 {
             ui::words(format!("+{}", file.added), t::caption(), t::good())
         } else {
@@ -644,13 +920,6 @@ fn file_row(file: &CommitFile) -> El {
         } else {
             el()
         })
-}
-
-/// Runs a shared verb by name, exactly as a key would.
-fn run(s: &mut State, command: &str) {
-    if dispatch(s, command) == Dispatched::NotMine {
-        s.say_failed(&format!("{command} is not available here"));
-    }
 }
 
 #[cfg(test)]
