@@ -391,9 +391,8 @@ struct Ctx {
     /// relative to the region being anchored, so a `}` that appears twice in the
     /// six lines under consideration is a usable anchor even though it appears
     /// four hundred times in the file. Git's histogram does the same — which is
-    /// also why the hasher matters here: this is rebuilt for every region of
-    /// every file, so it is hashed more often than anything else in the pipeline.
-    occurrences: crate::FxHashMap<u32, Chain>,
+    /// also why this is not a map: it is rebuilt for every region of every file.
+    occurrences: Occurrences,
     /// Myers' forward and backward frontiers, sized for the largest span seen
     /// and reused across every region of every file — including each
     /// TooCommon fallback an anchored search hands over.
@@ -405,15 +404,57 @@ struct Ctx {
     ids_new: Vec<u32>,
 }
 
-/// Where a line appears in a region, and how often.
+/// Where each line appears in a region of the old file, and how often.
 ///
-/// The position list is capped because the anchor search walks it per candidate;
-/// the count is not, because the count is what decides whether the line is worth
-/// anchoring on at all.
+/// Indexed by id rather than hashed, because ids are dense from zero. The
+/// positions are a linked list threaded through one array, so a region costs no
+/// allocation once the buffers have grown.
 #[derive(Debug, Default)]
-struct Chain {
-    count: u32,
-    at: Vec<u32>,
+struct Occurrences {
+    /// By id. Zero everywhere between regions, which is what lets a region
+    /// clean up after itself instead of clearing the whole file's worth.
+    count: Vec<u32>,
+    /// By id: the first position. Stale wherever `count` is zero.
+    first: Vec<u32>,
+    /// By position in the old file: the next one with the same line.
+    next: Vec<u32>,
+}
+
+/// The end of an [`Occurrences`] list.
+const END: u32 = u32::MAX;
+
+impl Occurrences {
+    /// Walks backwards, so each list comes out in file order.
+    fn index(&mut self, a: &[u32], from: usize, to: usize) {
+        if self.next.len() < a.len() {
+            self.next.resize(a.len(), END);
+        }
+        for i in (from..to).rev() {
+            let id = a[i] as usize;
+            if id >= self.count.len() {
+                self.count.resize(id + 1, 0);
+                self.first.resize(id + 1, END);
+            }
+            self.next[i] = if self.count[id] == 0 {
+                END
+            } else {
+                self.first[id]
+            };
+            self.first[id] = i as u32;
+            self.count[id] += 1;
+        }
+    }
+
+    fn forget(&mut self, lines: &[u32]) {
+        for &id in lines {
+            self.count[id as usize] = 0;
+        }
+    }
+
+    #[inline]
+    fn count(&self, id: u32) -> u32 {
+        self.count.get(id as usize).copied().unwrap_or(0)
+    }
 }
 
 impl Ctx {
@@ -421,7 +462,6 @@ impl Ctx {
     /// Buffer capacity is deliberately left alone.
     fn begin_file(&mut self) {
         self.steps = MAX_STEPS;
-        self.occurrences.clear();
     }
 
     /// One file, start to finish: intern both sides through the retained
@@ -659,29 +699,23 @@ impl Ctx {
         if !self.spend((r.a1 - r.a0) + (r.b1 - r.b0)) {
             return Anchor::TooCommon;
         }
-        self.occurrences.clear();
-        for &line in &a[r.a0..r.a1] {
-            self.occurrences.entry(line).or_default().count += 1;
-        }
-        // Positions in a second pass, and only for the lines that survived the
-        // threshold: the first pass does not yet know which those are, and
-        // recording every position of a line that turns out to appear four
-        // hundred times is the allocation this is avoiding.
-        for (i, line) in a[r.a0..r.a1].iter().enumerate() {
-            let chain = self.occurrences.get_mut(line).expect("counted above");
-            if chain.count <= max && (chain.at.len() as u32) < MAX_ANCHOR_OCCURRENCES {
-                chain.at.push((r.a0 + i) as u32);
-            }
-        }
+        self.occurrences.index(a, r.a0, r.a1);
+        let found = self.rarest(a, b, r, max);
+        self.occurrences.forget(&a[r.a0..r.a1]);
+        found
+    }
 
+    /// The search half of [`Self::anchor`], over a region already indexed.
+    fn rarest(&mut self, a: &[u32], b: &[u32], r: Region, max: u32) -> Anchor {
         let mut best: Option<(u32, usize, usize, usize)> = None;
         let mut common = false;
         let mut j = r.b0;
         while j < r.b1 {
-            let Some(chain) = self.occurrences.get(&b[j]) else {
+            let count = self.occurrences.count(b[j]);
+            if count == 0 {
                 j += 1;
                 continue;
-            };
+            }
             common = true;
             // The threshold tightens as the search goes: once a run scoring 2
             // is in hand, a line appearing forty times cannot be part of
@@ -691,7 +725,7 @@ impl Ctx {
             // are. git does this and it is what closes the last gap: without it
             // this repository's whole history came out 10 changed lines worse
             // than `git diff --histogram` over 9,958.
-            if chain.count > best.map_or(max, |(score, ..)| score.max(1)) {
+            if count > best.map_or(max, |(score, ..)| score.max(1)) {
                 j += 1;
                 continue;
             }
@@ -700,13 +734,15 @@ impl Ctx {
             // the *forward* extent: a run can start before `j`, and skipping by
             // its whole length would step over lines that are not in it.
             let mut skip = 0;
-            for &pos in &chain.at {
+            let mut pos = self.occurrences.first[b[j] as usize];
+            while pos != END {
                 let i = pos as usize;
-                let mut score = chain.count;
+                pos = self.occurrences.next[i];
+                let mut score = count;
                 let mut back = 0;
                 while i - back > r.a0 && j - back > r.b0 && a[i - back - 1] == b[j - back - 1] {
                     back += 1;
-                    score = score.min(self.occurrences[&a[i - back]].count);
+                    score = score.min(self.occurrences.count(a[i - back]));
                 }
                 let mut ahead = 0;
                 while i + ahead + 1 < r.a1
@@ -714,7 +750,7 @@ impl Ctx {
                     && a[i + ahead + 1] == b[j + ahead + 1]
                 {
                     ahead += 1;
-                    score = score.min(self.occurrences[&a[i + ahead]].count);
+                    score = score.min(self.occurrences.count(a[i + ahead]));
                 }
                 let len = back + 1 + ahead;
                 skip = skip.max(ahead);
