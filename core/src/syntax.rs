@@ -103,10 +103,101 @@ pub struct StrRule {
     pub multiline: bool,
 }
 
+/// A set of words that answers without comparing strings.
+///
+/// Nearly every word of a file is looked up and most are not keywords, so this
+/// is the scanner's hottest question. A binary search asked it with half a dozen
+/// string compares, each through a pointer. Here a word of up to sixteen bytes
+/// is two integers, and one probe of a sparse table settles almost all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Words {
+    /// Open addressing, a quarter full at most, so a probe always meets an empty
+    /// slot (`len` zero). A power of two long, or empty.
+    slots: Vec<Word>,
+    /// Too long to pack. No built-in table has one.
+    long: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Word {
+    bytes: (u64, u64),
+    len: usize,
+}
+
+impl Word {
+    /// `None` for a word that does not fit. For one length no two words pack
+    /// alike: the reads overlap, and between them they cover every byte.
+    #[inline]
+    fn pack(w: &[u8]) -> Option<Self> {
+        let eight = |at: usize| u64::from_le_bytes(w[at..at + 8].try_into().expect("eight"));
+        let four = |at: usize| u32::from_le_bytes(w[at..at + 4].try_into().expect("four"));
+        let bytes = match w.len() {
+            0 | 17.. => return None,
+            n @ 1..=3 => (
+                u64::from(w[0]) | u64::from(w[n / 2]) << 8 | u64::from(w[n - 1]) << 16,
+                0,
+            ),
+            n @ 4..=7 => (u64::from(four(0)), u64::from(four(n - 4))),
+            n => (eight(0), eight(n - 8)),
+        };
+        Some(Self {
+            bytes,
+            len: w.len(),
+        })
+    }
+
+    #[inline]
+    fn hash(self) -> usize {
+        let h = (self.bytes.0 ^ self.bytes.1.rotate_left(29) ^ self.len as u64)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (h >> 32) as usize
+    }
+}
+
+impl Words {
+    fn new(words: &[String]) -> Self {
+        let mut out = Self {
+            slots: vec![Word::default(); (words.len() * 4).next_power_of_two()],
+            long: Vec::new(),
+        };
+        for w in words {
+            match Word::pack(w.as_bytes()) {
+                Some(word) => {
+                    let mut at = word.hash() & (out.slots.len() - 1);
+                    while out.slots[at].len != 0 {
+                        at = (at + 1) & (out.slots.len() - 1);
+                    }
+                    out.slots[at] = word;
+                }
+                None => out.long.push(w.clone()),
+            }
+        }
+        out
+    }
+
+    #[inline]
+    fn contains(&self, w: &[u8]) -> bool {
+        if self.slots.is_empty() {
+            return false;
+        }
+        let Some(word) = Word::pack(w) else {
+            return self.long.iter().any(|l| l.as_bytes() == w);
+        };
+        let mut at = word.hash() & (self.slots.len() - 1);
+        while self.slots[at].len != 0 {
+            if self.slots[at] == word {
+                return true;
+            }
+            at = (at + 1) & (self.slots.len() - 1);
+        }
+        false
+    }
+}
+
 /// Everything the scanner needs to know about one language.
 ///
 /// Build with [`Syntax::new`] and the setters; they sort the keyword list and
-/// precompute the opener lookup, so nothing derived is recomputed per file.
+/// precompute the lookups, so nothing derived is recomputed per file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Syntax {
     line: Vec<String>,
@@ -129,13 +220,8 @@ pub struct Syntax {
     line_opens: [bool; 256],
     block_opens: [bool; 256],
     string_opens: [bool; 256],
-    /// First bytes, and the length range, of the keywords. Most words in code
-    /// are not keywords, and these two checks reject one without touching a
-    /// single heap-allocated keyword string; what survives still goes through
-    /// the binary search below, which stays authoritative.
-    kw_first: [bool; 256],
-    kw_min_len: usize,
-    kw_max_len: usize,
+    /// The keywords again, as the scanner asks for them.
+    words: Words,
 }
 
 impl Default for Syntax {
@@ -177,9 +263,7 @@ impl Syntax {
             line_opens: [false; 256],
             block_opens: [false; 256],
             string_opens: [false; 256],
-            kw_first: [false; 256],
-            kw_min_len: usize::MAX,
-            kw_max_len: 0,
+            words: Words::default(),
         }
     }
 
@@ -221,26 +305,12 @@ impl Syntax {
         self
     }
 
-    /// Keywords, in any order — they are sorted here for binary search, and
-    /// the first-byte/length tables are filled from them so a non-keyword is
-    /// rejected before any string compare happens.
+    /// Keywords, in any order.
     pub fn keywords(mut self, words: &[&str]) -> Self {
         self.keywords.extend(words.iter().map(|w| (*w).to_string()));
         self.keywords.sort_unstable();
         self.keywords.dedup();
-        for w in &self.keywords {
-            let n = w.len();
-            self.kw_min_len = self.kw_min_len.min(n);
-            self.kw_max_len = self.kw_max_len.max(n);
-            if let Some(&b) = w.as_bytes().first() {
-                self.kw_first[b as usize] = true;
-            }
-        }
-        if self.keywords.is_empty() {
-            // No keywords: the gate below rejects everything.
-            self.kw_min_len = usize::MAX;
-            self.kw_max_len = 0;
-        }
+        self.words = Words::new(&self.keywords);
         self
     }
 
@@ -654,18 +724,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                 i += 1;
             }
             let word = &src[start..i];
-            // The tables say no keyword could match here without a single
-            // string compare; the binary search stays authoritative for what
-            // gets past them.
-            let len = word.len();
-            if syn.kw_first[c as usize]
-                && len >= syn.kw_min_len
-                && len <= syn.kw_max_len
-                && syn
-                    .keywords
-                    .binary_search_by(|k| k.as_str().cmp(word))
-                    .is_ok()
-            {
+            if syn.words.contains(word.as_bytes()) {
                 push(start, i, Kind::Keyword);
             } else if syn.capitalized_types && c.is_ascii_uppercase() {
                 let shouty = word.len() > 2 && !word.bytes().any(|b| b.is_ascii_lowercase());
@@ -2139,6 +2198,30 @@ mod tests {
         let got = md(&["caf\u{e9} **cr\u{e8}me** \u{1f600} `caf\u{e9}`"]);
         assert_eq!(got[0][0], (Kind::Strong, "**cr\u{e8}me**".into()));
         assert_eq!(got[0][1], (Kind::Str, "`caf\u{e9}`".into()));
+    }
+
+    #[test]
+    fn a_keyword_is_found_and_its_near_misses_are_not() {
+        for (ext, syn) in &builtin_languages().by_ext {
+            for word in &syn.keywords {
+                assert!(syn.words.contains(word.as_bytes()), "{ext}: {word}");
+            }
+        }
+        // Every length that packs a different way, and one too long to pack.
+        let words: Vec<String> = (1..=18)
+            .map(|n| "abcdefghijklmnopqr"[..n].to_string())
+            .collect();
+        let set = Words::new(&words);
+        for word in &words {
+            assert!(set.contains(word.as_bytes()), "{word}");
+            for at in 0..word.len() {
+                let mut near = word.clone().into_bytes();
+                near[at] = b'_';
+                assert!(!set.contains(&near), "{word}, byte {at}");
+            }
+        }
+        assert!(!set.contains(b"abcdefghijklmnopqrs"));
+        assert!(!Words::default().contains(b"a"));
     }
 
     #[test]
