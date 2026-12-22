@@ -475,13 +475,32 @@ impl Ctx {
         // buffers either side of it do — the lifetime is what forbids that — so
         // the one thing left to avoid is rehashing on the way up, which on a
         // 700k-line file is twenty reallocations of everything interned so far.
+        //
+        // Only the middle is numbered. An edit usually leaves most of a file
+        // alone, and comparing two lines is far cheaper than hashing both. The
+        // search would trim the same lines off anyway, so the script is the same.
+        let head = old.iter().zip(new).take_while(|(o, n)| o == n).count();
+        let (old, new) = (&old[head..], &new[head..]);
+        let tail = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take_while(|(o, n)| o == n)
+            .count();
+        let (old, new) = (&old[..old.len() - tail], &new[..new.len() - tail]);
         let mut map: LineMap =
             LineMap::with_capacity_and_hasher(old.len() + new.len(), <_>::default());
         number(&mut map, old, &mut self.ids_old);
         let a = std::mem::take(&mut self.ids_old);
         number(&mut map, new, &mut self.ids_new);
         let b = std::mem::take(&mut self.ids_new);
-        let out = self.diffed_ids(&a, &b, max);
+        let mut out = self.diffed_ids(&a, &b, max);
+        for e in &mut out {
+            e.old_start += head as u32;
+            e.old_end += head as u32;
+            e.new_start += head as u32;
+            e.new_end += head as u32;
+        }
         // Handed back rather than dropped: the next file starts at full size.
         self.ids_old = a;
         self.ids_new = b;
