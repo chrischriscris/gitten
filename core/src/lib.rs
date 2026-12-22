@@ -74,8 +74,9 @@ pub struct Commit {
     pub subject: String,
 }
 
-/// The hash behind every intern map in this crate: rustc's own Fx construction,
-/// a rotate-xor-multiply over eight-byte chunks.
+/// The hash behind every *stored* value in this crate: rustc's own Fx construction,
+/// a rotate-xor-multiply over eight-byte chunks. Maps moved to [`MapHasher`]; this
+/// one cannot change, because `topics::fingerprint` is a persisted cache key.
 ///
 /// `HashMap`'s default SipHash cost more per lookup than the rest of the
 /// interning put together on short keys — measured at about a third of
@@ -93,11 +94,11 @@ pub(crate) struct FxHasher {
     hash: u64,
 }
 
-/// A `HashMap` on [`FxHasher`]. A named alias rather than the bound spelled out
+/// A `HashMap` on [`MapHasher`]. A named alias rather than the bound spelled out
 /// at each use, because the point is that every intern map in the crate is the
 /// *same* map — the line map having quietly stayed on SipHash while the author
 /// map moved is exactly what this prevents.
-pub(crate) type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(crate) type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<MapHasher>>;
 
 const FX_SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
 
@@ -119,6 +120,80 @@ impl Hasher for FxHasher {
     }
 }
 
+/// The hash behind every intern map in this crate. Its values live as long as the
+/// map does, so unlike [`FxHasher`]'s they are free to change.
+#[derive(Default)]
+pub(crate) struct MapHasher {
+    hash: u64,
+}
+
+const FX_SEED_2: u64 = 0x9e_37_79_b9_7f_4a_7c_15;
+
+/// Both halves of the 128-bit product, so every input bit reaches every output
+/// bit — `HashMap` picks its bucket from the low ones.
+#[inline]
+fn fold(a: u64, b: u64) -> u64 {
+    let wide = u128::from(a) * u128::from(b);
+    (wide as u64) ^ ((wide >> 64) as u64)
+}
+
+#[inline]
+fn word(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+}
+
+impl Hasher for MapHasher {
+    /// Sixteen bytes a step, and the tail as an overlapping read rather than a
+    /// byte copy: most lines are one or two steps.
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let n = bytes.len();
+        let mut h = self.hash ^ (n as u64).wrapping_mul(FX_SEED);
+        let (a, b) = if n >= 16 {
+            let mut at = 0;
+            while at + 16 < n {
+                h = fold(word(bytes, at) ^ FX_SEED, word(bytes, at + 8) ^ h);
+                at += 16;
+            }
+            (word(bytes, n - 16), word(bytes, n - 8))
+        } else if n >= 8 {
+            (word(bytes, 0), word(bytes, n - 8))
+        } else if n >= 4 {
+            let four =
+                |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+            (u64::from(four(0)), u64::from(four(n - 4)))
+        } else if n > 0 {
+            (
+                u64::from(bytes[0]) << 8 | u64::from(bytes[n / 2]),
+                u64::from(bytes[n - 1]),
+            )
+        } else {
+            (0, 0)
+        };
+        self.hash = fold(a ^ FX_SEED, b ^ h ^ FX_SEED_2);
+    }
+    #[inline]
+    fn write_u8(&mut self, b: u8) {
+        self.hash = (self.hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(FX_SEED);
+    }
+    #[inline]
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    #[inline]
+    fn write_u64(&mut self, n: u64) {
+        self.hash = fold(self.hash ^ n ^ FX_SEED_2, FX_SEED);
+    }
+    #[inline]
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
 /// Parses the output of `fixtures/dump.sh` (see that script for the format).
 ///
 /// Fields are \x1f-separated, records \x1e-separated — control characters git
@@ -130,7 +205,7 @@ pub fn parse_log(raw: &str) -> Vec<Commit> {
     let mut out = Vec::with_capacity(raw.bytes().filter(|b| *b == b'\x1e').count() + 1);
     // Interned on the borrowed field: a repeat costs one hash lookup and no
     // allocation, and the keys borrow `raw`, which lives past the loop. Hashed
-    // with [`FxHasher`] — see there for why the default hasher lost money —
+    // with [`MapHasher`] — see there for why the default hasher lost money —
     // and sized for a real history up front: growing this table mid-parse
     // rehashed everything parsed so far, twice, on the way to a few thousand
     // authors.
