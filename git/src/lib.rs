@@ -535,6 +535,12 @@ pub trait Repo: Send + Sync {
         Err(unserved("branch histories"))
     }
 
+    /// One commit's whole message, subject and body. The log carries subjects
+    /// alone, because a body on every row is a read nobody asked for.
+    fn commit_message(&self, _sha: &str) -> Result<String> {
+        Err(unserved("a commit's message"))
+    }
+
     /// Commit history from a ref other than HEAD, newest first — a branch
     /// drilldown's read. Same [`Self::log`] rules: `--topo-order`, newest
     /// first, and the revspec is raw bytes, because branch names carry no
@@ -1968,7 +1974,7 @@ impl Repo for Binary {
 
     fn log(&self, limit: usize) -> Result<Vec<Commit>> {
         let n = limit.to_string();
-        let bytes = run(
+        let read = run(
             &self.root,
             &[
                 "log",
@@ -1977,7 +1983,15 @@ impl Repo for Binary {
                 &n,
                 &format!("--format={LOG_FORMAT}"),
             ],
-        )?;
+        );
+        // git refuses to log a branch with no commits yet. That is every
+        // fresh `git init`, and its history is empty, not broken.
+        let bytes = match read {
+            Err(_) if matches!(self.head(), Ok(HeadState::Branch { commit: None, .. })) => {
+                return Ok(Vec::new());
+            }
+            read => read?,
+        };
         Ok(parse_log(&String::from_utf8_lossy(&bytes)))
     }
 
@@ -2257,6 +2271,14 @@ impl Repo for Binary {
             commits: parse_log(&String::from_utf8_lossy(&bytes)),
             behind,
         })
+    }
+
+    fn commit_message(&self, sha: &str) -> Result<String> {
+        let bytes = run(
+            &self.root,
+            &["log", "-1", "--format=%B", "--end-of-options", sha],
+        )?;
+        Ok(String::from_utf8_lossy(&bytes).trim_end().to_string())
     }
 
     fn log_at(&self, revspec: &[u8], limit: usize) -> Result<Vec<Commit>> {
@@ -5563,6 +5585,16 @@ fn parse_raw(raw: &[u8]) -> Vec<RawChange> {
             },
             _ => (None, PathBytes::from_bytes(first)),
         };
+        // An unmerged path comes twice from a working-tree diff: a `U` record
+        // with no content on either side, then the diff against our stage.
+        // The first says nothing the second does not, and drawn as a pair it
+        // is the whole file added.
+        if out
+            .last()
+            .is_some_and(|last: &RawChange| last.status == 'U' && last.path == path)
+        {
+            out.pop();
+        }
         out.push(RawChange {
             path,
             old_path,
@@ -7025,6 +7057,9 @@ mod tests {
             "a conflicted path is not also staged or unstaged: its truth lives \
              in three index stages no single letter could name"
         );
+        let pairs = r.open().pairs_unstaged(None).unwrap();
+        assert_eq!(pairs.len(), 1, "git lists it twice; it is one file");
+        assert_eq!(&*pairs[0].old[0], "ours");
     }
 
     #[test]
@@ -7844,6 +7879,20 @@ mod tests {
             g.reflog(10).unwrap(),
             vec![],
             "the unborn branch has no reflog; that is emptiness, not breakage"
+        );
+        assert_eq!(g.log(10).unwrap(), vec![], "and no history either");
+    }
+
+    #[test]
+    fn a_commits_message_comes_back_whole() {
+        let r = Scratch::new("message");
+        r.write("a", b"a\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "subject", "-m", "body one\nbody two"]);
+        let sha = r.rev_parse("HEAD");
+        assert_eq!(
+            r.open().commit_message(&sha).unwrap(),
+            "subject\n\nbody one\nbody two"
         );
     }
 
