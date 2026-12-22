@@ -94,6 +94,9 @@ files; since [the August 2026 memory pass](#the-august-2026-memory-pass) the
 normalized form materialises once per *distinct* line, interned in a per-file
 arena and byte-compared on collision. Still paid on a click, not on a frame.
 
+[The December 2026 differ pass](#the-december-2026-differ-pass) took this
+further, on another machine; the table above predates it.
+
 Acquisition is separate and is two processes regardless of file count: 45 ms on
 this repository, 125 ms for cmux's 307k lines. One exception worth knowing about —
 **a blobless partial clone fetches over the network on demand.** The first
@@ -425,6 +428,34 @@ quits the moment its first rows are drawn, so a wall clock around the process
 *is* the number (a window still appears) — recorded in
 [the desktop section below](#the-desktop-opens-its-window-before-it-acquires).
 
+### The December 2026 differ pass
+
+Four commits: a hasher for the intern maps that reads whole words, the anchor
+search indexed by line id instead of through a map, no numbering of the lines
+before the first change and after the last, and whitespace keys that share the
+caller's line. The scripts are the same as before.
+
+```
+cargo run -q -p gitten-git --example diffcheck --release . HEAD~4..HEAD
+```
+
+Milliseconds, `main` at `9c6a1c1` against the pass, median of five interleaved
+rounds on an i5-1035G1 under Linux with its clock capped at 1 GHz, so read the
+ratios and not the times:
+
+| mode | `HEAD~4..HEAD` | whole history |
+|---|---|---|
+| `histogram` | 6.0 → 2.9 | 52.9 → 37.4 |
+| `patience` | 8.3 → 2.9 | 50.5 → 34.4 |
+| `myers` | 6.6 → 4.0 | 416 → 405 |
+| `trailing` | 15.9 → 6.0 | 126 → 54 |
+| `change` | 25.9 → 19.8 | 197 → 140 |
+| `all` | 26.0 → 13.4 | 182 → 136 |
+
+An edit to an existing file gains the most. The whole history is mostly files
+seen for the first time, with nothing on the other side to skip. Myers spends its
+time on the search itself, which this left alone.
+
 ### Time to interactive, as recorded
 
 ```sh
@@ -532,6 +563,10 @@ Diffing answers did not move: `./check.sh`'s `differs vs git` section ran on the
 merged tree and matches the tolerance profile in the section above exactly.
 
 ### One hasher, everywhere
+
+The maps have since moved to `MapHasher`, in
+[the December 2026 differ pass](#the-december-2026-differ-pass). `FxHasher` stays
+for values that are stored.
 
 `FxHasher` was written for `parse_log`'s author map and stayed there. Every other
 intern map in `core` was still on `HashMap`'s default SipHash — including the
