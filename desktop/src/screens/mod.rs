@@ -16,8 +16,8 @@ pub mod preview;
 pub mod review;
 pub mod settings;
 
-/// Every frame, each screen folds in its own background answers. True
-/// while one is still waiting.
+/// Every frame, each screen folds in its own background answers. True when
+/// one of them changed what it shows.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let a = history::poll(s);
     let b = review::poll(s, tx);

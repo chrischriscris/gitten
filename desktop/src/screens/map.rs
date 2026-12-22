@@ -368,7 +368,8 @@ impl Model {
     }
 }
 
-/// Folds in this screen's background answers; true while one is pending.
+/// Folds in this screen's background answers; true when something visible
+/// changed.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.screen == Screen::Map && std::mem::take(&mut s.map.reveal) {
         let m = &s.map;
@@ -455,7 +456,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    s.map.rx.is_some() || changed
+    changed
 }
 
 // ------------------------------------------------------------------- layout

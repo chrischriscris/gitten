@@ -12,13 +12,18 @@ use gitten_core::host::Host;
 use gitten_core::oplog::{Filter, Kind, Log, Row};
 use gitten_core::refs::ReflogEntry;
 use gitten_core::time;
-use rune::{Color, El, KeyEvent, TextEdit, Tx, col, el, row, text_input};
+use rune::{Color, El, GrowthSpec, KeyEvent, TextEdit, Tx, col, el, row, text_input};
 
 use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button};
 
 const FILTERS: [&str; 6] = ["All", "Commits", "Discards", "Rebases", "Sync", "Branches"];
+
+/// The fixed height of one operation row, for the virtual list: 9 pt of
+/// padding above and below a 12.5 pt line at Rune's 1.25 line height. Its
+/// bottom border is drawn inside that and takes no room.
+const ROW_H: f32 = 33.625;
 
 /// What this screen keeps between frames.
 pub struct Model {
@@ -33,6 +38,11 @@ pub struct Model {
     /// Index into the rows the filter and search leave visible.
     selected: usize,
     query: TextEdit,
+    /// Indices into the log's rows that the filter and search leave, kept by
+    /// [`Model::refilter`] rather than searched again by every reader.
+    visible: Vec<usize>,
+    /// Bumped with `visible`, so the virtual rows are keyed again.
+    version: u64,
     /// The Restore section folded away to its heading.
     restore_collapsed: bool,
     /// The Runs section folded away to its heading.
@@ -60,6 +70,8 @@ impl Default for Model {
             filter: 0,
             selected: 0,
             query: TextEdit::new(""),
+            visible: Vec::new(),
+            version: 0,
             restore_collapsed: false,
             runs_collapsed: false,
             panes: ui::SidePanes::new(
@@ -74,6 +86,15 @@ impl Default for Model {
     }
 }
 
+impl Model {
+    fn refilter(&mut self) {
+        self.visible = self
+            .log
+            .visible(Filter::at(self.filter), self.query.text.trim());
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
 fn load_reflog(repo: &dyn gitten_git::Repo, host: &Host) -> Result<Vec<ReflogEntry>, String> {
     match refresh::load(&Reload::Reflog, repo, host, &Overrides::default())? {
         Reloaded::Reflog { entries, .. } => Ok(entries),
@@ -83,7 +104,8 @@ fn load_reflog(repo: &dyn gitten_git::Repo, host: &Host) -> Result<Vec<ReflogEnt
 
 // ------------------------------------------------------------------- screen
 
-/// Folds in this screen's background answers; true while one is pending.
+/// Folds in this screen's background answers; true when something visible
+/// changed.
 pub fn poll(s: &mut State) -> bool {
     let on = s.screen == Screen::Operations;
     let entering = on && !s.operations.was_on;
@@ -105,6 +127,7 @@ pub fn poll(s: &mut State) -> bool {
             Some(Ok(entries)) => {
                 let current = s.head_branch().map(|b| b.display().into_owned());
                 s.operations.log = Log::new(&entries, current.as_deref());
+                s.operations.refilter();
                 s.operations.loaded = true;
                 changed = true;
             }
@@ -113,7 +136,10 @@ pub fn poll(s: &mut State) -> bool {
                 s.operations.loaded = true;
                 changed = true;
             }
-            None => s.operations.loaded = true,
+            None => {
+                s.operations.loaded = true;
+                changed = true;
+            }
         }
     }
 
@@ -127,14 +153,11 @@ pub fn poll(s: &mut State) -> bool {
         s.operations.loaded = true;
         changed = true;
     }
-    changed || s.operations.loading
+    changed
 }
 
 pub fn body(s: &State) -> El {
-    let visible = s
-        .operations
-        .log
-        .visible(active_filter(s), s.operations.query.text.trim());
+    let visible = &s.operations.visible;
     col()
         .key("operations")
         .w_full()
@@ -150,27 +173,17 @@ pub fn body(s: &State) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .h_full()
-                        .child(table(s, &visible))
+                        .child(table(s))
                         .child(footer(s)),
                 )
-                .child(detail_rail(s, &visible)),
+                .child(detail_rail(s)),
         )
-}
-
-fn active_filter(s: &State) -> Filter {
-    Filter::at(s.operations.filter)
-}
-
-fn visible_count(s: &State) -> usize {
-    s.operations
-        .log
-        .visible(active_filter(s), s.operations.query.text.trim())
-        .len()
 }
 
 fn filter_pick(s: &mut State, i: usize) {
     s.operations.filter = i;
     s.operations.selected = 0;
+    s.operations.refilter();
 }
 
 fn header(s: &State, n: usize) -> El {
@@ -189,6 +202,7 @@ fn header(s: &State, n: usize) -> El {
                 .on_edit(|s: &mut State| &mut s.operations.query)
                 .on_input_change(|s: &mut State, _tx: &mut Tx| {
                     s.operations.selected = 0;
+                    s.operations.refilter();
                 })
                 .single_line()
                 .label_static("Search operations")
@@ -229,34 +243,61 @@ fn header(s: &State, n: usize) -> El {
         ))
 }
 
-fn table(s: &State, visible: &[usize]) -> El {
-    let selected = (!visible.is_empty()).then(|| s.operations.selected.min(visible.len() - 1));
-    let now = clock::now();
-    let mut list = col().key("op-rows").w_full();
-    let rows = s.operations.log.rows();
-    for (shown, &i) in visible.iter().enumerate() {
-        let op = &rows[i];
-        let is_selected = Some(shown) == selected;
-        list = list.child(op_row(i, shown, op, is_selected, now));
-    }
-    if visible.is_empty() {
+fn table(s: &State) -> El {
+    let count = s.operations.visible.len();
+    let list = if count == 0 {
         let empty = if s.operations.loading {
             "loading"
         } else {
             "no operations"
         };
-        list = list.child(el().px(12.0).py(12.0).child(ui::muted(empty)));
-    }
+        el().px(12.0).py(12.0).child(ui::muted(empty))
+    } else {
+        col()
+            .key("op-list")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows_key_with::<State>(
+                count,
+                ROW_H,
+                |s: &State, i, emit| {
+                    if let Some(raw) = s.operations.visible.get(i) {
+                        emit(&format!("op-{raw}"));
+                    }
+                },
+                visible_row,
+            )
+            .virtual_rows_version(s.operations.version)
+    };
     col()
         .key("op-table")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .focusable(true)
         .on_key(table_key)
         .child(column_header())
         .child(ui::bar(
-            list.scroll(Default::default()).grow(1.0).min_h(0.0),
+            col()
+                .key("op-rows")
+                .w_full()
+                .scroll(Default::default())
+                .grow(1.0)
+                .min_h(0.0)
+                .child(list),
         ))
+}
+
+fn visible_row(s: &State, shown: usize) -> El {
+    let visible = &s.operations.visible;
+    let found = visible
+        .get(shown)
+        .and_then(|&raw| Some((raw, s.operations.log.row(raw)?)));
+    let Some((raw, op)) = found else {
+        return el().w_full().h(ROW_H);
+    };
+    let selected = shown == s.operations.selected.min(visible.len() - 1);
+    op_row(raw, shown, op, selected, clock::now())
 }
 
 fn column_header() -> El {
@@ -335,9 +376,11 @@ fn op_row(raw: usize, shown: usize, op: &Row, selected: bool, now: i64) -> El {
         .hover_fill(if selected { t::selected() } else { t::row_on() })
         .border_sides([0.0, 0.0, 1.0, 0.0], t::line_row())
         .focusable(true)
+        // The table takes the focus, not the row: a row scrolled out of the
+        // mounted window would take view.down with it.
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.operations.selected = shown;
-            tx.focus(format!("op-{raw}"), false);
+            tx.focus("op-table", false);
         })
         .child(
             el().w_frac(COL_TIME).min_w(0.0).pr(8.0).child(
@@ -374,7 +417,7 @@ fn table_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         Some("view.up") => -1,
         _ => return false,
     };
-    let n = visible_count(s);
+    let n = s.operations.visible.len();
     if n == 0 {
         s.operations.selected = 0;
         return true;
@@ -400,7 +443,8 @@ fn footer(s: &State) -> El {
         ))
 }
 
-fn detail_rail(s: &State, visible: &[usize]) -> El {
+fn detail_rail(s: &State) -> El {
+    let visible = &s.operations.visible;
     let at = s.operations.selected.min(visible.len().saturating_sub(1));
     let selected = visible.get(at).and_then(|&i| s.operations.log.row(i));
     let rail = ui::rail("op-rail", s.operations.panes.width(ui::Side::Right), false)
@@ -564,4 +608,48 @@ fn op_time(at: Option<i64>, now: i64) -> String {
         || "—".into(),
         |at| time::clock_or_date(at, now, clock::local_offset(at)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(commit: &str, message: &str) -> ReflogEntry {
+        ReflogEntry {
+            commit: commit.into(),
+            selector: "HEAD@{0}".into(),
+            message: message.into(),
+            time: None,
+        }
+    }
+
+    #[test]
+    fn refilter_keeps_what_the_filter_and_search_leave() {
+        let mut model = Model {
+            log: Log::new(
+                &[
+                    entry("aaa1111", "commit: tidy the parser"),
+                    entry("bbb2222", "checkout: moving from main to topic"),
+                    entry("ccc3333", "commit: add a test"),
+                ],
+                None,
+            ),
+            ..Model::default()
+        };
+        model.refilter();
+        assert_eq!(model.visible, [0, 1, 2]);
+
+        model.filter = Filter::ALL
+            .iter()
+            .position(|f| *f == Filter::Commits)
+            .unwrap();
+        model.refilter();
+        assert_eq!(model.visible, [0, 2]);
+
+        model.query = TextEdit::new("parser");
+        let before = model.version;
+        model.refilter();
+        assert_eq!(model.visible, [0]);
+        assert!(model.version > before);
+    }
 }

@@ -5,13 +5,12 @@
 //! this file owns only what the window adds — the planned graph, the relative
 //! and absolute clocks, and the one commit diff the detail rail is showing.
 
-use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::dispatch::{Dispatched, dispatch};
 use gitten_app::refresh::{self, Reload, Reloaded};
 use gitten_core::differ::Overrides;
-use gitten_core::graph::{Draw, MAX_LANES, lane_count, plan};
+use gitten_core::graph::{Draw, MAX_LANES, plan};
 use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::{Commit, LineKind, assign_lanes};
@@ -65,10 +64,9 @@ pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
 
 // ---------------------------------------------------------------- the screen
 
-/// What the History screen keeps between frames: the planned graph, the
-/// commit diff on its way or shown, and the viewport's height in rows.
+/// What the History screen keeps between frames: the commit diff on its way
+/// or shown, and the viewport's height in rows.
 pub struct Model {
-    graph: RefCell<GraphCache>,
     files: Option<Vec<CommitFile>>,
     /// The commit the loaded files belong to.
     files_for: Option<String>,
@@ -88,7 +86,6 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
-            graph: RefCell::new(GraphCache::default()),
             files: None,
             files_for: None,
             files_rx: None,
@@ -109,44 +106,26 @@ impl Default for Model {
     }
 }
 
-/// The planned graph for the loaded commit list: one pass of lane assignment
-/// and planning, keyed on the list's length and newest sha so a refresh that
-/// changes history rebuilds it and nothing else does.
+/// The planned graph for the loaded commit list. Built on the reload's worker
+/// thread and swapped into `State` with the commits it was planned from: on a
+/// long history it is far too much work for a frame.
 #[derive(Default)]
-struct GraphCache {
-    len: usize,
-    first: String,
-    version: u64,
-    draws: Vec<Draw>,
-    /// How many lanes the topology actually uses, uncapped.
-    lanes: usize,
-    dates: Vec<String>,
+pub struct Graph {
+    pub draws: Vec<Draw>,
+    /// The clock the rows' relative dates are measured from, read once.
+    pub now: i64,
+    /// Bumped when the commits change, so the rows are keyed again.
+    pub version: u64,
 }
 
-impl GraphCache {
-    fn sync(&mut self, commits: &[Commit]) {
-        let first = commits.first().map(|c| c.sha.as_str()).unwrap_or("");
-        if self.len == commits.len() && self.first == first {
-            return;
-        }
-        self.len = commits.len();
-        self.first.clear();
-        self.first.push_str(first);
-        self.version = self.version.wrapping_add(1);
-        if commits.is_empty() {
-            self.draws.clear();
-            self.lanes = 0;
-            self.dates.clear();
-            return;
-        }
+impl Graph {
+    pub fn build(commits: &[Commit]) -> Graph {
         let rows = assign_lanes(commits);
-        self.lanes = lane_count(&rows);
-        self.draws = plan(commits, &rows);
-        let now = gitten_app::clock::now();
-        self.dates = commits
-            .iter()
-            .map(|c| gitten_core::time::ago(c.timestamp, now))
-            .collect();
+        Graph {
+            draws: plan(commits, &rows),
+            now: gitten_app::clock::now(),
+            version: 0,
+        }
     }
 }
 
@@ -157,7 +136,8 @@ struct CommitFile {
     removed: usize,
 }
 
-/// Folds in this screen's background answers; true while one is pending.
+/// Folds in this screen's background answers; true when something visible
+/// changed.
 pub fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if let Some(rx) = s.history.files_rx.take() {
@@ -210,7 +190,7 @@ pub fn poll(s: &mut State) -> bool {
     } else {
         s.history.focus_pending = true;
     }
-    changed || s.history.files_rx.is_some()
+    changed
 }
 
 fn start_files_read(s: &mut State, sha: String) {
@@ -261,9 +241,7 @@ pub fn body(s: &State) -> El {
 // ------------------------------------------------------------- commit list
 
 fn commit_list(s: &State) -> El {
-    s.history.graph.borrow_mut().sync(s.commits.commits());
     let count = s.commits.visible_len();
-    let version = s.history.graph.borrow().version;
     let list = col()
         .key("history-rows")
         .w_full()
@@ -279,7 +257,7 @@ fn commit_list(s: &State) -> El {
             },
             commit_row,
         )
-        .virtual_rows_version(version);
+        .virtual_rows_version(s.graph.version);
     let viewport = col()
         .key("history-list")
         .w_full()
@@ -313,9 +291,8 @@ fn commit_row(s: &State, shown: usize) -> El {
     let Some(c) = s.commits.at(shown) else {
         return el().w_full().h(ROW_H);
     };
-    let cache = s.history.graph.borrow();
     let source = s.commits.visible().get(shown).copied().unwrap_or(shown);
-    let Some(d) = cache.draws.get(source) else {
+    let Some(d) = s.graph.draws.get(source) else {
         return el().w_full().h(ROW_H);
     };
     let current = shown == s.commits.cursor();
@@ -329,7 +306,7 @@ fn commit_row(s: &State, shown: usize) -> El {
         .key(format!("commit-graph-{}", c.short))
         .size(lanes as f32 * LANE_W, ROW_H)
         .fill(Color::TRANSPARENT);
-    let date = cache.dates.get(source).cloned().unwrap_or_default();
+    let date = gitten_core::time::ago(c.timestamp, s.graph.now);
     let refs = ref_names(s, &c.sha);
     let mut r = row()
         .key(format!("history-row-{}", c.short))
@@ -385,11 +362,7 @@ const MAX_TAGS: usize = 2;
 /// The local branch heads on this commit. `gitten_core::Commit` carries no ref
 /// names and the window loads no tags, so branches are the ref data there is.
 fn ref_names(s: &State, sha: &str) -> Vec<String> {
-    s.local
-        .iter()
-        .filter(|b| b.commit == sha)
-        .map(|b| b.display().into_owned())
-        .collect()
+    s.heads.get(sha).cloned().unwrap_or_default()
 }
 
 /// Keys while the commit list has focus: cursor movement by row and page,
@@ -668,5 +641,35 @@ fn file_row(file: &CommitFile) -> El {
 fn run(s: &mut State, command: &str) {
     if dispatch(s, command) == Dispatched::NotMine {
         s.notice = Some(format!("{command} is not available here"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(sha: &str, parents: &[&str]) -> Commit {
+        Commit {
+            sha: sha.into(),
+            short: sha.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: "a".into(),
+            timestamp: 0,
+            subject: sha.into(),
+        }
+    }
+
+    #[test]
+    fn the_graph_is_the_one_core_plans() {
+        let commits = [
+            commit("merge", &["main", "side"]),
+            commit("main", &["base"]),
+            commit("side", &["base"]),
+            commit("base", &[]),
+        ];
+        let graph = Graph::build(&commits);
+        let rows = assign_lanes(&commits);
+        assert_eq!(graph.draws, plan(&commits, &rows));
+        assert!(graph.draws[0].merge);
     }
 }

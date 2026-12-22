@@ -6,6 +6,7 @@
 //! as they land. Writes go through the shared job queue (`app::jobs`), and
 //! every finished write asks for the reloads that could have gone stale.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
@@ -16,7 +17,6 @@ use gitten_app::panes::{branches, commits::Commits, files};
 use gitten_app::refresh::{self, Reload, Reloaded};
 use gitten_app::verbs::Write;
 use gitten_app::{Exit, GitOpener, Opener, Startup};
-use gitten_core::FileDiff;
 use gitten_core::clipboard::CherryClipboard;
 use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened};
 use gitten_core::differ::Overrides;
@@ -24,10 +24,12 @@ use gitten_core::host::Host;
 use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, Target};
 use gitten_core::source::DiffSource;
 use gitten_core::worktrees::Worktree;
+use gitten_core::{Commit, FileDiff};
 use gitten_git::Handle;
 use rune::{TextEdit, Tx, Waker};
 
 use crate::screens::changes;
+use crate::screens::history::Graph;
 
 /// The screens of the design. Changes, Review and History are views of the
 /// current desk (the segmented control in the strip); Map and Operations
@@ -159,14 +161,37 @@ pub struct ShownDiff {
     pub painted: Vec<crate::diff::File>,
 }
 
-/// A worker's answer, tagged with the wave it belongs to. A diff carries its
-/// prepared form too, made on the worker, where the expensive passes belong.
-type Landed = (
-    u64,
-    Reload,
-    Result<Reloaded, String>,
-    Option<gitten_core::prepared::Prepared>,
-);
+/// What the worker derives from an answer before sending it: the expensive
+/// passes belong there, not on the UI thread.
+enum Ready {
+    Nothing,
+    Diff(gitten_core::prepared::Prepared),
+    Graph(Graph),
+}
+
+fn ready(answer: &Result<Reloaded, String>, host: &Host) -> Ready {
+    match answer {
+        Ok(Reloaded::Diff { files, .. }) => Ready::Diff(crate::diff::prepare(files, host)),
+        Ok(Reloaded::Commits { prepared, .. }) => Ready::Graph(Graph::build(prepared.commits())),
+        _ => Ready::Nothing,
+    }
+}
+
+/// The local branch names on each head commit, in `local`'s order, so a
+/// history row looks its tags up instead of scanning every branch.
+fn heads_of(local: &[Branch]) -> HashMap<String, Vec<String>> {
+    let mut heads: HashMap<String, Vec<String>> = HashMap::new();
+    for b in local {
+        heads
+            .entry(b.commit.clone())
+            .or_default()
+            .push(b.display().into_owned());
+    }
+    heads
+}
+
+/// A worker's answer, tagged with the wave it belongs to.
+type Landed = (u64, Reload, Result<Reloaded, String>, Ready);
 
 /// One row of the open desk picker, in the order it draws: worktrees
 /// first, then the branches the filter names. Indices are into
@@ -289,9 +314,13 @@ pub struct State {
     pub files: files::Files,
     pub branches: branches::Branches,
     pub commits: Commits,
+    /// The planned graph of `commits`, replaced together with them.
+    pub graph: Graph,
     pub head: Option<HeadState>,
     /// Local branches, with their upstreams' ahead/behind counts.
     pub local: Vec<Branch>,
+    /// `local` by head commit, rebuilt whenever it is.
+    pub heads: HashMap<String, Vec<String>>,
     /// Remote-tracking branches and the remotes' names and URLs, beside
     /// the locals for the picker: remote-only branch rows and pull
     /// request rows are made of these.
@@ -472,8 +501,10 @@ impl State {
             files: files::Files::unavailable(),
             branches: branches::Branches::from_rows(Vec::new()),
             commits: Commits::new(Vec::new()),
+            graph: Default::default(),
             head: None,
             local: Vec::new(),
+            heads: Default::default(),
             remote_branches: Vec::new(),
             remotes: Vec::new(),
             trunk: None,
@@ -510,11 +541,8 @@ impl State {
         };
         for reload in state.all_reloads() {
             let answer = refresh::load(&reload, &*state.repo, &state.host, &Overrides::default());
-            let prepared = match &answer {
-                Ok(Reloaded::Diff { files, .. }) => Some(crate::diff::prepare(files, &state.host)),
-                _ => None,
-            };
-            state.land(reload, answer, prepared);
+            let ready = ready(&answer, &state.host);
+            state.land(reload, answer, ready);
         }
         state.show_current_file();
         // A launch with no `--screen` opens where the here desk was left,
@@ -594,11 +622,8 @@ impl State {
             let _reads = reads;
             for reload in reloads {
                 let answer = refresh::load(&reload, &*repo, &host, &overrides);
-                let prepared = match &answer {
-                    Ok(Reloaded::Diff { files, .. }) => Some(crate::diff::prepare(files, &host)),
-                    _ => None,
-                };
-                if tx.send((wave, reload, answer, prepared)).is_err() {
+                let ready = ready(&answer, &host);
+                if tx.send((wave, reload, answer, ready)).is_err() {
                     return;
                 }
                 if let Some(wake) = &waker {
@@ -631,12 +656,7 @@ impl State {
     }
 
     /// Folds one answer into the models.
-    fn land(
-        &mut self,
-        reload: Reload,
-        answer: Result<Reloaded, String>,
-        prepared: Option<gitten_core::prepared::Prepared>,
-    ) {
+    fn land(&mut self, reload: Reload, answer: Result<Reloaded, String>, ready: Ready) {
         let loaded = match answer {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -668,6 +688,7 @@ impl State {
                 self.branches.replace_rows(prepared.rows);
                 self.head = head;
                 self.local = local;
+                self.heads = heads_of(&self.local);
                 self.remote_branches = remote_branches;
                 self.remotes = remotes;
                 self.sync_desk_entries();
@@ -717,15 +738,30 @@ impl State {
                 // the switch to it) once this listing shows it.
                 self.try_open_pending_path();
             }
-            Reloaded::Commits { prepared, .. } => self.commits.replace_prepared(prepared),
+            Reloaded::Commits { prepared, .. } => {
+                // Keying a long list again costs a frame, and most refreshes
+                // bring the same commits back.
+                let same = |old: &[Commit], new: &[Commit]| {
+                    old.len() == new.len()
+                        && old.first().map(|c| &c.sha) == new.first().map(|c| &c.sha)
+                };
+                let moved = !same(self.commits.commits(), prepared.commits());
+                self.commits.replace_prepared(prepared);
+                if let Ready::Graph(mut graph) = ready {
+                    graph.version = self.graph.version.wrapping_add(u64::from(moved));
+                    let old = std::mem::replace(&mut self.graph, graph);
+                    std::thread::spawn(move || drop(old));
+                }
+            }
             Reloaded::Diff { label, files } => {
                 if let Reload::Diff { source } = reload {
                     if self.refreshed_for.as_ref() == Some(&source) {
                         self.refreshed_for = None;
                     }
-                    let painted = prepared
-                        .map(|p| crate::diff::paint(&p, &self.host, self.changes.width))
-                        .unwrap_or_default();
+                    let painted = match ready {
+                        Ready::Diff(p) => crate::diff::paint(&p, &self.host, self.changes.width),
+                        _ => Default::default(),
+                    };
                     self.diff = Some(ShownDiff {
                         source,
                         label,
@@ -825,6 +861,7 @@ impl State {
         self.refreshed_for = None;
         self.head = None;
         self.local.clear();
+        self.heads.clear();
         self.remote_branches.clear();
         self.remotes.clear();
         self.desk_pr = None;
@@ -1560,7 +1597,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // Desk names before this poll's worktree listings land, for the
     // rename roll below: only a listing that lands can rename a tab.
     let mut names_before: Option<std::collections::HashMap<Vec<u8>, String>> = None;
-    while let Ok((wave, reload, answer, prepared)) = s.landed_rx.try_recv() {
+    while let Ok((wave, reload, answer, ready)) = s.landed_rx.try_recv() {
         s.loading = s.loading.saturating_sub(1);
         if s.latest.get(slot(&reload)) == Some(&wave) {
             if matches!(reload, Reload::Worktrees { .. }) && names_before.is_none() {
@@ -1576,7 +1613,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 s.animate_files = false;
                 tx.animated();
             }
-            s.land(reload, answer, prepared);
+            s.land(reload, answer, ready);
             if animated {
                 changes::switch::landed(s, tx);
             }
@@ -1696,5 +1733,22 @@ mod tests {
         assert_eq!(Screen::Operations.desk_view(), None);
         assert_eq!(Screen::Settings.desk_view(), None);
         assert_eq!(Screen::VIEWS.len(), 3);
+    }
+
+    #[test]
+    fn two_branches_on_one_commit_share_its_entry_in_order() {
+        let branch = |name: &str, commit: &str| Branch {
+            name: name.into(),
+            commit: commit.into(),
+            upstream: None,
+            head: false,
+        };
+        let heads = heads_of(&[
+            branch("main", "a"),
+            branch("topic", "a"),
+            branch("old", "b"),
+        ]);
+        assert_eq!(heads["a"], ["main", "topic"]);
+        assert_eq!(heads["b"], ["old"]);
     }
 }
