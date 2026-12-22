@@ -109,6 +109,7 @@ task; match them.
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |
 | Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
 | Push / Pull previews | `changes.rs` strip | task 5 |
+| Repositories | `src/repos.rs` | what a window outside any repository opens on |
 
 ### What every screen shares
 
@@ -117,8 +118,15 @@ task; match them.
   a button that says the verb. Never answer a click with "press again".
 - **Notices** (`notice.rs`): what finished leaves by itself, a failure and a
   question stay until answered. Staging says nothing, since the row moves.
-- **Go to** (`palette.rs`, ⌘K): screens, worktrees, files, branches, commits
-  and commands. A command listed there is a name in `COMMANDS`, nothing else.
+- **The repository** (`repos.rs`) is `State.project`, and `None` leaves only
+  Repositories and Settings to show. Moving to another builds a second `State`,
+  reads it out of sight and puts it in the first one's place, so nothing of
+  the old repository can land in the new one. What belongs to the window and
+  not to the repository has to be carried by `State::become_next`.
+- **A draft commit** belongs to its worktree: `State.drafts` keeps the others
+  while the window is open. They are not written to disk.
+- **Go to** (`palette.rs`, ⌘K): screens, repositories, worktrees, files,
+  branches, commits and commands. A command listed there is a name in `COMMANDS`, nothing else.
 - **Outside changes** (`live.rs`): the checkout is watched, and read again once
   a burst settles. `State::refresh` is the read, and `s.refreshes` is how a
   screen with data of its own knows to follow.

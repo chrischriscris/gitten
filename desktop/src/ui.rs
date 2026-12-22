@@ -1163,6 +1163,12 @@ pub static ICON_PLUS: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"#,
 );
 
+/// A folder on disk.
+pub static ICON_FOLDER: Icon = Icon::svg(
+    "gitten-folder",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2 12.2V4.3c0-.5.4-.8.8-.8h3.1l1.5 1.7h5.8c.5 0 .8.4.8.8v6.2c0 .5-.3.8-.8.8H2.8c-.4 0-.8-.3-.8-.8z"/></svg>"#,
+);
+
 /// Takes a file back out of the index.
 pub static ICON_MINUS: Icon = Icon::svg(
     "gitten-minus",

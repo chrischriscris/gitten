@@ -27,6 +27,7 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -105,7 +106,9 @@ def work_argv(app, baseline_bin, desktop_bin, repo, limit):
 
 
 def spawn(argv, env_extra):
-    env = dict(os.environ, GITTEN_STATS="0", **env_extra)
+    # A benchmarked repository is not one the user opened.
+    recents = os.path.join(tempfile.gettempdir(), "gitten-bench-projects")
+    env = dict(os.environ, GITTEN_STATS="0", GITTEN_PROJECTS=recents, **env_extra)
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, env=env)
 

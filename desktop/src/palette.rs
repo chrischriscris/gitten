@@ -1,9 +1,12 @@
 //! Go to: one field over everything the window can show or do. `⌘K`, or a
 //! press on the title bar's field.
 //!
-//! At rest it lists the screens, the other worktrees and the commands; a
+//! At rest it lists the screens, the other repositories and worktrees, and
+//! the commands; a
 //! query adds changed files, branches and commits. Picking a place goes
 //! there. Picking a command runs it by its shared name, as its key would.
+
+use std::path::PathBuf;
 
 use gitten_app::panes::files::{Entry, Section};
 use gitten_core::status::PathBytes;
@@ -36,6 +39,7 @@ struct Item {
 #[derive(Clone)]
 enum Go {
     Screen(Screen),
+    Repo(PathBuf),
     Desk(Vec<u8>),
     File(Section, PathBytes),
     Branch(String),
@@ -45,7 +49,9 @@ enum Go {
 
 /// The commands offered, by shared name, with the key the menu gives them
 /// where the keymap has none.
-const COMMANDS: [(&str, &str, &str); 16] = [
+const COMMANDS: [(&str, &str, &str); 18] = [
+    ("project.browse", "Open repository…", "⌘O"),
+    ("project.switch", "Switch repository", ""),
     ("desks.picker", "Open a worktree or branch", "⌘T"),
     ("repo.push", "Push", "⇧⌘P"),
     ("repo.pull", "Pull", ""),
@@ -119,6 +125,14 @@ fn fill(s: &mut State) {
                 Go::Screen(screen),
             ));
         }
+    }
+    for repo in crate::repos::others(s, hit).take(MOST) {
+        items.push(item(
+            "Repositories",
+            repo.name.clone(),
+            repo.place.clone(),
+            Go::Repo(repo.root.clone()),
+        ));
     }
     for desk in s
         .desks
@@ -218,6 +232,7 @@ fn go(s: &mut State, at: usize, tx: &mut Tx) {
     match go {
         Go::Screen(Screen::Settings) => settings::open(s, tx),
         Go::Screen(screen) => s.show(screen),
+        Go::Repo(root) => crate::repos::open_recent(s, root, tx),
         Go::Desk(path) => s.open_desk(&path),
         Go::File(section, path) => {
             s.show(Screen::Changes);
@@ -243,6 +258,7 @@ fn go(s: &mut State, at: usize, tx: &mut Tx) {
 fn query_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') || ev.key == Key::Escape {
         close(s);
+        tx.blur();
         return true;
     }
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
@@ -283,7 +299,10 @@ pub fn overlay(s: &State) -> El {
         .on_input_key(query_key)
         .single_line()
         .label_static("Go to")
-        .placeholder("Screen, file, branch, commit or command", t::muted())
+        .placeholder(
+            "Screen, repository, file, branch, commit or command",
+            t::muted(),
+        )
         .w_full()
         .min_w(0.0)
         .color(t::text())
@@ -323,7 +342,10 @@ pub fn overlay(s: &State) -> El {
         .w(480.0)
         .py(8.0)
         .gap(6.0)
-        .on_escape(|s: &mut State, _tx: &mut Tx| close(s))
+        .on_escape(|s: &mut State, tx: &mut Tx| {
+            close(s);
+            tx.blur();
+        })
         .child(el().w_full().px(8.0).child(search))
         .child(ui::bar(list.scroll(Default::default()).max_h(420.0)))
 }

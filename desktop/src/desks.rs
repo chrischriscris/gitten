@@ -10,6 +10,9 @@ use crate::ui::{self, Tone};
 
 /// The window's global command keys, by shared command name.
 pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.project.is_none() {
+        return crate::repos::start_key(s, ev, tx);
+    }
     if s.screen == crate::state::Screen::Map && ev.is_command('f') {
         return crate::screens::map::search_key(s, ev, tx);
     }
@@ -40,6 +43,10 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         preview::start(s, preview::Kind::Push);
         return true;
     }
+    if ev.is_command('o') {
+        command(s, "project.browse", tx);
+        return true;
+    }
     if ev.is_command('t') {
         return dispatch(s, "desks.picker", tx);
     }
@@ -63,6 +70,8 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         "repo.refresh",
         "repo.fetch",
         "repo.pull",
+        "project.switch",
+        "project.open",
     ]
     .into_iter()
     .find(|name| Some(*name) == global);
@@ -80,6 +89,8 @@ pub fn command(s: &mut State, name: &str, tx: &mut Tx) {
     use crate::state::Screen;
     match name {
         "desks.picker" => open(s, tx),
+        "project.switch" => crate::repos::toggle(s, tx),
+        "project.open" | "project.browse" => crate::repos::browse(s, tx),
         "repo.push" => preview::start(s, preview::Kind::Push),
         "repo.pull" => preview::start(s, preview::Kind::Pull),
         "repo.refresh" => s.refresh(),
@@ -120,7 +131,7 @@ pub fn panes_of(s: &State) -> Option<crate::ui::PanesOf> {
         Screen::History => history::panes_of,
         Screen::Map => map::panes_of,
         Screen::Operations => operations::panes_of,
-        Screen::Settings => return None,
+        Screen::Settings | Screen::Repositories => return None,
     })
 }
 
@@ -252,7 +263,10 @@ pub fn overlay(s: &State) -> Option<El> {
             .w(420.0)
             .py(8.0)
             .gap(6.0)
-            .on_escape(|s: &mut State, _tx: &mut Tx| s.close_desk_picker())
+            .on_escape(|s: &mut State, tx: &mut Tx| {
+                s.close_desk_picker();
+                tx.blur();
+            })
             .child(el().w_full().px(8.0).child(search))
             .child(list),
     )
@@ -504,7 +518,17 @@ fn picker_row(
     r
 }
 
-fn filter_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn filter_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let took = picker_key(s, ev);
+    if took && !is_open(s) {
+        // The field is going: the keys are the screen's again, not the
+        // next control's along.
+        tx.blur();
+    }
+    took
+}
+
+fn picker_key(s: &mut State, ev: &KeyEvent) -> bool {
     if ev.key == Key::Enter && ev.mods.cmd {
         s.activate_desk_picker(true);
         return true;

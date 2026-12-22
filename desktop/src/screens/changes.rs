@@ -1415,7 +1415,7 @@ pub fn poll(s: &mut State) -> bool {
 
 /// Why the draft cannot be committed, when it cannot.
 fn no_commit(s: &State) -> Option<&'static str> {
-    if s.pending_commit {
+    if s.pending_commit.is_some() {
         Some("Committing")
     } else if !s.answered("files") {
         Some("Loading")

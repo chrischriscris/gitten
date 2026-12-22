@@ -357,11 +357,11 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `project.switch` | `global: o` |  | — | [main.rs](../tui/src/main.rs) | — | switch to another recent repository |
+| `project.switch` | `global: o` |  | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | switch to another recent repository |
 | `project.next` |  |  | — | [main.rs](../tui/src/main.rs) | — | switch to the next recent repository |
 | `project.prev` |  |  | — | [main.rs](../tui/src/main.rs) | — | switch to the previous recent repository |
-| `project.open` | `global: O` |  | — | [main.rs](../tui/src/main.rs) | — | open a repository by typing its path |
-| `project.browse` |  |  | — | — | — | choose a repository in the file manager |
+| `project.open` | `global: O` |  | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | open a repository by typing its path |
+| `project.browse` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | choose a repository in the file manager |
 
 ## workspace
 

@@ -23,8 +23,9 @@ else
     for i in range(6)]))' > "$steps"
 fi
 cargo build -q --release --features rune/frame-profile
-# The reads are waited for, and the desks file is a scratch one.
+# The reads are waited for, and the desks and recents files are scratch.
 GITTEN_HOLD_LOADING=1 GITTEN_STATS=0 GITTEN_DESKS=$out/desks.toml \
+  GITTEN_PROJECTS=$out/projects \
   RUNE_FRAME_LOG=$out/frames.jsonl \
   "${CARGO_TARGET_DIR:-./target}/release/gitten-desktop" commits "$repo" \
   --screen "$screen" --script "$steps" --fps 120 --frames 2040 \

@@ -16,6 +16,9 @@ cargo build -q
 mkdir -p shots
 # The window opens before its slowest read; a photograph waits for all of them.
 export GITTEN_HOLD_LOADING=1
+# Never the real list of recent repositories: photographing one is not
+# opening it.
+export GITTEN_PROJECTS="${GITTEN_PROJECTS:-shots/.projects}"
 case "$name" in
   changes|review|history|map|operations) scene="--scene $name" ;;
   settings|settings-*) scene="--scene settings" ;;

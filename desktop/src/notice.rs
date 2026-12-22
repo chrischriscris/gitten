@@ -173,6 +173,19 @@ impl State {
             self.notice = None;
         }
     }
+
+    /// Takes down a notice whose button acts on the desk the window is
+    /// leaving.
+    pub fn drop_offer(&mut self) {
+        self.drop_question();
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.kind == Kind::Committed)
+        {
+            self.notice = None;
+        }
+    }
 }
 
 /// Runs a shared verb by name, exactly as a key would. A question it asks

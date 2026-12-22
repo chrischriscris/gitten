@@ -19,6 +19,9 @@ pub mod settings;
 /// Every frame, each screen folds in its own background answers. True when
 /// one of them changed what it shows.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.project.is_none() {
+        return settings::poll(s);
+    }
     let a = history::poll(s);
     let b = review::poll(s, tx);
     let c = map::poll(s, tx);
@@ -37,7 +40,7 @@ pub fn strip(s: &State) -> Option<El> {
         Screen::History => Some(history::strip(s)),
         Screen::Map => None,
         Screen::Operations => None,
-        Screen::Settings => None,
+        Screen::Settings | Screen::Repositories => None,
     }
 }
 
@@ -49,5 +52,6 @@ pub fn body(s: &State) -> El {
         Screen::Map => map::body(s),
         Screen::Operations => operations::body(s),
         Screen::Settings => settings::body(s),
+        Screen::Repositories => crate::repos::body(s),
     }
 }

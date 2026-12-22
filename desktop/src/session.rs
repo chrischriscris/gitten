@@ -35,7 +35,7 @@ impl Client for State {
 
     fn submit(&mut self, job: Box<dyn Job>) -> bool {
         if job.name() == "commit" {
-            self.pending_commit = true;
+            self.pending_commit = Some(self.here_bytes.clone());
         }
         if self.submitter.submit(job).is_ok() {
             self.pending_jobs += 1;

@@ -37,6 +37,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(t::bg())
         .on_window_focus(|s: &mut State, focused, tx: &mut Tx| s.focus_changed(focused, tx));
+    root = crate::repos::droppable(root);
     // The picker mounts before the titlebar that holds its anchor, so Rune
     // lifts the anchored overlay above the body painted after the strip.
     if crate::desks::is_open(s) {
@@ -44,6 +45,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(picker) = crate::desks::overlay(s) {
             root = root.child(picker);
         }
+    }
+    if crate::repos::is_open(s) {
+        root = root
+            .child(crate::repos::backdrop())
+            .child(crate::repos::overlay(s));
     }
     if crate::palette::is_open(s) {
         root = root
@@ -70,8 +76,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
-/// The title bar: room for the window's own controls, the open desk tabs
-/// and `+`, the two cross-desk screens and Go to.
+/// The title bar: room for the window's own controls, the repository, its
+/// open desk tabs and `+`, the two cross-desk screens and Go to. With no
+/// repository, only Settings.
 fn titlebar(s: &State, leading: f32, cx: &Cx<State>) -> El {
     let open = s.opened.tabs();
     let multiple = open.len() > 1;
@@ -256,7 +263,17 @@ fn titlebar(s: &State, leading: f32, cx: &Cx<State>) -> El {
         .items_center()
         .child(tabs.min_w(0.0).shrink_by(1.0).clip_x())
         .child(add.shrink_by(0.0));
-    row()
+    let settings = ui::icon_button(
+        "open-settings",
+        &ui::ICON_GEAR,
+        s.screen == Screen::Settings,
+    )
+    .help("Settings")
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tx.color_motion(t::motion::EASE);
+        crate::screens::settings::open(s, tx);
+    });
+    let bar = row()
         .key("titlebar")
         .w_full()
         .h(t::TITLEBAR_H)
@@ -266,7 +283,18 @@ fn titlebar(s: &State, leading: f32, cx: &Cx<State>) -> El {
         .items_center()
         .fill(t::titlebar())
         .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
-        .window_drag()
+        .window_drag();
+    let Some(repo) = crate::repos::button(s) else {
+        return bar.child(ui::spring()).child(settings);
+    };
+    bar.child(repo)
+        .child(
+            el().key("repo-divider")
+                .size(1.0, 18.0)
+                .shrink_by(0.0)
+                .mx(4.0)
+                .fill(t::line_control()),
+        )
         .child(desk_strip)
         .child(
             ui::icon_button("open-map", &ICON_MAP, s.screen == Screen::Map)
@@ -288,18 +316,7 @@ fn titlebar(s: &State, leading: f32, cx: &Cx<State>) -> El {
                 s.show(Screen::Operations)
             }),
         )
-        .child(
-            ui::icon_button(
-                "open-settings",
-                &ui::ICON_GEAR,
-                s.screen == Screen::Settings,
-            )
-            .help("Settings")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                tx.color_motion(t::motion::EASE);
-                crate::screens::settings::open(s, tx);
-            }),
-        )
+        .child(settings)
         .child(ui::goto_field())
 }
 

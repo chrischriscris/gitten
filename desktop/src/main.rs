@@ -15,6 +15,7 @@ mod live;
 mod notice;
 mod palette;
 mod pill;
+mod repos;
 mod screens;
 mod session;
 mod shell;
@@ -66,6 +67,9 @@ fn main() {
         Ok(chord) => settings_item.key_equivalent(chord),
         Err(_) => settings_item,
     };
+    let browse_item = MenuItem::new("Open Repository…", |s: &mut State, tx: &mut rune::Tx| {
+        crate::repos::browse(s, tx);
+    });
     // The name, consistently: AppSpec's title above is "gitten", and on
     // macOS the app menu takes its name from the bundle's Info.plist
     // (Gitten / Gitten Dev — see scripts/bundle.sh), which is also where
@@ -75,6 +79,7 @@ fn main() {
         .titlebar(Titlebar::new(tokens::TITLEBAR_H))
         .app_menu_title("gitten")
         .menu_item(settings_item)
+        .menu_item(browse_item)
         .with_state(state);
     // `GITTEN_START_QUIT`: end at the first frame on screen, so a clock
     // around the process is the time to interactive. `State::open` reads

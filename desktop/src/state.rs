@@ -52,6 +52,9 @@ pub enum Screen {
     /// Window-level, like Map and Operations: spans every desk, and the
     /// way back is the screen it was opened from, kept by its own Model.
     Settings,
+    /// No repository is open: the recent ones, to pick from. The only
+    /// screen but Settings a window without one shows.
+    Repositories,
 }
 
 impl Screen {
@@ -85,7 +88,7 @@ impl Screen {
             Screen::Changes => Some(DeskView::Changes),
             Screen::Review => Some(DeskView::Review),
             Screen::History => Some(DeskView::History),
-            Screen::Map | Screen::Operations | Screen::Settings => None,
+            Screen::Map | Screen::Operations | Screen::Settings | Screen::Repositories => None,
         }
     }
 }
@@ -145,6 +148,7 @@ pub enum Popover {
     Push,
     Sync,
     Desks,
+    Repos,
     Palette,
 }
 
@@ -251,7 +255,21 @@ pub struct PendingDeskAction {
     pub follow: DeskFollow,
 }
 
+/// The repository the window is on.
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub root: PathBuf,
+    pub name: String,
+}
+
+/// A draft commit's title and body.
+type Draft = (TextEdit, TextEdit);
+
 pub struct State {
+    /// `None` until a repository is picked, for a window opened outside
+    /// one. `repo` then answers nothing and nothing asks it.
+    pub project: Option<Project>,
+    pub repos: crate::repos::Model,
     pub repo: Handle,
     pub repo_path: PathBuf,
     pub host: Host,
@@ -346,6 +364,8 @@ pub struct State {
     /// The draft commit's title and body.
     pub summary: TextEdit,
     pub description: TextEdit,
+    /// The drafts of the desks the window is not on, by path.
+    drafts: HashMap<Vec<u8>, Draft>,
 
     pub popover: Option<Popover>,
     pub palette: crate::palette::Model,
@@ -385,7 +405,8 @@ pub struct State {
     pub runner: Runner,
     pub submitter: Submitter,
     pub pending_jobs: usize,
-    pub pending_commit: bool,
+    /// The desk a commit was asked for on, until it finishes.
+    pub pending_commit: Option<Vec<u8>>,
 
     /// The newest wave asked for, and per kind of read the wave its answer
     /// must come from: a files answer from before the last files request is
@@ -466,8 +487,18 @@ impl Args {
     }
 }
 
+impl Project {
+    fn at(root: PathBuf) -> Project {
+        Project {
+            name: gitten_app::projects::name(&root),
+            root,
+        }
+    }
+}
+
 impl State {
-    /// Opens the repository and starts reading it. Waits for the reads only
+    /// Opens the repository and starts reading it, or the recent ones when
+    /// the path is in none. Waits for the reads only
     /// as long as [`State::first_wave`] allows; the rest land through
     /// [`poll`].
     pub fn open(args: Args) -> Result<State, Exit> {
@@ -492,18 +523,30 @@ impl State {
         let repo = configured
             .repo
             .ok_or_else(|| Exit::Failed("gitten-desktop: not a git repository\n".into()))?;
-        let desks_file = gitten_app::desks::file(&path);
-        let (opened, desks_first_run) = match &desks_file {
-            Some(file) => gitten_app::desks::load(file),
-            None => (Opened::default(), true),
+        let Some(found) = gitten_app::projects::find(&path) else {
+            let mut state = State {
+                screen: Screen::Repositories,
+                ..State::new(repo, path.clone(), host, config_path, limit)
+            };
+            crate::repos::start(&mut state);
+            // Outside a repository is a place to start from. One asked for
+            // by name and not there is worth saying.
+            if path != std::path::Path::new(".") {
+                state.say_failed(&crate::repos::refusal(&path));
+            }
+            return Ok(state);
         };
+        let desks_file = gitten_app::desks::file(&path).unwrap_or(found.desks);
+        let (opened, desks_first_run) = gitten_app::desks::load(&desks_file);
         let mut state = State {
-            desks_file,
+            project: Some(Project::at(found.root)),
+            desks_file: Some(desks_file),
             desks_first_run,
             opened,
             screen: args.screen,
             ..State::new(repo, path, host, config_path, limit)
         };
+        crate::repos::opened(&mut state);
         state.first_wave();
         state.show_current_file();
         // A launch with no `--screen` opens where the here desk was left,
@@ -512,6 +555,17 @@ impl State {
             state.apply_section(&state.here_bytes.clone());
         }
         Ok(state)
+    }
+
+    #[cfg(test)]
+    pub fn nowhere() -> State {
+        State::new(
+            GitOpener.open(std::path::Path::new("/nowhere")),
+            "/nowhere".into(),
+            Host::default(),
+            Default::default(),
+            "10".into(),
+        )
     }
 
     /// A window that has read nothing yet.
@@ -532,6 +586,8 @@ impl State {
         let submitter = runner.submitter();
         let (landed_tx, landed_rx) = channel();
         State {
+            project: None,
+            repos: Default::default(),
             repo,
             repo_path,
             host,
@@ -579,6 +635,7 @@ impl State {
             diff: None,
             summary: TextEdit::new(""),
             description: TextEdit::new(""),
+            drafts: Default::default(),
             popover: None,
             palette: Default::default(),
             history: Default::default(),
@@ -600,7 +657,7 @@ impl State {
             runner,
             submitter,
             pending_jobs: 0,
-            pending_commit: false,
+            pending_commit: None,
             wave: 0,
             latest: Default::default(),
             loading: 0,
@@ -716,6 +773,9 @@ impl State {
     /// Reads everything again. What is on screen stays until its
     /// replacement lands.
     pub fn refresh(&mut self) {
+        if self.project.is_none() {
+            return;
+        }
         self.live.reading();
         self.refreshes += 1;
         self.diff_due = true;
@@ -1025,6 +1085,7 @@ impl State {
         }
         let before = self.opened.clone();
         self.opened.open(&desk.raw_path);
+        self.opened.visit(&desk.raw_path);
         if let Some(w) = self.worktrees.iter().find(|w| w.path == desk.raw_path) {
             self.opened.mark_seen(std::slice::from_ref(w));
         }
@@ -1041,6 +1102,7 @@ impl State {
             self.review.set_by(section.group);
             return;
         }
+        self.keep_draft();
         let repo = GitOpener.open(&desk.path);
         self.repo = repo;
         self.repo_path = desk.path.clone();
@@ -1053,6 +1115,8 @@ impl State {
         let held = changes::switch::hold(self);
         self.files = files::Files::unavailable();
         self.answered.clear();
+        // What is still being read is of the old desk.
+        self.latest.clear();
         self.diff_asked = None;
         // The new desk's files land as part of the switch the reader asked
         // for, so they move on screen like a write's do instead of snapping
@@ -1062,7 +1126,7 @@ impl State {
         self.diff_error = None;
         self.operation = None;
         self.operation_rx = None;
-        self.drop_question();
+        self.drop_offer();
         // The stale-list guard names a side of the old desk's list; on the
         // new desk the same relative path is another file, and its first
         // failed read there earns its one refresh like any other.
@@ -1074,8 +1138,7 @@ impl State {
         self.remotes.clear();
         self.desk_pr = None;
         self.stashes.clear();
-        self.summary = TextEdit::new("");
-        self.description = TextEdit::new("");
+        self.take_draft();
         self.history = Default::default();
         self.review = Default::default();
         self.map = Default::default();
@@ -1091,6 +1154,84 @@ impl State {
         self.apply_section(&desk.raw_path);
         self.show(self.screen);
         self.refresh();
+    }
+
+    /// Puts the draft away with the desk it is for, as the window leaves it.
+    fn keep_draft(&mut self) {
+        let draft = (
+            std::mem::replace(&mut self.summary, TextEdit::new("")),
+            std::mem::replace(&mut self.description, TextEdit::new("")),
+        );
+        if self.here_bytes.is_empty() || (draft.0.text.is_empty() && draft.1.text.is_empty()) {
+            return;
+        }
+        self.drafts.insert(self.here_bytes.clone(), draft);
+    }
+
+    /// Takes the draft left on this desk back out.
+    fn take_draft(&mut self) {
+        if let Some((summary, description)) = self.drafts.remove(&self.here_bytes) {
+            self.summary = summary;
+            self.description = description;
+        }
+    }
+
+    /// A window on the repository at `landing`, reading beside this one and
+    /// not shown yet: [`State::become_next`] puts it in this one's place.
+    pub fn beside(&self, landing: crate::repos::Landing) -> State {
+        let mut next = State {
+            project: Some(Project::at(landing.root)),
+            desks_file: Some(landing.desks),
+            desks_first_run: landing.first_run,
+            opened: landing.opened,
+            waker: self.waker.clone(),
+            reads: self.reads.clone(),
+            window_focused: self.window_focused,
+            ..State::new(
+                GitOpener.open(&landing.checkout),
+                landing.checkout,
+                self.host.clone(),
+                self.config_path.clone(),
+                self.limit.clone(),
+            )
+        };
+        let reloads = next.all_reloads();
+        next.reload(reloads);
+        next
+    }
+
+    /// Lands what `self`, not shown yet, has been answered. True once it has
+    /// enough to be shown: every read, or past `late` the worktrees, which
+    /// its saved section is looked up by.
+    pub fn ready(&mut self, late: bool) -> bool {
+        while let Ok(landed) = self.landed_rx.try_recv() {
+            self.take(landed, |_, _| {});
+        }
+        // Its first diff is part of what it shows.
+        if self.answered("files") {
+            self.show_current_file();
+        }
+        self.loading == 0 || (late && !self.hold_loading && self.answered("worktrees"))
+    }
+
+    /// Moves the window onto `next`. What belongs to the window comes along:
+    /// its writes under way, its drafts, its recent repositories. The rest is
+    /// the old repository's, and so is any read of it still to come: the
+    /// channel it would answer on goes too.
+    pub fn become_next(&mut self, mut next: State) {
+        self.remember_section();
+        self.keep_draft();
+        std::mem::swap(&mut self.runner, &mut next.runner);
+        std::mem::swap(&mut self.submitter, &mut next.submitter);
+        next.pending_jobs = self.pending_jobs;
+        next.pending_commit = self.pending_commit.take();
+        next.drafts = std::mem::take(&mut self.drafts);
+        next.repos = std::mem::take(&mut self.repos);
+        std::mem::swap(&mut self.host, &mut next.host);
+        *self = next;
+        self.take_draft();
+        self.apply_section(&self.here_bytes.clone());
+        self.show_current_file();
     }
 
     /// Saves the open-tab state to the repository's desks file, best effort.
@@ -1745,7 +1886,7 @@ fn canonical_path(path: &std::path::Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+pub fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
 }
@@ -1777,7 +1918,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // They move through `Live` offsets, which wake the next frame themselves.
     s.tab_pill.tick(tx.clock());
     s.pills.tick(tx.clock());
-    let mut changed = false;
+    let mut changed = crate::repos::poll(s, tx);
     while let Some(event) = s.runner.try_next() {
         if let JobEvent::Finished {
             name,
@@ -1798,14 +1939,20 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             let landed_ok = outcome.is_ok();
             match outcome {
                 Ok(()) => {
-                    let committed = name == "commit" && s.pending_commit;
-                    if committed {
+                    let committed = (name == "commit")
+                        .then(|| s.pending_commit.take())
+                        .flatten();
+                    let here = committed.as_ref() == Some(&s.here_bytes);
+                    // Staging shows itself: the row moves to its section.
+                    if here {
                         s.summary = TextEdit::new("");
                         s.description = TextEdit::new("");
-                    }
-                    // Staging shows itself: the row moves to its section.
-                    if committed {
                         s.notice = Some(Notice::new("Committed", Kind::Committed));
+                    } else if let Some(desk) = committed {
+                        // The window has moved on, and undoing is of the
+                        // desk it is on.
+                        s.drafts.remove(&desk);
+                        s.say_done("Committed");
                     } else if !name.starts_with("stage ") && !name.starts_with("unstage ") {
                         s.say_done(&done.unwrap_or_else(|| format!("{name} done")));
                     }
@@ -1813,7 +1960,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 Err(error) => s.say_failed(&error),
             }
             if name == "commit" {
-                s.pending_commit = false;
+                s.pending_commit = None;
             }
             s.refresh();
             if landed_ok && let Some(follow) = follow {
@@ -2056,13 +2203,10 @@ mod tests {
             },
         };
         let land = |order: [usize; 5]| {
-            let mut s = State::new(
-                GitOpener.open(std::path::Path::new("/nowhere")),
-                "/r/here".into(),
-                Host::default(),
-                Default::default(),
-                "10".into(),
-            );
+            let mut s = State {
+                repo_path: "/r/here".into(),
+                ..State::nowhere()
+            };
             let reloads = s.all_reloads();
             for i in order {
                 let loaded = answer(&reloads[i]);

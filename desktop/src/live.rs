@@ -65,6 +65,9 @@ impl Live {
 /// Every poll: keeps the watch on this window's checkout, and reads
 /// everything again once a change outside has settled.
 pub fn tick(s: &mut State, tx: &mut Tx) {
+    if s.project.is_none() {
+        return;
+    }
     if let Some(rx) = &s.live.opening
         && let Ok(watch) = rx.try_recv()
     {
