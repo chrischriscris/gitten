@@ -15,6 +15,7 @@ use gitten_app::threads as storage;
 use gitten_core::markdown::{Block, ProseRow};
 use gitten_core::syntax::{Kind, Token};
 use rune::{Span, Transition, rich_shared};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,10 @@ impl From<ProseRow> for MsgRow {
         }
     }
 }
+/// The composer's estimated height, and its row's name in a windowed hunk.
+const COMPOSER_H: f32 = 134.;
+const COMPOSER_ROW: &str = "composer-row";
+
 #[derive(Default)]
 pub(super) struct Discussion {
     pub threads: Vec<Thread>,
@@ -185,61 +190,73 @@ impl Model {
     }
     pub(super) fn notes_height(&self, i: &HunkItem) -> f32 {
         let d = &self.discussion;
-        let width = ((self.width - 200.) / 7.).max(32.) as usize;
         let mut height = if d.selection.as_ref().is_some_and(|a| here(a, i)) {
-            134.
+            COMPOSER_H
         } else {
             0.
         };
-        for (k, t) in self.visible(i) {
-            height += if t.state == Status::Resolved && d.active != Some(k) {
-                48.
-            } else {
-                90. + t
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| match d.parsed.get(&(k, i)) {
-                        // The rendered rows, wrapped at the same rough
-                        // measure, with a fence's well padding on its run.
-                        Some(p) => {
-                            let rows = &p.rows;
-                            let mut h = 34. + 2. * rows.len() as f32;
-                            let mut code = false;
-                            for r in rows.iter() {
-                                match r.block {
-                                    Block::Blank => h += t::MSG_BLANK_H,
-                                    Block::Fence => {
-                                        if !code {
-                                            h += 2. * t::MSG_CODE_PAD_Y;
-                                        }
-                                    }
-                                    Block::Code => {
-                                        code = true;
-                                        h += 17.
-                                            * r.text.chars().count().div_ceil(width).max(1) as f32;
-                                    }
-                                    _ => {
-                                        code = false;
-                                        h += 17.
-                                            * r.text.chars().count().div_ceil(width).max(1) as f32;
-                                    }
-                                }
-                            }
-                            h
-                        }
-                        None => {
-                            34. + 17.
-                                * m.body
-                                    .lines()
-                                    .map(|l| l.chars().count().div_ceil(width).max(1))
-                                    .sum::<usize>() as f32
-                        }
-                    })
-                    .sum::<f32>()
-            }
+        for (k, _) in self.visible(i) {
+            height += self.thread_height(k);
         }
         height
+    }
+
+    /// Characters a thread message wraps at, roughly.
+    pub(super) fn notes_measure(&self) -> usize {
+        ((self.width - 200.) / 7.).max(32.) as usize
+    }
+
+    /// What thread `k`'s card will measure, before it is built.
+    fn thread_height(&self, k: usize) -> f32 {
+        let d = &self.discussion;
+        let Some(t) = d.threads.get(k) else {
+            return 0.;
+        };
+        let width = self.notes_measure();
+        if t.state == Status::Resolved && d.active != Some(k) {
+            48.
+        } else {
+            90. + t
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| match d.parsed.get(&(k, i)) {
+                    // The rendered rows, wrapped at the same rough
+                    // measure, with a fence's well padding on its run.
+                    Some(p) => {
+                        let rows = &p.rows;
+                        let mut h = 34. + 2. * rows.len() as f32;
+                        let mut code = false;
+                        for r in rows.iter() {
+                            match r.block {
+                                Block::Blank => h += t::MSG_BLANK_H,
+                                Block::Fence => {
+                                    if !code {
+                                        h += 2. * t::MSG_CODE_PAD_Y;
+                                    }
+                                }
+                                Block::Code => {
+                                    code = true;
+                                    h += 17. * r.text.chars().count().div_ceil(width).max(1) as f32;
+                                }
+                                _ => {
+                                    code = false;
+                                    h += 17. * r.text.chars().count().div_ceil(width).max(1) as f32;
+                                }
+                            }
+                        }
+                        h
+                    }
+                    None => {
+                        34. + 17.
+                            * m.body
+                                .lines()
+                                .map(|l| l.chars().count().div_ceil(width).max(1))
+                                .sum::<usize>() as f32
+                    }
+                })
+                .sum::<f32>()
+        }
     }
 }
 pub(super) struct Stored {
@@ -492,12 +509,22 @@ pub(super) fn compose(s: &mut State, tx: &mut Tx) {
         end: ns.next_back().unwrap_or(start),
     };
     let id = i.id.clone();
+    // In a windowed hunk the input is not built until its row is near.
+    let windowed = m
+        .painted_at
+        .get(&id)
+        .is_some_and(|&(f, h)| m.painted[f].hunks[h].len() > diff::VIRTUAL_ABOVE);
     m.discussion.peek = Some(id.clone());
     m.shown.insert(id);
     m.discussion.selection = Some(a);
     m.resize();
-    tx.scroll_center_in_instant("review-main", "review-comment");
-    tx.focus("review-comment", true)
+    if windowed {
+        tx.scroll_center_in_instant("review-main", COMPOSER_ROW);
+        tx.focus_when_shown("review-comment", true)
+    } else {
+        tx.scroll_center_in_instant("review-main", "review-comment");
+        tx.focus("review-comment", true)
+    }
 }
 fn submit(s: &mut State, query: bool) {
     let m = &mut s.review;
@@ -941,71 +968,97 @@ fn card(d: &Discussion, k: usize) -> El {
     }
     panel(box_, d.flash.is_some() && d.active == Some(k))
 }
-fn number(r: &diff::Row, side: Face) -> Option<u32> {
-    let old = side == Face::Old;
-    match r {
-        diff::Row::Unified(l) => l.number(old),
-        diff::Row::Split(pair) => if old { &pair.0 } else { &pair.1 }.as_ref()?.number(old),
-    }
+/// What a hunk's lines are built from besides the painted rows: taken once
+/// per card, so a row can be built on its own.
+struct Lines {
+    f: usize,
+    h: usize,
+    rows: usize,
+    /// Threads (`Some`) and the composer (`None`), each with the row it
+    /// comes before, in order.
+    inserts: Vec<(usize, Option<usize>)>,
+    marks: Vec<(Anchor, rune::Color)>,
+    selection: Option<Anchor>,
+    inert: bool,
 }
-pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bool) -> Vec<El> {
-    let Some(&(f, h)) = m.painted_at.get(&item.id) else {
-        return vec![];
-    };
-    let rows = m.painted[f].hunks[h].lines();
-    let d = &m.discussion;
-    let selection = d.selection.as_ref().filter(|a| !inert && here(a, item));
-    let notes: Vec<_> = m.visible(item).collect();
-    let mut inserts: Vec<_> = notes
-        .iter()
-        .map(|(k, t)| (&t.anchor, Some(*k)))
-        .chain(selection.map(|a| (a, None)))
-        .map(|(a, k)| {
-            (
-                rows.iter()
-                    .position(|r| number(r, a.side).is_some_and(|n| n > a.end))
-                    .unwrap_or(rows.len()),
-                k,
-            )
-        })
-        .collect();
-    inserts.sort_by_key(|p| p.0);
-    let mut pending = inserts.into_iter().peekable();
-    let mut out = Vec::with_capacity(rows.len() + notes.len() + 1);
-    // Continuations have no numbers. Insert before the next greater number on the same side.
-    let mut last = [None, None];
-    for idx in 0..=rows.len() {
-        while let Some((_, k)) = pending.next_if(|p| p.0 == idx) {
-            let inserted = match k {
-                Some(k) => card(d, k),
-                None => composer(m, selection.unwrap()),
-            };
-            out.push(if inert { inserted.inert() } else { inserted })
+
+impl Lines {
+    fn len(&self) -> usize {
+        self.rows + self.inserts.len()
+    }
+
+    /// Entry `n` of the card: a row, or what sits between two.
+    fn at(&self, n: usize) -> Result<usize, Option<usize>> {
+        let mut before = 0;
+        for (k, &(row, what)) in self.inserts.iter().enumerate() {
+            match (row + k).cmp(&n) {
+                std::cmp::Ordering::Less => before += 1,
+                std::cmp::Ordering::Equal => return Err(what),
+                std::cmp::Ordering::Greater => break,
+            }
         }
-        let Some(r) = rows.get(idx) else { break };
-        let nums = [number(r, Face::Old), number(r, Face::New)];
-        if nums != [None, None] {
-            last = nums
+        Ok(n - before)
+    }
+
+    fn build(&self, m: &Model, theme: &Theme, n: usize) -> El {
+        match self.at(n) {
+            Ok(row) => self.line(m, theme, row),
+            Err(what) => {
+                let inserted = match (what, &self.selection) {
+                    (Some(k), _) if k < m.discussion.threads.len() => card(&m.discussion, k),
+                    (None, Some(a)) => composer(m, a),
+                    _ => el(),
+                };
+                if self.inert {
+                    inserted.inert()
+                } else {
+                    inserted
+                }
+            }
         }
+    }
+
+    fn height(&self, m: &Model, n: usize) -> Option<f32> {
+        match self.at(n) {
+            Ok(row) => m.painted.get(self.f)?.hunks.get(self.h)?.row_height(row),
+            Err(Some(k)) => Some(m.thread_height(k)),
+            Err(None) => Some(COMPOSER_H),
+        }
+    }
+
+    fn line(&self, m: &Model, theme: &Theme, idx: usize) -> El {
+        let (f, h) = (self.f, self.h);
+        let Some(file) = m.painted.get(f) else {
+            return el();
+        };
+        let Some(hunk) = file.hunks.get(h).filter(|hunk| idx < hunk.len()) else {
+            return el();
+        };
+        let numbers = |i| [hunk.number(i, true), hunk.number(i, false)];
+        let nums = numbers(idx);
+        // Continuations have no numbers: they belong to the line above.
+        let last = (0..=idx)
+            .rev()
+            .map(numbers)
+            .find(|n| *n != [None, None])
+            .unwrap_or_default();
         let hit =
             |a: &Anchor| last[usize::from(a.side == Face::New)].is_some_and(|n| a.contains(n));
-        let selected = selection.is_some_and(hit);
-        let mut line = diff::line(r, theme, selected).hover_group_pointer();
+        let selected = self.selection.as_ref().is_some_and(hit);
+        let r = file.row(h, idx, theme);
+        let mut line = diff::line(&r, theme, selected).hover_group_pointer();
         if let Some(color) = if selected {
             Some(t::selected_bar())
         } else {
-            notes
-                .iter()
-                .find(|(_, t)| hit(&t.anchor))
-                .map(|(_, t)| label(t).1.fg())
+            self.marks.iter().find(|(a, _)| hit(a)).map(|m| m.1)
         } {
             line = line.child(el().absolute(0., 0.).w(3.).h(t::LINE_H).fill(color))
         }
-        if !inert {
+        if !self.inert {
             for (j, n) in nums.into_iter().enumerate() {
                 let Some(n) = n else { continue };
                 let side = if j == 0 { Face::Old } else { Face::New };
-                let x = if j == 1 && matches!(r, diff::Row::Unified(_)) {
+                let x = if j == 1 && matches!(*r, diff::Row::Unified(_)) {
                     44.
                 } else {
                     0.
@@ -1017,14 +1070,13 @@ pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bo
                     .child(ui::words("+", t::ui_strong(), t::accent()).group_opacity(0., 1.))
                     .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
                         let m = &mut s.review;
-                        let rows = m.painted[f].hunks[h].lines();
+                        let hunk = &m.painted[f].hunks[h];
                         let to = idx
                             .saturating_add_signed((e.dy / t::LINE_H).round() as isize)
-                            .min(rows.len() - 1);
-                        let end = rows[..=to]
-                            .iter()
+                            .min(hunk.len() - 1);
+                        let end = (0..=to)
                             .rev()
-                            .find_map(|r| number(r, side))
+                            .find_map(|i| hunk.number(i, side == Face::Old))
                             .unwrap_or(n);
                         let path = m.painted[f].path.clone();
                         let start = m
@@ -1044,16 +1096,83 @@ pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bo
                             tx.focus("review-comment", true)
                         }
                     });
-                line = line.child(if j == 1 && matches!(r, diff::Row::Split(_)) {
+                line = line.child(if j == 1 && matches!(*r, diff::Row::Split(_)) {
                     gutter.absolute_frac(0.5, 0.)
                 } else {
                     gutter.absolute(x, 0.)
                 })
             }
         }
-        out.push(line)
+        line
     }
-    out
+}
+
+/// The hunk's lines with its threads between them: every one of them, or for
+/// a long hunk a list that builds those near the viewport.
+pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bool) -> Vec<El> {
+    let Some(&(f, h)) = m.painted_at.get(&item.id) else {
+        return vec![];
+    };
+    let hunk = &m.painted[f].hunks[h];
+    let rows = hunk.len();
+    let d = &m.discussion;
+    let selection = d.selection.as_ref().filter(|a| !inert && here(a, item));
+    let notes: Vec<_> = m.visible(item).collect();
+    let mut inserts: Vec<_> = notes
+        .iter()
+        .map(|(k, t)| (&t.anchor, Some(*k)))
+        .chain(selection.map(|a| (a, None)))
+        .map(|(a, k)| {
+            let old = a.side == Face::Old;
+            (
+                (0..rows)
+                    .find(|&i| hunk.number(i, old).is_some_and(|n| n > a.end))
+                    .unwrap_or(rows),
+                k,
+            )
+        })
+        .collect();
+    inserts.sort_by_key(|p| p.0);
+    let lines = Lines {
+        f,
+        h,
+        rows,
+        inserts,
+        marks: notes
+            .iter()
+            .map(|(_, t)| (t.anchor.clone(), label(t).1.fg()))
+            .collect(),
+        selection: selection.cloned(),
+        inert,
+    };
+    if rows <= diff::VIRTUAL_ABOVE {
+        return (0..lines.len()).map(|n| lines.build(m, theme, n)).collect();
+    }
+    let mut version = std::hash::DefaultHasher::new();
+    (
+        hunk.version(),
+        hunk.rendering,
+        m.estimates_version,
+        &lines.inserts,
+        (!lines.inserts.is_empty()).then(|| m.notes_measure()),
+    )
+        .hash(&mut version);
+    let count = lines.len();
+    let lines = Rc::new(lines);
+    let (names, heights) = (lines.clone(), lines.clone());
+    vec![diff::windowed(
+        format!("hunk-{}-lines", item.index),
+        count,
+        version.finish(),
+        move |n, emit| match names.at(n) {
+            Ok(row) => diff::numbered("line-", row, emit),
+            // The thread's own key, so a jump reaches it before it is built.
+            Err(Some(k)) => diff::numbered("thread-", k, emit),
+            Err(None) => emit(COMPOSER_ROW),
+        },
+        move |s: &State, n| heights.height(&s.review, n),
+        move |s: &State, n| lines.build(&s.review, &s.host.theme, n),
+    )]
 }
 const FILTERS: [&str; 7] = [
     "Open", "finding", "clarify", "explain", "decision", "You", "Resolved",
@@ -1223,4 +1342,24 @@ pub(super) fn rail(s: &State) -> El {
         )
     }
     panel.child(ui::bar(list.scroll(Default::default()).grow(1.).min_h(0.)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hunks_entries_are_its_rows_with_the_inserts_between() {
+        let lines = Lines {
+            f: 0,
+            h: 0,
+            rows: 3,
+            inserts: vec![(1, Some(0)), (3, None)],
+            marks: Vec::new(),
+            selection: None,
+            inert: false,
+        };
+        let all: Vec<_> = (0..lines.len()).map(|n| lines.at(n)).collect();
+        assert_eq!(all, [Ok(0), Err(Some(0)), Ok(1), Ok(2), Err(None)]);
+    }
 }

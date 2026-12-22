@@ -15,6 +15,7 @@ use gitten_core::commitmsg::Message;
 use gitten_core::refs;
 use gitten_core::theme::Theme;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
+use std::rc::Rc;
 
 use crate::diff;
 use crate::shell;
@@ -23,10 +24,6 @@ use crate::tokens as t;
 use crate::ui::{self, Button, Tone};
 
 pub(crate) mod switch;
-
-/// Lines drawn per file before the rest folds; a diff past this belongs to
-/// the virtualised view, not a card.
-const MAX_LINES: usize = 1500;
 
 /// What the Changes screen keeps between frames. The files list and its
 /// section folds are the shared model's (`gitten_app::panes::files`); this
@@ -610,7 +607,7 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
             t::muted(),
         ));
     }
-    let mut card = ui::card(format!("diff-file-{i}")).child(
+    let card = ui::card(format!("diff-file-{i}")).child(
         ui::card_head()
             .child(ui::path(&file.path))
             .child(ui::spring())
@@ -630,27 +627,61 @@ fn file_card(i: usize, file: &diff::File, theme: &Theme) -> El {
             }))
             .child(stats),
     );
-    let mut drawn = 0;
-    for (h, hunk) in file.hunks.iter().enumerate() {
-        if h > 0 {
-            card = card.child(diff::fold(&hunk.header, theme));
-        }
-        for line in hunk.lines() {
-            if drawn == MAX_LINES {
-                break;
+    // Where each hunk's rows start, its header first for all but the first.
+    let mut total = 0;
+    let starts: Rc<[usize]> = file
+        .hunks
+        .iter()
+        .enumerate()
+        .map(|(h, hunk)| {
+            let start = total;
+            total += hunk.len() + usize::from(h > 0);
+            start
+        })
+        .collect();
+    if total <= diff::VIRTUAL_ABOVE {
+        return card.children((0..total).map(|n| diff_row(file, &starts, theme, n)));
+    }
+    let laid = file.hunks.iter().map(|h| h.version()).max().unwrap_or(0);
+    let rendered = file.hunks.first().is_some_and(|h| h.rendering);
+    let version = laid << 1 | u64::from(rendered);
+    let heights = starts.clone();
+    card.child(diff::windowed(
+        format!("diff-rows-{i}-{}", file.path),
+        total,
+        version,
+        |n, emit| diff::numbered("diff-row-", n, emit),
+        move |s: &State, n| {
+            let file = s.diff.as_ref()?.painted.get(i)?;
+            let (h, row) = row_at(&heights, n);
+            match row {
+                Some(row) => file.hunks.get(h)?.row_height(row),
+                None => Some(t::LINE_H),
             }
-            card = card.child(diff::line(line, theme, false));
-            drawn += 1;
+        },
+        move |s: &State, n| match s.diff.as_ref().and_then(|d| d.painted.get(i)) {
+            Some(file) => diff_row(file, &starts, &s.host.theme, n),
+            None => el(),
+        },
+    ))
+}
+
+/// The hunk row `n` of a file falls in, and its row there; `None` is the
+/// hunk's header.
+fn row_at(starts: &[usize], n: usize) -> (usize, Option<usize>) {
+    let h = starts.partition_point(|&start| start <= n) - 1;
+    (h, (n - starts[h]).checked_sub(usize::from(h > 0)))
+}
+
+fn diff_row(file: &diff::File, starts: &[usize], theme: &Theme, n: usize) -> El {
+    let (h, row) = row_at(starts, n);
+    match row {
+        Some(row) if row < file.hunks[h].len() => {
+            diff::line(&file.row(h, row, theme), theme, false)
         }
+        Some(_) => el(),
+        None => diff::fold(&file.hunks[h].header, theme),
     }
-    let total: usize = file.hunks.iter().map(|h| h.lines().len()).sum();
-    if total > drawn {
-        card = card.child(diff::fold(
-            &format!("⋯ {} more lines", total - drawn),
-            theme,
-        ));
-    }
-    card
 }
 
 // -------------------------------------------------------------- draft rail
@@ -965,4 +996,17 @@ fn commit_draft(s: &mut State) {
         format!("{title}\n\n{body}")
     };
     act::commit_message(s, message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_files_rows_run_through_its_hunk_headers() {
+        // Two rows, then a header and one row.
+        let starts = [0, 2];
+        let all: Vec<_> = (0..4).map(|n| row_at(&starts, n)).collect();
+        assert_eq!(all, [(0, Some(0)), (0, Some(1)), (1, None), (1, Some(0))]);
+    }
 }

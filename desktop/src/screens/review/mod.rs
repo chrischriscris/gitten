@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button, Tone};
 
+mod lay;
 mod notes_ui;
 use notes_ui::painted_lines;
 
@@ -106,6 +108,8 @@ struct Loaded {
     /// The same files through core's syntax and intraline passes, made on
     /// the worker.
     prepared: Prepared,
+    /// Its layout at the pane's width, made there too.
+    laid: diff::Prelaid,
     commits: usize,
 }
 
@@ -156,6 +160,9 @@ pub struct Model {
     /// What the cards draw: the loaded files coloured by the theme, and
     /// where each hunk sits in them.
     width: f32,
+    /// [`Self::width`] as the loader reads it, to lay a diff out before it
+    /// lands. Bits of an `f32`.
+    shared_width: Arc<AtomicU32>,
     painted: Vec<diff::File>,
     painted_at: HashMap<HunkId, (usize, usize)>,
     /// Bumped whenever a card's settled height may have changed (load,
@@ -168,6 +175,16 @@ pub struct Model {
     /// handler reads one top per frame instead of re-deriving every
     /// card's height to find the one at the viewport's top.
     row_tops: RefCell<RowTops>,
+    /// The newest layout among the hunks asked for so far: it moves when a
+    /// width or a wrap change reaches a card's height.
+    laid: Cell<u64>,
+    /// Some shown hunk is still at an old width; [`poll`] asks for another
+    /// frame to lay more.
+    pending: Cell<bool>,
+    /// The cards column's scroll offset and height, which decide what is laid
+    /// first.
+    scroll_y: Cell<f32>,
+    view_h: Cell<f32>,
     /// Bumped only when the selected group's card sequence changes, so
     /// the cards list skips re-deriving its row keys while it stands, and
     /// a mark that leaves the sequence alone (every mark by file) does
@@ -237,7 +254,7 @@ pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
 /// row `i` starts in the cards content, before the pane's top padding.
 #[derive(Default)]
 struct RowTops {
-    version: u64,
+    version: (u64, u64),
     selected: Option<GroupKey>,
     tops: Vec<f32>,
 }
@@ -288,11 +305,11 @@ struct RailCache {
 
 impl Model {
     pub(crate) fn reflow(&mut self, host: &gitten_core::host::Host) {
+        // Widths only: a hunk is laid out when its card is next shown, and
+        // [`Model::lay_shown`] tells whether any height moved.
         for f in &mut self.painted {
-            f.reflow(self.width, host);
+            f.set_width(self.width, host);
         }
-        self.estimates_version = self.estimates_version.wrapping_add(1);
-        self.rows_version = self.rows_version.wrapping_add(1);
     }
     pub(crate) fn invalidate_paint(&mut self) {
         self.rx = None;
@@ -352,7 +369,8 @@ impl Model {
         self.commit_diffs.clear();
         self.painted.clear();
         self.painted_at.clear();
-        self.append_paint(&loaded.files, &loaded.prepared, None, host);
+        self.append_paint(&loaded.files, loaded.prepared, None, host);
+        diff::install(&mut self.painted, loaded.laid);
         if self.fingerprint != loaded.fingerprint {
             self.topic_error = None;
             // A new diff's notes are not yet asked for, and the old
@@ -372,12 +390,12 @@ impl Model {
     fn append_paint(
         &mut self,
         files: &[FileDiff],
-        prepared: &Prepared,
+        prepared: Prepared,
         commit: Option<&str>,
         host: &gitten_core::host::Host,
     ) {
         let base = self.painted.len();
-        self.painted.extend(diff::paint(prepared, host, self.width));
+        self.painted.extend(diff::adopt(prepared, host, self.width));
         for (f, file) in files.iter().enumerate() {
             for (h, hunk) in file.hunks.iter().enumerate() {
                 self.painted_at.insert(
@@ -647,7 +665,7 @@ impl Model {
     fn sync_row_tops(&self) {
         {
             let cache = self.row_tops.borrow();
-            if cache.version == self.estimates_version && cache.selected == self.selected {
+            if cache.version == self.heights_version() && cache.selected == self.selected {
                 return;
             }
         }
@@ -661,7 +679,7 @@ impl Model {
         }
         let mut cache = self.row_tops.borrow_mut();
         *cache = RowTops {
-            version: self.estimates_version,
+            version: self.heights_version(),
             selected: self.selected.clone(),
             tops,
         };
@@ -964,7 +982,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             match batch {
                 Ok(diffs) => {
                     for (commit, prepared) in diffs {
-                        m.append_paint(&commit.files, &prepared, Some(&commit.sha), &s.host);
+                        m.append_paint(&commit.files, prepared, Some(&commit.sha), &s.host);
                         m.commit_diffs.push(commit);
                     }
                 }
@@ -1093,6 +1111,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 .cloned();
             let (tx, rx) = std::sync::mpsc::channel();
             let wake = s.waker.clone();
+            let width = s.review.shared_width.clone();
             let root = s.repo_path.clone();
             let branch_id = match &s.head {
                 Some(HeadState::Detached { commit }) => format!("detached:{commit}").into_bytes(),
@@ -1105,7 +1124,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     .filter(|c| candidates.iter().any(|(b, _)| b == c))
                     .or_else(|| gitten_core::refs::pick_base(&candidates).map(str::to_owned))
                     .unwrap_or_default();
-                let combined = load_review(repo, &host, &overrides, base.clone(), candidates);
+                let combined =
+                    load_review(repo, &host, &overrides, base.clone(), candidates, &width);
                 let count = combined.commits;
                 let stored = notes_ui::load(&root, &branch_id, &base);
                 tx.send((combined, stored)).map_err(|_| "Review closed")?;
@@ -1124,7 +1144,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    changed
+    changed || s.review.wants_frame(s.screen)
 }
 
 fn branch(head: &Option<HeadState>) -> Option<&[u8]> {
@@ -1174,6 +1194,7 @@ fn load_review(
     overrides: &Overrides,
     base: String,
     candidates: Vec<(String, u32)>,
+    width: &AtomicU32,
 ) -> Loaded {
     let diff = Reload::Diff {
         source: DiffSource::Revspec {
@@ -1193,7 +1214,10 @@ fn load_review(
         .find(|(b, _)| b == &base)
         .map_or(0, |(_, n)| *n as usize);
     let prepared = diff::prepare(&files, host);
+    let width = f32::from_bits(width.load(Ordering::Relaxed));
+    let laid = diff::prelay(&prepared, host, width);
     Loaded {
+        laid,
         fingerprint: topics::fingerprint(&files),
         base,
         candidates,
@@ -1528,6 +1552,7 @@ fn begin_mark(s: &mut State, tx: &mut Tx, id: HunkId) {
         return;
     };
     tx.settle();
+    s.review.lay_to_current(&s.host);
     tx.scroll_key_to(format!("hunk-{}", current.1), MAIN_PT);
     if !reduced && current.0 != id {
         place_rise(s, tx, current.0);
@@ -1573,6 +1598,7 @@ fn finalize_leaving(s: &mut State, tx: &mut Tx, rise: bool) -> bool {
             .map(|item| (item.id.clone(), item.index))
     {
         tx.settle();
+        s.review.lay_to_current(&s.host);
         tx.scroll_key_to(format!("hunk-{}", current.1), MAIN_PT);
         if current.0 != leaving.item.id {
             place_rise(s, tx, current.0);
@@ -1582,6 +1608,7 @@ fn finalize_leaving(s: &mut State, tx: &mut Tx, rise: bool) -> bool {
 }
 
 fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
+    s.review.lay_to_current(&s.host);
     let Some(item) = s.review.current_item() else {
         return;
     };
@@ -1647,7 +1674,8 @@ fn left_rail(s: &State) -> El {
         .virtual_rows::<State>(count, 32.0, rail_key, rail_row)
         .virtual_row_estimates(rail_estimate)
         .virtual_row_estimates_version(version)
-        .virtual_rows_version(version);
+        .virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25);
     let viewport = col()
         .w_full()
         .grow(1.0)
@@ -2302,6 +2330,7 @@ fn hint_row(label: &str, keys: &[String]) -> El {
 /// it only re-points the selection (and, in the rail, reveals the
 /// selected row if it has scrolled out of view there).
 fn cards_scrolled(s: &mut State, pos: ScrollPos, tx: &mut Tx) {
+    s.review.scroll_y.set(pos.offset[1]);
     if !matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
         tx.live_only();
         return;
@@ -2342,9 +2371,11 @@ fn main_pane(s: &State) -> El {
         .key("review-main")
         .on_layout(|s: &mut State, r| {
             let m = &mut s.review;
+            m.view_h.set(r[3]);
             let width = r[2] - t::DIFF_INSET;
             if m.width != width {
                 m.width = width;
+                m.shared_width.store(width.to_bits(), Ordering::Relaxed);
                 m.reflow(&s.host);
             }
         })
@@ -2353,6 +2384,9 @@ fn main_pane(s: &State) -> El {
         .h_full()
         .px(20.0)
         .py(MAIN_PT);
+    // Only laying cards out can leave some behind: with none shown, asking
+    // for frames would never end.
+    m.pending.set(false);
     if !m.loaded || (m.by == By::Commit && m.commit_rx.is_some()) {
         main = main
             .items_center()
@@ -2368,10 +2402,11 @@ fn main_pane(s: &State) -> El {
                 format!("no changes against {}", m.base_name())
             }));
     } else if let Some(group) = m.group() {
+        m.lay_shown(&s.host);
         // One extra row while a marked card slides away: the snapshot
         // holds its old place (see `card_row`).
         let count = group.items.len() + usize::from(m.leaving_here().is_some());
-        let version = m.estimates_version;
+        let version = m.heights_version();
         let rows_version = m.rows_version;
         // One virtual row per item of the current group: only the cards near
         // the viewport are built, laid out and shaped, however many hunks the
@@ -2384,7 +2419,8 @@ fn main_pane(s: &State) -> El {
             .virtual_rows::<State>(count, 180.0, card_key, card_row)
             .virtual_row_estimates(card_estimate)
             .virtual_row_estimates_version(version)
-            .virtual_rows_version(rows_version);
+            .virtual_rows_version(rows_version)
+            .virtual_overscan(0.5, 0.25);
         main = main.child(list);
     }
     ui::bar(
