@@ -42,6 +42,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(picker);
         }
     }
+    if crate::palette::is_open(s) {
+        root = root
+            .child(crate::palette::backdrop())
+            .child(crate::palette::overlay(s));
+    }
     if s.screen == Screen::Review {
         root = screens::review::base_overlay(root, &s.review);
     }

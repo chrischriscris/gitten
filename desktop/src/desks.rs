@@ -13,6 +13,12 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == crate::state::Screen::Map && ev.is_command('f') {
         return crate::screens::map::search_key(s, ev, tx);
     }
+    if ev.is_command('k')
+        || crate::keys::command(s, gitten_core::command::GLOBAL, ev) == Some("commands.palette")
+    {
+        crate::palette::toggle(s, tx);
+        return true;
+    }
     if s.screen == crate::state::Screen::Changes && ev.key == Key::Enter && ev.mods.cmd {
         crate::screens::changes::commit_draft(s, tx);
         return true;

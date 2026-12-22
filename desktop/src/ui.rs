@@ -503,7 +503,7 @@ pub fn toggle(key: &str, label: &str, on: bool) -> El {
 /// The title bar's command bar: `Go to…` with its keycap, at tab height.
 /// A field to look into, not a button to press: an inset well on the title
 /// bar, its line brightening on hover, the label quiet like a placeholder.
-/// Nothing is wired to its press yet; it is the palette's placeholder.
+/// Pressing it opens the palette ([`crate::palette`]), which hangs from it.
 pub fn goto_field() -> El {
     row()
         .key("goto")
@@ -526,6 +526,7 @@ pub fn goto_field() -> El {
         .child(words("Go to…", t::ui(), t::idle()))
         .child(spring())
         .child(kbd("⌘K"))
+        .on_press(|s: &mut State, tx: &mut Tx| crate::palette::toggle(s, tx))
 }
 
 /// A segmented control: the view switch, a filter, a group-by. `pick` runs

@@ -145,6 +145,7 @@ pub enum Popover {
     Push,
     Sync,
     Desks,
+    Palette,
 }
 
 /// The sides a failed read can mean the file list is stale: the rows of
@@ -345,6 +346,7 @@ pub struct State {
     pub description: TextEdit,
 
     pub popover: Option<Popover>,
+    pub palette: crate::palette::Model,
 
     /// Each screen's own state, owned by its module: a screen adds what it
     /// needs to its `Model`, never a field here.
@@ -575,6 +577,7 @@ impl State {
             summary: TextEdit::new(""),
             description: TextEdit::new(""),
             popover: None,
+            palette: Default::default(),
             history: Default::default(),
             review: Default::default(),
             map: Default::default(),

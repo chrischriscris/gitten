@@ -117,6 +117,8 @@ task; match them.
   a button that says the verb. Never answer a click with "press again".
 - **Notices** (`notice.rs`): what finished leaves by itself, a failure and a
   question stay until answered. Staging says nothing, since the row moves.
+- **Go to** (`palette.rs`, ⌘K): screens, worktrees, files, branches, commits
+  and commands. A command listed there is a name in `COMMANDS`, nothing else.
 - **Outside changes** (`live.rs`): the checkout is watched, and read again once
   a burst settles. `State::refresh` is the read, and `s.refreshes` is how a
   screen with data of its own knows to follow.

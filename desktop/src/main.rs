@@ -13,6 +13,7 @@ mod diff;
 mod keys;
 mod live;
 mod notice;
+mod palette;
 mod pill;
 mod screens;
 mod session;

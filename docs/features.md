@@ -17,7 +17,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
-| `commands.palette` | `global: ctrl-k` |  | — | — | — | list every command, by mouse or by key |
+| `commands.palette` | `global: ctrl-k` |  | [desks.rs](../desktop/src/desks.rs) | — | — | list every command, by mouse or by key |
 
 ## desks
 
@@ -211,7 +211,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `files.resolve-theirs` | `files: t` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved, taking the other side's version |
 | `files.resolve-both` | `files: b` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with both versions, this side first |
 | `files.resolve-keep` | `files: k` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | record the selected conflict as resolved with the file as it stands |
-| `files.stash` | `files: s` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
+| `files.stash` | `files: s` | yes | [palette.rs](../desktop/src/palette.rs) | [main.rs](../tui/src/main.rs) | [lib.rs](../web/src/lib.rs) | park the working tree's changes on the stash stack |
 | `files.stash-menu` | `files: S` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | choose which part of the working tree to park |
 | `files.stash-named` | `stash: m` | yes | — | [main.rs](../tui/src/main.rs) | — | park the working tree's changes under a message you type |
 | `files.stash-staged` | `stash: s` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | park what the index holds, leaving the unstaged work standing |
@@ -231,8 +231,8 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | command | keys | writes | desktop | tui | web | does |
 |---|---|---|---|---|---|---|
 | `operation.abort` | `commits: m` | yes | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | give up whichever operation is standing — merge, rebase, cherry-pick or revert — and put everything back where it started |
-| `operation.continue` | `commits: M` | yes | [shell.rs](../desktop/src/shell.rs) | [main.rs](../tui/src/main.rs) | — | carry on whichever operation is standing once its conflicts are resolved |
-| `operation.skip` | `commits: S` | yes | [shell.rs](../desktop/src/shell.rs) | [main.rs](../tui/src/main.rs) | — | step over the commit the rebase stopped on — its changes leave the branch |
+| `operation.continue` | `commits: M` | yes | [palette.rs](../desktop/src/palette.rs) | [main.rs](../tui/src/main.rs) | — | carry on whichever operation is standing once its conflicts are resolved |
+| `operation.skip` | `commits: S` | yes | [palette.rs](../desktop/src/palette.rs) | [main.rs](../tui/src/main.rs) | — | step over the commit the rebase stopped on — its changes leave the branch |
 
 ## branches
 
