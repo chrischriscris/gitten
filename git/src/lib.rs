@@ -1855,40 +1855,44 @@ pub struct WatchTargets {
 ///
 /// `rev-parse` follows the indirections itself, so a `.git` *file* — a
 /// submodule's, a linked worktree's — is resolved rather than parsed here.
-/// `--show-toplevel` is asked in its own process because it refuses on a
-/// bare repository, and a bare repository still has state worth watching.
+/// One process, which matters because a window asks before it can draw. A bare
+/// repository refuses `--show-toplevel` and the rest of the question with it, and
+/// still has state worth watching, so it is asked again without.
 pub fn watch_targets(root: &Path) -> Option<WatchTargets> {
-    let layout = run(
-        root,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--absolute-git-dir",
-            "--git-common-dir",
-        ],
-    )
-    .ok()?;
+    const LAYOUT: [&str; 5] = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--absolute-git-dir",
+        "--git-common-dir",
+        "--show-toplevel",
+    ];
+    let layout = run(root, &LAYOUT)
+        .or_else(|_| run(root, &LAYOUT[..4]))
+        .ok()?;
     let mut lines = layout
         .split(|b| *b == b'\n')
         .map(trimmed)
         .filter(|l| !l.is_empty());
     let gitdir = join_raw(root, lines.next()?);
     let commondir = join_raw(root, lines.next()?);
-    let worktree = run(
-        root,
-        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-    )
-    .ok()
-    .and_then(|raw| {
-        let at = trimmed(raw.as_slice());
-        (!at.is_empty()).then(|| join_raw(root, at))
-    });
+    let worktree = lines.next().map(|at| join_raw(root, at));
     Some(WatchTargets {
         worktree,
         gitdir,
         commondir,
     })
 }
+
+/// The state files whose existence says an operation is standing.
+const STATE_FILES: [&str; 7] = [
+    "rebase-merge",
+    "rebase-apply",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "sequencer",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+];
 
 /// The shipped implementation: the `git` binary.
 ///
@@ -1917,8 +1921,8 @@ struct Binary {
     /// on every call, below. Resolving both together meant a process spawn to
     /// re-learn something that could not have changed.
     ///
-    /// A `Mutex<Vec<..>>` and not a map: the whole domain is four static names,
-    /// so a linear scan of at most four entries is cheaper than hashing one.
+    /// A `Mutex<Vec<..>>` and not a map: the whole domain is a handful of static
+    /// names, so a linear scan is cheaper than hashing one.
     state_paths: std::sync::Mutex<Vec<(String, Option<PathBuf>)>>,
     /// The ref listing one read is running *right now*, so the read beside it
     /// joins rather than spawns a second identical process.
@@ -4284,6 +4288,10 @@ impl Binary {
 
     /// Where git would keep the state file called `name`, resolved once per
     /// handle and remembered. `None` when this repository cannot answer.
+    ///
+    /// The first question asks for every [`STATE_FILES`] name with it. Whether
+    /// anything is standing takes six of them, and a process each, one after
+    /// another, was most of what that question cost.
     fn git_state_path(&self, name: &str) -> Option<PathBuf> {
         let mut memo = self
             .state_paths
@@ -4293,23 +4301,44 @@ impl Binary {
             return at.clone();
         }
 
-        let at = run(&self.root, &["rev-parse", "--git-path", name])
-            .ok()
-            .and_then(|raw| {
-                let shown = trimmed(&raw);
-                if shown.is_empty() {
-                    return None;
+        if STATE_FILES.contains(&name) {
+            // All or nothing: a path with a newline in it makes the lines
+            // ambiguous, and then each name is asked for by itself.
+            if let Some(paths) = self.resolve_git_paths(&STATE_FILES) {
+                for (key, at) in STATE_FILES.iter().zip(paths) {
+                    if !memo.iter().any(|(known, _)| known == key) {
+                        memo.push((key.to_string(), Some(at)));
+                    }
                 }
-                use std::os::unix::ffi::OsStrExt;
-                let at = Path::new(std::ffi::OsStr::from_bytes(shown));
-                Some(match at.is_absolute() {
-                    true => at.to_path_buf(),
-                    // Relative answers are relative to where git was pointed.
-                    false => self.root.join(at),
-                })
-            });
+                if let Some((_, at)) = memo.iter().find(|(key, _)| key == name) {
+                    return at.clone();
+                }
+            }
+        }
+        let at = self
+            .resolve_git_paths(&[name])
+            .and_then(|paths| paths.into_iter().next());
         memo.push((name.to_string(), at.clone()));
         at
+    }
+
+    /// `rev-parse --git-path` for each of `names`, in one process. `None` unless
+    /// git answered every one of them on a line of its own.
+    fn resolve_git_paths(&self, names: &[&str]) -> Option<Vec<PathBuf>> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut args = vec!["rev-parse"];
+        for name in names {
+            args.extend(["--git-path", name]);
+        }
+        let raw = run(&self.root, &args).ok()?;
+        let paths: Vec<PathBuf> = trimmed(&raw)
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            // A relative answer is relative to where git was pointed, and an
+            // absolute one replaces the root it is joined to.
+            .map(|line| self.root.join(std::ffi::OsStr::from_bytes(line)))
+            .collect();
+        (paths.len() == names.len()).then_some(paths)
     }
 
     /// Whether one of git's sequencing state directories exists —
@@ -13508,6 +13537,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn one_question_resolves_every_state_file_where_git_would_put_it() {
+        let r = Scratch::new("state-path-batch");
+        let g = binary_for(&r.0);
+        assert!(!g.git_state_exists("rebase-merge"));
+        {
+            let memo = g.state_paths.lock().unwrap();
+            let names: Vec<&str> = memo.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, STATE_FILES, "one process answers for all of them");
+        }
+        for name in STATE_FILES {
+            let alone = run(&r.0, &["rev-parse", "--git-path", name]).expect("git answers");
+            assert_eq!(
+                g.git_state_path(name),
+                Some(r.0.join(lossy(trimmed(&alone)))),
+                "{name}"
+            );
+        }
     }
 
     #[test]

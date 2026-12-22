@@ -80,11 +80,16 @@ pub fn baseline(worktrees: &[Worktree], opened: &Opened) -> Vec<Entry> {
 /// against trunk for ahead/age/contained, and each worktree's status for its
 /// changed-file count. Runs on a worker thread; a failed per-worktree status
 /// leaves that row's dirty count unknown rather than dropping it.
+///
+/// So does the row of `here`, the caller's own checkout: its files are already
+/// being listed, and a second `git status` of a large tree is the slowest thing
+/// a window does as it opens.
 pub fn survey(
     repo: &dyn Repo,
     worktrees: &[Worktree],
     trunk: Option<&str>,
     opened: &Opened,
+    here: &[u8],
 ) -> Vec<Entry> {
     let activity = match trunk {
         Some(base) => repo.branch_activity(base.as_bytes()).unwrap_or_default(),
@@ -109,11 +114,9 @@ pub fn survey(
         // measured against, so it sorts by age like any other row.
         let is_trunk = trunk.is_some_and(|t| t.as_bytes() == w.branch.as_deref().unwrap_or(b""));
         let contained = w.branch.is_some() && !is_trunk && ahead == Some(0);
-        let path = path_from_bytes(&w.path);
-        let dirty = GitOpener
-            .open(&path)
-            .status()
-            .ok()
+        let dirty = (w.path != here)
+            .then(|| GitOpener.open(&path_from_bytes(&w.path)).status().ok())
+            .flatten()
             .map(|status| changed_files(&status));
         Entry {
             path: w.path.clone(),
