@@ -33,10 +33,10 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌘B / ⌥⌘B go to whichever screen is showing: each answers the
     // shared sidebar/inspector names through its own panes, and a side
     // a screen has no pane on answers false.
-    if let Some(name) = crate::ui::pane_chord(ev, tx) {
-        if let Some(panes_of) = panes_of(s) {
-            return panes_of(s).toggle(name);
-        }
+    if let Some(name) = crate::ui::pane_chord(ev, tx)
+        && let Some(panes_of) = panes_of(s)
+    {
+        return panes_of(s).toggle(name);
     }
     if ev.mods.shift && ev.is_command('p') {
         use crate::screens::preview;

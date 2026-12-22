@@ -20,6 +20,9 @@ One definition of clean, enforced twice so local and CI cannot disagree:
 - **`.githooks/pre-commit`**, wired with `git config core.hooksPath .githooks`
   (once per clone). Warm cache this costs about a second; a commit that would
   fail CI fails before it exists. `--no-verify` is the deliberate way through.
+  The window (`desktop/`) is its own workspace, so since December 2026 the hook
+  runs CI's three `desktop` lint commands too, when the commit touches it or a
+  crate it uses by path.
 - **CI's `lint` job**, which replaces the plain `cargo check` job from 0024:
   clippy type-checks everything check did, so the Linux canary loses nothing
   and the workspace still compiles on Linux exactly as often. Still two jobs.

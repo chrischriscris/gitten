@@ -1,6 +1,6 @@
 #!/bin/sh
 # Formatting and lints gate the commit, not CI. A red ✗ ten minutes after
-# pushing is a commit that already happened; this is the same two commands CI
+# pushing is a commit that already happened; these are the same commands CI
 # runs, evaluated while the change is still yours to fix.
 #
 # Wired once per clone:
@@ -15,3 +15,14 @@ cd "$(git rev-parse --show-toplevel)"
 tools/lint.sh
 cargo fmt --check
 cargo clippy -q --workspace --all-targets -- -D warnings
+
+# The window is its own workspace, so nothing above sees it. Only when the
+# commit can change its answer: its own files, or a crate it uses by path. Both
+# feature sets, as in CI: the dev and the shipping build compile different code.
+if [ -f desktop/Cargo.toml ] \
+  && ! git diff --cached --quiet -- desktop core git app; then
+  cd desktop
+  cargo fmt --check
+  cargo clippy -q --locked --all-targets -- -D warnings
+  cargo clippy -q --locked --all-targets --no-default-features -- -D warnings
+fi
