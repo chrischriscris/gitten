@@ -450,6 +450,11 @@ fn lower(facts: El, action: El, command: El) -> El {
 
 fn push_preview(s: &State) -> El {
     let root = shell(Kind::Push, "push-preview", "push");
+    if !s.answered("branches") {
+        return root
+            .child(title_row("Push", None))
+            .child(ui::muted("loading").mt(10.0));
+    }
     let head = s.head_branch();
     let branch = head
         .map(|b| b.display().into_owned())
@@ -551,6 +556,11 @@ fn push_preview(s: &State) -> El {
 
 fn pull_preview(s: &State) -> El {
     let mut root = shell(Kind::Pull, "pull-preview", "pull");
+    if !s.answered("branches") {
+        return root
+            .child(title_row("Pull", None))
+            .child(ui::muted("loading").mt(10.0));
+    }
     let upstream = s.head_branch().and_then(|b| b.upstream.as_ref());
     let plan = sync::pull_plan(upstream);
     let command_text = plan.command();

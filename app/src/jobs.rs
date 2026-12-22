@@ -96,6 +96,8 @@ pub enum Event {
     },
 }
 
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// One FIFO worker and the sole receiver for its events.
 pub struct Runner {
     commands: Arc<Mutex<Option<Sender<Message>>>>,
@@ -104,11 +106,21 @@ pub struct Runner {
 
 impl Runner {
     pub fn new() -> Self {
+        Self::start(None)
+    }
+
+    /// A runner that calls `wake` from its worker after each event it sends,
+    /// for a client whose loop sleeps until it is told to look.
+    pub fn with_wake(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::start(Some(wake))
+    }
+
+    fn start(wake: Option<Wake>) -> Self {
         let (commands, work) = mpsc::channel();
         let (reports, events) = mpsc::channel();
         std::thread::Builder::new()
             .name("gitten-jobs".into())
-            .spawn(move || worker(work, reports))
+            .spawn(move || worker(work, reports, wake))
             .expect("failed to start job worker");
         Self {
             commands: Arc::new(Mutex::new(Some(commands))),
@@ -143,18 +155,25 @@ impl Drop for Runner {
     }
 }
 
-fn worker(commands: Receiver<Message>, events: Sender<Event>) {
+fn worker(commands: Receiver<Message>, events: Sender<Event>, wake: Option<Wake>) {
+    // Sent first: a woken client must find the event waiting.
+    let report = |event| {
+        let _ = events.send(event);
+        if let Some(wake) = &wake {
+            wake();
+        }
+    };
     while let Ok(message) = commands.recv() {
         let Message::Run(job) = message else { break };
         let name = job.name().to_string();
         let done = job.confirmation();
-        let _ = events.send(Event::Started { name: name.clone() });
+        report(Event::Started { name: name.clone() });
         let outcome = match catch_unwind(AssertUnwindSafe(|| job.run())) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(error),
             Err(payload) => Err(format!("job panicked: {}", panic_text(&payload))),
         };
-        let _ = events.send(Event::Finished {
+        report(Event::Finished {
             name,
             outcome,
             done,
@@ -356,6 +375,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_wake_follows_each_event_into_the_queue() {
+        let (woke, wakes) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let gone = Mutex::new(gone);
+        // The worker is held inside the wake, so an event not yet sent by
+        // then cannot arrive in time to be received.
+        let runner = Runner::with_wake(Arc::new(move || {
+            woke.send(()).unwrap();
+            let _ = gone.lock().unwrap().recv();
+        }));
+        assert!(runner
+            .submitter()
+            .submit(Box::new(Fake {
+                name: "one",
+                result: Ok(()),
+                ran: Default::default(),
+            }))
+            .is_ok());
+        let wait = Duration::from_secs(2);
+        wakes.recv_timeout(wait).unwrap();
+        assert!(matches!(runner.try_next(), Some(Event::Started { .. })));
+        go.send(()).unwrap();
+        wakes.recv_timeout(wait).unwrap();
+        assert!(matches!(runner.try_next(), Some(Event::Finished { .. })));
+        go.send(()).unwrap();
     }
 
     #[test]

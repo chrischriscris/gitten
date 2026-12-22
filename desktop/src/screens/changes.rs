@@ -729,10 +729,13 @@ fn draft_rail(s: &State) -> El {
     // flight — a control that cannot act says so rather than waiting
     // silently for a click.
     let busy = s.changes.commit_rx.is_some();
+    let listed = s.answered("files");
     let gen_why = if busy {
         Some("Generating…")
     } else if s.host.commit_generate.is_empty() {
         Some("No commit command in gitten.toml")
+    } else if !listed {
+        Some("loading")
     } else if staged == 0 {
         Some("Nothing staged")
     } else {
@@ -780,7 +783,11 @@ fn draft_rail(s: &State) -> El {
                 .pl(18.0)
                 .items_center()
                 .child(ui::chip(
-                    format!("{} staged", ui::count(staged, "hunk")),
+                    if listed {
+                        format!("{} staged", ui::count(staged, "hunk"))
+                    } else {
+                        "loading".to_string()
+                    },
                     false,
                 ))
                 .children(busy.then(|| ui::words("✦ generating", t::caption(), t::ai()).ml(6.0))),
@@ -914,7 +921,7 @@ fn draft_rail(s: &State) -> El {
 /// agreed to replace) apart from typing done while it was in flight
 /// (which it must not).
 fn start_generate(s: &mut State) {
-    if s.changes.commit_rx.is_some() {
+    if s.changes.commit_rx.is_some() || !s.answered("files") {
         return;
     }
     if s.host.commit_generate.is_empty() {

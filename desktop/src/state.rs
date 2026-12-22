@@ -6,9 +6,12 @@
 //! as they land. Writes go through the shared job queue (`app::jobs`), and
 //! every finished write asks for the reloads that could have gone stale.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use gitten_app::act::SelectedCommit;
 use gitten_app::cli::{Source, View};
@@ -19,7 +22,6 @@ use gitten_app::verbs::Write;
 use gitten_app::{Exit, GitOpener, Opener, Startup};
 use gitten_core::clipboard::CherryClipboard;
 use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened};
-use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
 use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, Target};
 use gitten_core::source::DiffSource;
@@ -30,6 +32,10 @@ use rune::{TextEdit, Tx, Waker};
 
 use crate::screens::changes;
 use crate::screens::history::Graph;
+
+/// How long the window waits for its first reads before opening without the
+/// slow ones.
+const FIRST_FRAME_WAIT: Duration = Duration::from_millis(120);
 
 /// The screens of the design. Changes, Review and History are views of the
 /// current desk (the segmented control in the strip); Map and Operations
@@ -372,15 +378,24 @@ pub struct State {
     wave: u64,
     latest: std::collections::HashMap<&'static str, u64>,
     pub loading: usize,
+    /// The reads this desk has had an answer to, good or bad. Until then a
+    /// screen says `loading`, not that there is nothing.
+    answered: HashSet<&'static str>,
+    /// The diff last asked for. While none is shown, an unrelated answer
+    /// must not ask for the same one again: that would drop the read under
+    /// way, and never stop retrying one that fails.
+    diff_asked: Option<DiffSource>,
     /// A write the reader asked for finished, so the files it moved should
     /// move on screen too. Rune applies a commit nothing in the window caused
     /// at once; this is what says the next files answer was caused.
     animate_files: bool,
     landed_tx: Sender<Landed>,
     landed_rx: Receiver<Landed>,
-    pub(crate) waker: Option<Waker>,
+    /// Filled by [`setup`]. A slot, so a read started before it can still
+    /// wake the loop when it lands.
+    pub(crate) waker: Arc<OnceLock<Waker>>,
     /// Background reads started and not yet answered, for `hold_loading`.
-    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
     /// `GITTEN_HOLD_LOADING`: a headless run gives its reads wall time.
     hold_loading: bool,
 }
@@ -432,9 +447,9 @@ impl Args {
 }
 
 impl State {
-    /// Opens the repository and reads everything the first frame draws. The
-    /// one synchronous read: after this, every load goes through
-    /// [`State::reload`].
+    /// Opens the repository and starts reading it. Waits for the reads only
+    /// as long as [`State::first_wave`] allows; the rest land through
+    /// [`poll`].
     pub fn open(args: Args) -> Result<State, Exit> {
         let startup = Startup::new("gitten-desktop", View::Commits)
             .theme("studio")
@@ -457,26 +472,57 @@ impl State {
         let repo = configured
             .repo
             .ok_or_else(|| Exit::Failed("gitten-desktop: not a git repository\n".into()))?;
-        let runner = Runner::new();
-        let submitter = runner.submitter();
-        let (landed_tx, landed_rx) = channel();
         let desks_file = gitten_app::desks::file(&path);
         let (opened, desks_first_run) = match &desks_file {
             Some(file) => gitten_app::desks::load(file),
             None => (Opened::default(), true),
         };
         let mut state = State {
+            desks_file,
+            desks_first_run,
+            opened,
+            screen: args.screen,
+            ..State::new(repo, path, host, config_path, limit)
+        };
+        state.first_wave();
+        state.show_current_file();
+        // A launch with no `--screen` opens where the here desk was left,
+        // its section remembered in the desks file like its tab.
+        if !args.screen_explicit {
+            state.apply_section(&state.here_bytes.clone());
+        }
+        Ok(state)
+    }
+
+    /// A window that has read nothing yet.
+    fn new(
+        repo: Handle,
+        repo_path: PathBuf,
+        host: Host,
+        config_path: PathBuf,
+        limit: String,
+    ) -> State {
+        let waker: Arc<OnceLock<Waker>> = Default::default();
+        let slot = waker.clone();
+        let runner = Runner::with_wake(Arc::new(move || {
+            if let Some(wake) = slot.get() {
+                wake();
+            }
+        }));
+        let submitter = runner.submitter();
+        let (landed_tx, landed_rx) = channel();
+        State {
             repo,
-            repo_path: path,
+            repo_path,
             host,
             config_path,
             limit,
-            screen: args.screen,
+            screen: Screen::Changes,
             desks: Vec::new(),
             worktrees: Vec::new(),
             here_bytes: Vec::new(),
-            opened,
-            desks_file,
+            opened: Opened::default(),
+            desks_file: None,
             desk_entries: Vec::new(),
             desks_filter: TextEdit::new(""),
             desks_selected: 0,
@@ -496,7 +542,7 @@ impl State {
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
-            desks_first_run,
+            desks_first_run: true,
             window_focused: true,
             files: files::Files::unavailable(),
             branches: branches::Branches::from_rows(Vec::new()),
@@ -532,25 +578,61 @@ impl State {
             wave: 0,
             latest: Default::default(),
             loading: 0,
+            answered: Default::default(),
+            diff_asked: None,
             animate_files: false,
             landed_tx,
             landed_rx,
-            waker: None,
+            waker,
             reads: Default::default(),
             hold_loading: gitten_app::env::hold_loading(),
-        };
-        for reload in state.all_reloads() {
-            let answer = refresh::load(&reload, &*state.repo, &state.host, &Overrides::default());
-            let ready = ready(&answer, &state.host);
-            state.land(reload, answer, ready);
         }
-        state.show_current_file();
-        // A launch with no `--screen` opens where the here desk was left,
-        // its section remembered in the desks file like its tab.
-        if !args.screen_explicit {
-            state.apply_section(&state.here_bytes.clone());
+    }
+
+    /// Reads everything, and lands what arrives before the window opens: all
+    /// of it, or what [`FIRST_FRAME_WAIT`] allows. The worktrees are waited
+    /// for however long they take, since the saved section is looked up by
+    /// this checkout's path. A held run waits for the lot.
+    fn first_wave(&mut self) {
+        let cap = (!self.hold_loading).then(|| Instant::now() + FIRST_FRAME_WAIT);
+        let reloads = self.all_reloads();
+        self.reload(reloads);
+        while self.loading > 0 {
+            let landed = match cap {
+                Some(cap) if self.answered("worktrees") => self
+                    .landed_rx
+                    .recv_timeout(cap.saturating_duration_since(Instant::now()))
+                    .ok(),
+                _ => self.landed_rx.recv().ok(),
+            };
+            let Some(landed) = landed else {
+                break;
+            };
+            self.take(landed, |_, _| {});
         }
-        Ok(state)
+    }
+
+    /// Takes one worker's answer: counts it off, and lands it unless a newer
+    /// wave has asked for the same read, calling `before` first. True when it
+    /// landed.
+    fn take(
+        &mut self,
+        (wave, reload, answer, ready): Landed,
+        before: impl FnOnce(&mut State, &Reload),
+    ) -> bool {
+        self.loading = self.loading.saturating_sub(1);
+        if self.latest.get(slot(&reload)) != Some(&wave) {
+            return false;
+        }
+        before(self, &reload);
+        self.land(reload, answer, ready);
+        true
+    }
+
+    /// Whether `read` (`"files"`, `"branches"`, `"commits"`…) has answered on
+    /// this desk.
+    pub fn answered(&self, read: &str) -> bool {
+        self.answered.contains(read)
     }
 
     /// Remembers where this desk is: its view (when the showing screen is
@@ -603,8 +685,9 @@ impl State {
         ]
     }
 
-    /// Starts a wave: `reloads` run on a worker thread, and their answers
-    /// land through [`poll`]. A newer wave makes every older answer stale.
+    /// Starts a wave: `reloads` run side by side, a thread each, and their
+    /// answers land through [`poll`] in whatever order they finish. A newer
+    /// wave makes every older answer stale.
     pub fn reload(&mut self, reloads: Vec<Reload>) {
         self.wave += 1;
         let wave = self.wave;
@@ -612,25 +695,31 @@ impl State {
             self.latest.insert(slot(reload), wave);
         }
         self.loading += reloads.len();
-        let repo = self.repo.clone();
-        let host = self.host.clone();
-        let overrides = self.changes.overrides.clone();
-        let tx = self.landed_tx.clone();
-        let waker = self.waker.clone();
-        let reads = InFlight::new(&self.reads);
-        std::thread::spawn(move || {
-            let _reads = reads;
-            for reload in reloads {
-                let answer = refresh::load(&reload, &*repo, &host, &overrides);
-                let ready = ready(&answer, &host);
-                if tx.send((wave, reload, answer, ready)).is_err() {
-                    return;
-                }
-                if let Some(wake) = &waker {
+        let host = Arc::new(self.host.clone());
+        for reload in reloads {
+            let repo = self.repo.clone();
+            let host = host.clone();
+            let overrides = self.changes.overrides.clone();
+            let tx = self.landed_tx.clone();
+            let waker = self.waker.clone();
+            let reads = InFlight::new(&self.reads);
+            std::thread::spawn(move || {
+                let _reads = reads;
+                // A read that panics still answers, or the window would wait
+                // for it for good.
+                let (answer, ready) = catch_unwind(AssertUnwindSafe(|| {
+                    let answer = refresh::load(&reload, &*repo, &host, &overrides);
+                    let ready = ready(&answer, &host);
+                    (answer, ready)
+                }))
+                .unwrap_or_else(|_| (Err("a read failed".into()), Ready::Nothing));
+                if tx.send((wave, reload, answer, ready)).is_ok()
+                    && let Some(wake) = waker.get()
+                {
                     wake();
                 }
-            }
-        });
+            });
+        }
     }
 
     /// Runs `read` against this repository on a worker thread. The answer
@@ -648,7 +737,7 @@ impl State {
         std::thread::spawn(move || {
             let _reads = reads;
             let _ = tx.send(read(&*repo));
-            if let Some(wake) = waker {
+            if let Some(wake) = waker.get() {
                 wake();
             }
         });
@@ -657,6 +746,16 @@ impl State {
 
     /// Folds one answer into the models.
     fn land(&mut self, reload: Reload, answer: Result<Reloaded, String>, ready: Ready) {
+        self.answered.insert(slot(&reload));
+        let branches = matches!(reload, Reload::Branches);
+        self.land_answer(reload, answer, ready);
+        // A survey asked for early waits for the trunk it measures against.
+        if branches && self.desk_survey_pending && self.waker.get().is_some() {
+            self.start_desk_survey();
+        }
+    }
+
+    fn land_answer(&mut self, reload: Reload, answer: Result<Reloaded, String>, ready: Ready) {
         let loaded = match answer {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -675,7 +774,13 @@ impl State {
             }
         };
         match loaded {
-            Reloaded::Files { prepared, .. } => self.files.replace(prepared),
+            Reloaded::Files { prepared, .. } => {
+                self.files.replace(prepared);
+                // A fresh list earns a failed diff one more try.
+                if self.diff.is_none() {
+                    self.diff_asked = None;
+                }
+            }
             Reloaded::Branches {
                 prepared,
                 head,
@@ -777,21 +882,27 @@ impl State {
     /// Asks for the diff of whichever file the files model has under its
     /// cursor, unless it is already the one shown.
     pub fn show_current_file(&mut self) {
-        let Some(file) = self.files.current_file() else {
+        let Some(source) = self.current_source() else {
             self.diff = None;
             return;
-        };
-        let path = file.path.clone();
-        // No merging view here yet, so a conflicted file shows its
-        // working-tree side, markers and all.
-        let source = match file.section {
-            files::Section::Conflicts => DiffSource::Unstaged { path },
-            section => section.source(path),
         };
         if self.diff.as_ref().is_some_and(|d| d.source == source) {
             return;
         }
+        self.diff_asked = Some(source.clone());
         self.reload(vec![Reload::Diff { source }]);
+    }
+
+    /// The diff of the file under the files model's cursor.
+    fn current_source(&self) -> Option<DiffSource> {
+        let file = self.files.current_file()?;
+        let path = file.path.clone();
+        // No merging view here yet, so a conflicted file shows its
+        // working-tree side, markers and all.
+        Some(match file.section {
+            files::Section::Conflicts => DiffSource::Unstaged { path },
+            section => section.source(path),
+        })
     }
 
     /// The branch HEAD is on, when it is on one.
@@ -850,6 +961,8 @@ impl State {
         // desk's land, so the two lists can trade places.
         let held = changes::switch::hold(self);
         self.files = files::Files::unavailable();
+        self.answered.clear();
+        self.diff_asked = None;
         // The new desk's files land as part of the switch the reader asked
         // for, so they move on screen like a write's do instead of snapping
         // the pill and the tabs to their places mid-slide.
@@ -1420,7 +1533,7 @@ impl State {
         if self.desk_survey_rx.is_some() {
             return;
         }
-        if self.waker.is_some() {
+        if self.waker.get().is_some() && self.answered("branches") {
             self.start_desk_survey();
         } else {
             self.desk_survey_pending = true;
@@ -1539,14 +1652,19 @@ fn sort_desks(desks: &mut [Desk]) {
 
 /// Startup hands the worker threads a way to wake the frame loop.
 pub fn setup(s: &mut State, waker: Waker) {
-    s.waker = Some(waker);
-    if s.desk_survey_pending {
+    // Set once; a hot reload running this again keeps the first.
+    let _ = s.waker.set(waker);
+    // An answer may have landed while there was nothing to wake.
+    if let Some(wake) = s.waker.get() {
+        wake();
+    }
+    if s.desk_survey_pending && s.answered("branches") {
         s.start_desk_survey();
     }
 }
 
-/// Every frame: fold in finished writes and landed reads. True keeps the
-/// loop polling while anything is still in flight.
+/// Every poll: fold in finished writes and landed reads. True when something
+/// on screen changed; work still in flight wakes the loop itself.
 pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // The desk keeps its section current as it is left, so a switch (or a
     // relaunch) finds it remembered. Saves only on a change.
@@ -1586,6 +1704,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 s.pending_commit = false;
             }
             s.diff = None;
+            s.diff_asked = None;
             let reloads = s.all_reloads();
             s.reload(reloads);
             if landed_ok && let Some(follow) = follow {
@@ -1597,9 +1716,10 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // Desk names before this poll's worktree listings land, for the
     // rename roll below: only a listing that lands can rename a tab.
     let mut names_before: Option<std::collections::HashMap<Vec<u8>, String>> = None;
-    while let Ok((wave, reload, answer, ready)) = s.landed_rx.try_recv() {
-        s.loading = s.loading.saturating_sub(1);
-        if s.latest.get(slot(&reload)) == Some(&wave) {
+    let was_loading = s.loading > 0;
+    while let Ok(landed) = s.landed_rx.try_recv() {
+        let mut animated = false;
+        let took = s.take(landed, |s, reload| {
             if matches!(reload, Reload::Worktrees { .. }) && names_before.is_none() {
                 names_before = Some(
                     s.desks
@@ -1608,12 +1728,13 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                         .collect(),
                 );
             }
-            let animated = s.animate_files && matches!(reload, Reload::Files { .. });
+            animated = s.animate_files && matches!(reload, Reload::Files { .. });
             if animated {
                 s.animate_files = false;
                 tx.animated();
             }
-            s.land(reload, answer, ready);
+        });
+        if took {
             if animated {
                 changes::switch::landed(s, tx);
             }
@@ -1700,15 +1821,20 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if changed && s.diff.is_none() {
+    if changed && s.diff.is_none() && s.diff_asked != s.current_source() {
         s.show_current_file();
     }
     s.remember_changed();
     let screens = crate::screens::poll(s, tx);
-    if s.hold_loading && s.reads.load(std::sync::atomic::Ordering::Relaxed) > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(4));
+    if s.hold_loading
+        && (s.pending_jobs > 0 || s.reads.load(std::sync::atomic::Ordering::Relaxed) > 0)
+    {
+        std::thread::sleep(Duration::from_millis(4));
     }
-    changed || screens || s.pending_jobs > 0 || s.loading > 0
+    // The last answer of a wave may be a stale one, and `loading` still has
+    // to leave the screen.
+    let settled = was_loading && s.loading == 0;
+    changed || screens || settled
 }
 
 #[cfg(test)]
@@ -1750,5 +1876,90 @@ mod tests {
         ]);
         assert_eq!(heads["a"], ["main", "topic"]);
         assert_eq!(heads["b"], ["old"]);
+    }
+
+    /// A wave's answers come back in whatever order the reads finish.
+    #[test]
+    fn landing_order_does_not_change_what_lands() {
+        let worktree = |path: &str, branch: &str| Worktree {
+            path: path.into(),
+            head: "a".repeat(40),
+            branch: Some(branch.into()),
+            bare: false,
+            lock: None,
+            prunable: None,
+        };
+        let local = vec![Branch {
+            name: "main".into(),
+            commit: "a".repeat(40),
+            upstream: None,
+            head: false,
+        }];
+        let answer = |reload: &Reload| match reload {
+            Reload::Files { .. } => Reloaded::Files {
+                label: String::new(),
+                prepared: files::prepare(&Default::default(), "", Default::default()),
+            },
+            Reload::Branches => Reloaded::Branches {
+                label: String::new(),
+                prepared: gitten_app::panes::branches::prepare(&local, &[], None, &[], ""),
+                head: None,
+                local: local.clone(),
+                remote_branches: Vec::new(),
+                remotes: Vec::new(),
+                warning: None,
+                trunk: Some("main".into()),
+            },
+            Reload::Stashes => Reloaded::Stashes {
+                label: String::new(),
+                stashes: Vec::new(),
+            },
+            Reload::Worktrees { .. } => Reloaded::Worktrees {
+                label: String::new(),
+                // Neither this checkout nor trunk is listed first.
+                worktrees: vec![
+                    worktree("/r/one", "one"),
+                    worktree("/r/agent", "agent/x"),
+                    worktree("/r/main", "main"),
+                    worktree("/r/here", "topic"),
+                ],
+                here: b"/r/here".to_vec(),
+            },
+            _ => Reloaded::Commits {
+                prepared: gitten_app::panes::commits::prepare(Vec::new()),
+                label: None,
+            },
+        };
+        let land = |order: [usize; 5]| {
+            let mut s = State::new(
+                GitOpener.open(std::path::Path::new("/nowhere")),
+                "/r/here".into(),
+                Host::default(),
+                Default::default(),
+                "10".into(),
+            );
+            let reloads = s.all_reloads();
+            for i in order {
+                let loaded = answer(&reloads[i]);
+                s.land(reloads[i].clone(), Ok(loaded), Ready::Nothing);
+            }
+            let desks: Vec<_> = s.desks.iter().map(|d| (d.name.clone(), d.kind)).collect();
+            let local: Vec<_> = s.local.iter().map(|b| b.name.clone()).collect();
+            (desks, s.trunk.clone(), local, s.opened.clone())
+        };
+        // `all_reloads`: files, branches, stashes, worktrees, commits.
+        let first = land([0, 1, 2, 3, 4]);
+        assert_eq!(
+            first.0,
+            [
+                ("topic".to_string(), DeskKind::Mine),
+                ("main".to_string(), DeskKind::Trunk),
+                ("one".to_string(), DeskKind::Mine),
+                ("agent/x".to_string(), DeskKind::Agent),
+            ]
+        );
+        for order in [[3, 1, 0, 2, 4], [4, 3, 2, 1, 0], [2, 3, 4, 0, 1]] {
+            assert_eq!(land(order), first, "{order:?}");
+        }
     }
 }

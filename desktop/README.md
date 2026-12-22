@@ -19,6 +19,7 @@ scripts/shot.sh my-step --script steps.json    # drive it: presses, keys, typing
 ```
 
 Never open a window to check your work: `scripts/shot.sh` is the check.
+`scripts/frames.sh SCREEN [REPO]` times the frames, also headless.
 `shots/NAME.json` is the element tree (every keyed element's rect, fill and
 text); assert on it. `--script` takes Rune's script format, e.g.
 
@@ -73,7 +74,11 @@ the bare binary; there is no Linux bundle, on purpose.
 - **Each screen owns its state.** `screens/NAME.rs` has a `Model` (held as
   `State.NAME`) and a `poll`. Add fields to your `Model`, never to `State`.
 - **The UI thread never waits on git.** Read with `s.spawn_read(|repo| …)`,
-  keep the `Receiver` in your `Model`, drain it in your `poll`.
+  keep the `Receiver` in your `Model`, drain it in your `poll`. The read wakes
+  the loop when it lands, so `poll` returns true only when something on screen
+  changed. The window opens before the slowest reads: until
+  `s.answered("branches")` (or `files`, `commits`…) say `loading`, not that
+  there is nothing.
   `gitten_git::Repo` has the reads (`log_at`, `reflog`, `branches`,
   `remote_branches`, `pairs*`, `head`, `status`…); `gitten_app::refresh::load`
   has the prepared ones.

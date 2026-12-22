@@ -2410,12 +2410,27 @@ impl Repo for Binary {
         // git handed back for everything else is untouched. Detached HEAD
         // marks no branch, so nothing pins.
         raw_branches.sort_by_key(|b| !b.head);
+        // One `rev-list` each, so the diverged ones are counted side by side,
+        // in the order the loop below takes them.
+        let diverged: Vec<_> = raw_branches
+            .iter()
+            .filter_map(|b| match &b.upstream {
+                Some(u) if matches!(u.track, Track::Diverged) => {
+                    Some((&u.tracking_ref, &b.refname))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut counted = gitten_core::par::map(&diverged, 8, |(upstream, local)| {
+            self.counts(upstream.as_bytes(), local.as_bytes())
+        })
+        .into_iter();
         for b in raw_branches {
             let upstream = b.upstream.map(|u| {
                 let (ahead, behind) = match u.track {
                     Track::Synced => (Some(0), Some(0)),
                     Track::Gone => (None, None),
-                    Track::Diverged => self.counts(u.tracking_ref.as_bytes(), b.refname.as_bytes()),
+                    Track::Diverged => counted.next().unwrap_or((None, None)),
                 };
                 Upstream {
                     remote: u.remote,

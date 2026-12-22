@@ -56,6 +56,7 @@ because it compiles in a second and its tests need no window.
 | `differ.rs` | the `Differ` trait, Histogram/Patience/Myers, whitespace relations, the indent heuristic, move detection, hunk assembly, routing, and the blob-OID diff cache |
 | `align.rs` | which removal sits opposite which addition, for a two-column view |
 | `prepared.rs` | a diff assembled into drawable rows: clip → intraline → syntax |
+| `par.rs` | independent blocking reads side by side, with a bound; answers keep their order |
 | `markdown.rs` | a `.md` diff as blocks, with the markers cut and the ranges moved |
 | `syntax.rs` | the scanner, the language tables, the `Highlighter` trait, routing, Markdown |
 | `status.rs` | staged, unstaged, untracked and conflicted entries with byte-preserving paths |

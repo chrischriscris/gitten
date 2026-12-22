@@ -91,40 +91,37 @@ pub fn survey(
         .into_iter()
         .map(|w| w.path.clone())
         .collect();
-    let mut entries: Vec<Entry> = worktrees
-        .iter()
-        .filter(|w| !w.bare)
-        .map(|w| {
-            let name = branch_name(w);
-            let found = w
-                .branch
-                .as_ref()
-                .and_then(|b| activity.iter().find(|a| a.name == *b));
-            let ahead = found.map(|a| a.ahead);
-            let when = found.map(|a| a.when);
-            // Trunk is never "in trunk": it is the line the others are
-            // measured against, so it sorts by age like any other row.
-            let is_trunk =
-                trunk.is_some_and(|t| t.as_bytes() == w.branch.as_deref().unwrap_or(b""));
-            let contained = w.branch.is_some() && !is_trunk && ahead == Some(0);
-            let path = path_from_bytes(&w.path);
-            let dirty = GitOpener
-                .open(&path)
-                .status()
-                .ok()
-                .map(|status| changed_files(&status));
-            Entry {
-                path: w.path.clone(),
-                name,
-                ahead,
-                dirty,
-                when,
-                contained,
-                fresh: fresh.contains(&w.path),
-                open: opened.is_open(&w.path),
-            }
-        })
-        .collect();
+    let rows: Vec<&Worktree> = worktrees.iter().filter(|w| !w.bare).collect();
+    // A `git status` each, the slow part of a survey.
+    let mut entries: Vec<Entry> = gitten_core::par::map(&rows, 4, |w| {
+        let name = branch_name(w);
+        let found = w
+            .branch
+            .as_ref()
+            .and_then(|b| activity.iter().find(|a| a.name == *b));
+        let ahead = found.map(|a| a.ahead);
+        let when = found.map(|a| a.when);
+        // Trunk is never "in trunk": it is the line the others are
+        // measured against, so it sorts by age like any other row.
+        let is_trunk = trunk.is_some_and(|t| t.as_bytes() == w.branch.as_deref().unwrap_or(b""));
+        let contained = w.branch.is_some() && !is_trunk && ahead == Some(0);
+        let path = path_from_bytes(&w.path);
+        let dirty = GitOpener
+            .open(&path)
+            .status()
+            .ok()
+            .map(|status| changed_files(&status));
+        Entry {
+            path: w.path.clone(),
+            name,
+            ahead,
+            dirty,
+            when,
+            contained,
+            fresh: fresh.contains(&w.path),
+            open: opened.is_open(&w.path),
+        }
+    });
     arrange(&mut entries);
     entries
 }

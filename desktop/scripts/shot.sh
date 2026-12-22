@@ -14,6 +14,8 @@ name=$1
 shift
 cargo build -q
 mkdir -p shots
+# The window opens before its slowest read; a photograph waits for all of them.
+export GITTEN_HOLD_LOADING=1
 case "$name" in
   changes|review|history|map|operations) scene="--scene $name" ;;
   settings|settings-*) scene="--scene settings" ;;

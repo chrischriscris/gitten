@@ -433,7 +433,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
 
-    if s.screen == Screen::Map && !s.map.requested && s.map.data.is_none() {
+    // The map is read once, from the local branches: not before they are in.
+    if s.screen == Screen::Map && s.answered("branches") && !s.map.requested && s.map.data.is_none()
+    {
         let locals: Vec<LocalSnap> = s
             .local
             .iter()

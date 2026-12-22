@@ -45,7 +45,11 @@ pub fn strip(s: &State) -> El {
         strip = strip.child(ui::fact("branch", &branch.display()));
     }
     let loaded = s.commits.commits().len();
-    strip = strip.child(ui::muted(ui::count(loaded, "commit")));
+    strip = strip.child(ui::muted(if loaded == 0 && !s.answered("commits") {
+        "loading".to_string()
+    } else {
+        ui::count(loaded, "commit")
+    }));
     strip.child(ui::spring()).child(ui::pane_toggle(
         &s.history.panes,
         panes_of,
@@ -502,7 +506,12 @@ fn detail_rail(s: &State) -> El {
         )
     };
     let Some(commit) = s.commits.current() else {
-        return wrap(rail.child(el().px(16.0).child(ui::muted("no commits"))));
+        let empty = if s.answered("commits") {
+            "no commits"
+        } else {
+            "loading"
+        };
+        return wrap(rail.child(el().px(16.0).child(ui::muted(empty))));
     };
     let sha = commit.sha.clone();
     let parents = if commit.parents.is_empty() {

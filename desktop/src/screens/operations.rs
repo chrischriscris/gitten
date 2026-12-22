@@ -143,8 +143,11 @@ pub fn poll(s: &mut State) -> bool {
         }
     }
 
-    let need =
-        on && s.operations.rx.is_none() && (entering || !s.operations.loaded || finished_write);
+    // The rows name the current branch: not before the branches are in.
+    let need = on
+        && s.answered("branches")
+        && s.operations.rx.is_none()
+        && (entering || !s.operations.loaded || finished_write);
     if need {
         let host = s.host.clone();
         let rx = s.spawn_read(move |repo| load_reflog(repo, &host));
@@ -246,7 +249,7 @@ fn header(s: &State, n: usize) -> El {
 fn table(s: &State) -> El {
     let count = s.operations.visible.len();
     let list = if count == 0 {
-        let empty = if s.operations.loading {
+        let empty = if s.operations.loading || !s.answered("branches") {
             "loading"
         } else {
             "no operations"

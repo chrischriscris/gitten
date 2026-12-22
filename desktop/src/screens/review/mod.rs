@@ -1101,7 +1101,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     if s.screen == Screen::Review {
-        let need = s.review.rx.is_none() && (!s.review.loaded || s.review.loaded_head != s.head);
+        // Not before HEAD is known: the load would be keyed to no branch and
+        // run again when it lands.
+        let need = s.answered("branches")
+            && s.review.rx.is_none()
+            && (!s.review.loaded || s.review.loaded_head != s.head);
         if need {
             s.review.requested_head = s.head.clone();
             let host = s.host.clone();
@@ -1110,7 +1114,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 .and_then(|key| s.review.choices.get(key))
                 .cloned();
             let (tx, rx) = std::sync::mpsc::channel();
-            let wake = s.waker.clone();
+            let waker = s.waker.clone();
             let width = s.review.shared_width.clone();
             let root = s.repo_path.clone();
             let branch_id = match &s.head {
@@ -1129,7 +1133,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 let count = combined.commits;
                 let stored = notes_ui::load(&root, &branch_id, &base);
                 tx.send((combined, stored)).map_err(|_| "Review closed")?;
-                if let Some(wake) = wake {
+                if let Some(wake) = waker.get() {
                     wake();
                 }
                 if base.is_empty() {
@@ -1166,9 +1170,13 @@ fn load_commits(
     if log.len() > COMMIT_LIMIT {
         return Err("More than 100 commits");
     }
-    let mut batch = Vec::new();
-    for commit in log.into_iter().rev().filter(|c| c.parents.len() <= 1) {
-        let sha = commit.sha;
+    let commits: Vec<gitten_core::Commit> = log
+        .into_iter()
+        .rev()
+        .filter(|c| c.parents.len() <= 1)
+        .collect();
+    gitten_core::par::map(&commits, 4, |commit| {
+        let sha = commit.sha.clone();
         let reload = Reload::Diff {
             source: DiffSource::Commit { sha: sha.clone() },
         };
@@ -1176,16 +1184,17 @@ fn load_commits(
             return Err("Commit load failed");
         };
         let prepared = diff::prepare(&files, host);
-        batch.push((
+        Ok((
             CommitDiff {
                 sha,
-                subject: commit.subject,
+                subject: commit.subject.clone(),
                 files,
             },
             prepared,
-        ));
-    }
-    Ok(batch)
+        ))
+    })
+    .into_iter()
+    .collect()
 }
 
 fn load_review(

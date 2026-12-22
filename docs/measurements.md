@@ -779,6 +779,50 @@ now skeleton-first — and with none, recents or the picker open with the same
 stderr as before. See
 [decisions/0030](decisions/0030-window-before-acquisition.md).
 
+### The December 2026 desktop pass
+
+Frame CPU time of the Rune window, headless, macOS 27.0.1, 1440×900 at 120 fps
+(8.3 ms a frame), with other work running on the machine. *Before* is `6ad265a`
+plus the hold hook (`8274098`).
+
+```sh
+desktop/scripts/frames.sh SCREEN [REPO] [--script steps.json]
+```
+
+| slowest frame, ms | before | after |
+|---|---|---|
+| Review, a branch adding a 22k-line file: landing | 1153 | 15 |
+| the same, scrolling | 141 | 5 |
+| Review, 150 commits, 146k insertions: landing | 125 | 15 |
+| the same, resizing the window | 128 | 12 |
+| Changes, 199 files, `j` held down | 33 | 10 |
+| History, 190k commits: landing | 855 | 74 |
+| Operations, 230 entries: landing | 227 | 99 |
+| Operations, opened again | 20 | 6 |
+
+What moved them: layout apart from paint, and only near the viewport; the graph
+planned on the thread that read the commits; Operations as a virtual list.
+
+What is left when History and Operations land is mostly not ours. Rune builds a
+shaping table for each font style once it has shaped a few runs in it, about
+13 ms each, on the UI thread, once a launch. A profile of Operations landing
+puts 138 of its 152 text samples there. There is no call to build one early, so
+the first scroll of a session still drops a few frames.
+
+Launch, median of 5 alternating runs, wall clock around a one-frame process
+(`gitten-desktop commits REPO --frames 1`; with `GITTEN_HOLD_LOADING=1` for the
+second pair, which waits for every read):
+
+| repository | first frame, before | after | every read in, before | after |
+|---|---|---|---|---|
+| this one | 199 ms | 126 ms | 202 ms | 138 ms |
+| 21k commits | 619 ms | 193 ms | 612 ms | 435 ms |
+| 190k commits, 31 worktrees | 810 ms | 178 ms | 786 ms | 361 ms |
+
+The five reads run side by side and the window waits 120 ms for them, then opens
+and says `loading` for what is missing. The desk picker's survey of the 31
+worktrees went from 12.5 s to 6.5 s: a `git status` each, four at a time.
+
 ## Not reproducible from this repo
 
 These decided things, so they are recorded in full. Each was run in a throwaway
