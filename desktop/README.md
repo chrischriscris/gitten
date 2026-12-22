@@ -1,11 +1,10 @@
 # gitten-desktop
 
 The desktop window on [Rune](https://github.com/anomalyco/rune), built to the
-v3 design ("gitten v3 — a workbench, not a reader"). It replaces the GPUI
-window in `gui/` screen by screen; until it does, `gui/` keeps shipping.
+v3 design ("gitten v3 — a workbench, not a reader").
 
 Its own Cargo workspace with its own `rust-toolchain.toml` (Rune pins a newer
-Rust than GPUI), over the shared crates `core/`, `git/` and `app/` by path.
+Rust than the root), over the shared crates `core/`, `git/` and `app/` by path.
 
 ## Build, run, check
 

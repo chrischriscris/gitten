@@ -1217,5 +1217,6 @@ shape is where the crashes live.
 |---|---|
 | `~/Projects/git` (82k commits) | the tree stress case: 26% merges, 280 lanes, 37 octopus merges up to 10 parents, 7 roots |
 | `pr30683.diff` | 714k lines, near-pure deletion, one 65k-token line |
-| `pr30698.diff` | the zig→rust migration: heaviest intraline, 1,398 files |
+| `pr30698.diff` | the zig→rust migration: the heaviest intraline of the code diffs, 1,398 files |
 | `pr33933.diff` | near-pure addition |
+| `md.diff` (rust-lang/book, 72k lines) | the only prose: edits replace words inside a line rather than whole lines, so it is the heaviest intraline of all |

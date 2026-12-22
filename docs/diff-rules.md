@@ -4,7 +4,7 @@ The rules for the diff path — differs, alignment, layouts and wrapping — tha
 are easy to get wrong in the plausible direction: each one produces something
 that still looks like a working diff. They lived in `AGENTS.md` until it grew
 past what every task should have to read; they apply to any change under
-`core/src/{differ,align,wrap,markdown,rows}.rs`, the diff views in `gui/` and
+`core/src/{differ,align,wrap,markdown,rows}.rs`, the diff views in `desktop/` and
 `tui/`, and `git/`'s acquisition. How the pipeline fits together is
 [diff-pipeline.md](diff-pipeline.md); this page is what not to break in it.
 

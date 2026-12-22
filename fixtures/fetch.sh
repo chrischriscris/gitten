@@ -2,7 +2,8 @@
 # Re-download the real fixtures. They are deliberately not committed — 32 MB of
 # diffs plus a 113 MB clone do not belong in this repo's history.
 #
-# Each of these is pathological in a different direction; see AGENTS.md.
+# Each of these is pathological in a different direction; see docs/measurements.md,
+# "Fixtures".
 set -euo pipefail
 OUT="$(cd "$(dirname "$0")" && pwd)/real"
 mkdir -p "$OUT"
