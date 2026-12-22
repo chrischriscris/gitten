@@ -139,6 +139,30 @@ impl Wrap for Off {
     fn breaks(&self, _text: &str, _cols: usize, _out: &mut Vec<Break>) {}
 }
 
+/// Where the row that starts at `start` runs out of columns, or `None` when what
+/// is left of `text` fits.
+///
+/// Almost every line of a diff fits, and that is known without reading it: a
+/// character is at least a byte, so `cols` bytes or fewer cannot be too wide. Of
+/// the rest almost all are ASCII up to the budget, where a column is a byte. Only
+/// what is left is walked a character at a time.
+#[inline]
+fn overflow(text: &str, start: usize, cols: usize) -> Option<usize> {
+    // The contract is at least one, and a budget of none would never advance.
+    let cols = cols.max(1);
+    let rest = &text.as_bytes()[start..];
+    if rest.len() <= cols {
+        return None;
+    }
+    if rest[..cols].is_ascii() {
+        return Some(start + cols);
+    }
+    text[start..]
+        .char_indices()
+        .nth(cols)
+        .map(|(i, _)| start + i)
+}
+
 /// Breaks exactly at the column, mid-word.
 ///
 /// Nothing is ever dropped and nothing is ever wider than the budget, which
@@ -153,13 +177,10 @@ impl Wrap for Char {
     }
 
     fn breaks(&self, text: &str, cols: usize, out: &mut Vec<Break>) {
-        let mut n = 0;
-        for (i, _) in text.char_indices() {
-            if n == cols {
-                out.push(Break::hard(i));
-                n = 0;
-            }
-            n += 1;
+        let mut start = 0;
+        while let Some(at) = overflow(text, start, cols) {
+            out.push(Break::hard(at));
+            start = at;
         }
     }
 }
@@ -191,21 +212,7 @@ impl Wrap for Word {
     fn breaks(&self, text: &str, cols: usize, out: &mut Vec<Break>) {
         let b = text.as_bytes();
         let mut start = 0usize;
-        loop {
-            // The byte the budget runs out at, from `start`. Walking characters
-            // rather than bytes: a line of box drawing is a third as many
-            // columns as it is bytes.
-            let mut limit = text.len();
-            for (n, (i, _)) in text[start..].char_indices().enumerate() {
-                if n == cols {
-                    limit = start + i;
-                    break;
-                }
-            }
-            if limit == text.len() {
-                return;
-            }
-
+        while let Some(limit) = overflow(text, start, cols) {
             // Backwards from the budget for a run of whitespace to break on. A
             // byte scan is safe here however the line is encoded: no byte of a
             // multi-byte character can be a space or a tab.
@@ -404,9 +411,10 @@ impl Wrapped {
     ) -> Self {
         let mut out = Self {
             breaks: Vec::new(),
-            at: vec![0],
+            at: Vec::with_capacity(lines.size_hint().0 + 1),
             rejected: 0,
         };
+        out.at.push(0);
         let mut scratch = Vec::new();
         for (text, budget) in lines {
             match budget {
@@ -515,6 +523,32 @@ mod tests {
         (0..t.rows(0))
             .map(|r| text[t.range(0, r, text)].to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_budget_runs_out_where_counting_characters_says() {
+        // ASCII, two, three and four bytes a character, and a mark that is a
+        // character of its own, at every length around the budget.
+        let lines = [
+            "plain ascii text",
+            "caf\u{e9} au lait",
+            "ascii then \u{65e5}\u{672c}\u{8a9e}",
+            "\u{65e5}\u{672c}\u{8a9e} then ascii",
+            "\u{1f980}\u{1f980} e\u{301}",
+            "",
+        ];
+        for line in lines {
+            for (start, _) in line.char_indices() {
+                for cols in 1..20 {
+                    let walked = line[start..].char_indices().nth(cols);
+                    assert_eq!(
+                        overflow(line, start, cols),
+                        walked.map(|(i, _)| start + i),
+                        "{line:?} from {start} at {cols}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
