@@ -44,6 +44,7 @@
 //! never changes, so a diff keyed on the pair of them is cacheable forever.
 
 use gitten_core::blob::{Blob, Pair as BlobPair, Side as BlobSide};
+use gitten_core::checkouts::Uncommitted;
 use gitten_core::differ::{Differs, Overrides};
 use gitten_core::operation::{Operation, Side};
 use gitten_core::refs::{
@@ -571,6 +572,19 @@ pub trait Repo: Send + Sync {
     /// untracked and conflicted, each list its own answer. See
     /// [`gitten_core::status`] for the model and why the four are separate.
     fn status(&self) -> Result<Status>;
+
+    /// How much of the working tree is not committed: its files, its lines,
+    /// and when the newest of them changed. Takes no lock, since the checkout
+    /// asked about may be one an agent is writing to.
+    fn uncommitted(&self) -> Result<Uncommitted> {
+        Err(unserved("uncommitted totals"))
+    }
+
+    /// The branch a rebase stopped here is moving. HEAD is detached until it
+    /// ends, so a listing says only a sha.
+    fn rebased_branch(&self) -> Option<Vec<u8>> {
+        None
+    }
 
     /// The local branches, most recently committed first; the checked-out
     /// branch first of all — plus HEAD's position and each branch's upstream
@@ -1495,20 +1509,7 @@ pub trait Repo: Send + Sync {
     /// only while a sequencer drives a rebase: rebase first, then the three
     /// single-write kinds. `None` is a clean repository.
     fn operation(&self) -> Option<Operation> {
-        use gitten_core::operation::Kind;
-        let kind = if self.rebase_in_progress() {
-            Kind::Rebase
-        } else if self.merge_in_progress() {
-            Kind::Merge
-        } else if self.cherry_pick_in_progress() {
-            Kind::CherryPick
-        } else if self.revert_in_progress() {
-            Kind::Revert
-        } else {
-            return None;
-        };
-        let conflicts = self.status().map(|s| s.conflicts.len()).unwrap_or(0);
-        Some(Operation { kind, conflicts })
+        standing_operation(self)
     }
 
     /// A bisection standing right now, if any — read from git's own state
@@ -1883,6 +1884,24 @@ pub fn watch_targets(root: &Path) -> Option<WatchTargets> {
     })
 }
 
+/// [`Repo::operation`], asked state by state.
+fn standing_operation<R: Repo + ?Sized>(repo: &R) -> Option<Operation> {
+    use gitten_core::operation::Kind;
+    let kind = if repo.rebase_in_progress() {
+        Kind::Rebase
+    } else if repo.merge_in_progress() {
+        Kind::Merge
+    } else if repo.cherry_pick_in_progress() {
+        Kind::CherryPick
+    } else if repo.revert_in_progress() {
+        Kind::Revert
+    } else {
+        return None;
+    };
+    let conflicts = repo.status().map(|s| s.conflicts.len()).unwrap_or(0);
+    Some(Operation { kind, conflicts })
+}
+
 /// The state files whose existence says an operation is standing.
 const STATE_FILES: [&str; 7] = [
     "rebase-merge",
@@ -1893,6 +1912,60 @@ const STATE_FILES: [&str; 7] = [
     "REVERT_HEAD",
     "BISECT_LOG",
 ];
+
+/// The git directory of the checkout whose top is `root`, read off its `.git`
+/// with no process; `None` when `root` is not the top of one.
+fn own_gitdir(root: &Path) -> Option<PathBuf> {
+    let at = root.join(".git");
+    if at.is_dir() {
+        return Some(at);
+    }
+    let text = std::fs::read(&at).ok()?;
+    let dir = trimmed(text.strip_prefix(b"gitdir: ")?);
+    Some(join_raw(root, dir))
+}
+
+fn modified(path: &Path) -> Option<i64> {
+    let at = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
+    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(at.as_secs() as i64)
+}
+
+/// When the repository `root` is a checkout of was last fetched, from any of
+/// its checkouts: each keeps a `FETCH_HEAD` of its own.
+pub fn fetched_at(root: &Path) -> Option<i64> {
+    let common = watch_targets(root)?.commondir;
+    let linked = std::fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()));
+    std::iter::once(common.clone())
+        .chain(linked)
+        .filter_map(|dir| modified(&dir.join("FETCH_HEAD")))
+        .max()
+}
+
+/// How many untracked files [`Repo::uncommitted`] counts the lines of, and how
+/// large each may be: a total is not worth reading a build directory for.
+const UNTRACKED_COUNTED: usize = 200;
+const UNTRACKED_MAX_BYTES: u64 = 1 << 20;
+
+/// How many changed files are asked when they changed.
+const TOUCHED_ASKED: usize = 500;
+
+/// The lines of the file at `path`; none for one that is not text, not a
+/// file, or too large to count.
+fn lines_in(path: &Path) -> usize {
+    let regular = std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.len() <= UNTRACKED_MAX_BYTES);
+    let Some(bytes) = regular.then(|| std::fs::read(path).ok()).flatten() else {
+        return 0;
+    };
+    if bytes.is_empty() || bytes[..bytes.len().min(8000)].contains(&0) {
+        return 0;
+    }
+    bytes.iter().filter(|&&b| b == b'\n').count() + usize::from(!bytes.ends_with(b"\n"))
+}
 
 /// The shipped implementation: the `git` binary.
 ///
@@ -2387,6 +2460,66 @@ impl Repo for Binary {
             ],
         )?;
         Ok(parse_status(&raw))
+    }
+
+    fn operation(&self) -> Option<Operation> {
+        // A list of checkouts asks each of them, and nearly all say no.
+        if let Some(dir) = own_gitdir(&self.root) {
+            if !STATE_FILES.iter().any(|name| dir.join(name).exists()) {
+                return None;
+            }
+        }
+        standing_operation(self)
+    }
+
+    fn rebased_branch(&self) -> Option<Vec<u8>> {
+        ["rebase-merge/head-name", "rebase-apply/head-name"]
+            .iter()
+            .find_map(|name| std::fs::read(self.git_state_path(name)?).ok())
+            .and_then(|raw| Some(trimmed(&raw).strip_prefix(b"refs/heads/")?.to_vec()))
+    }
+
+    fn uncommitted(&self) -> Result<Uncommitted> {
+        // A linked worktree's `.git` is a file, written when it was made.
+        let dot_git = self.root.join(".git");
+        let made = dot_git.is_file().then(|| modified(&dot_git)).flatten();
+        let status = parse_status(&run(
+            &self.root,
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--untracked-files=all",
+            ],
+        )?);
+        let paths = status.paths();
+        if paths.is_empty() {
+            return Ok(Uncommitted {
+                touched: made,
+                ..Default::default()
+            });
+        }
+        let (mut added, removed) = self
+            .numstat(&["HEAD"])
+            // Nothing committed yet: everything tracked is in the index.
+            .or_else(|_| self.numstat(&["--cached"]))
+            .unwrap_or_default();
+        for entry in status.untracked.iter().take(UNTRACKED_COUNTED) {
+            added += lines_in(&join_raw(&self.root, entry.path.as_bytes()));
+        }
+        let touched = paths
+            .iter()
+            .take(TOUCHED_ASKED)
+            .filter_map(|path| modified(&join_raw(&self.root, path.as_bytes())))
+            .chain(made)
+            .max();
+        Ok(Uncommitted {
+            files: paths.len(),
+            added,
+            removed,
+            touched,
+        })
     }
 
     fn describe(&self) -> String {
@@ -3890,6 +4023,24 @@ impl Repo for Binary {
 }
 
 impl Binary {
+    /// The lines added and removed against `side`, over every tracked file.
+    fn numstat(&self, side: &[&str]) -> Result<(usize, usize)> {
+        let mut args = vec!["--no-optional-locks", "diff", "--numstat", "-z"];
+        args.extend(["--no-renames", "--no-ext-diff", "--no-textconv"]);
+        args.extend(side);
+        let raw = run(&self.root, &args)?;
+        // `added TAB removed TAB path`; a binary file's counts are `-`.
+        let count = |field: Option<&[u8]>| -> usize {
+            field
+                .and_then(|f| std::str::from_utf8(f).ok()?.parse().ok())
+                .unwrap_or(0)
+        };
+        Ok(raw.split(|&b| b == 0).fold((0, 0), |(a, r), record| {
+            let mut fields = record.splitn(3, |&b| b == b'\t');
+            (a + count(fields.next()), r + count(fields.next()))
+        }))
+    }
+
     /// Whether the `git` on this machine is at least `major.minor`.
     ///
     /// Asked, never remembered: a binary can be upgraded under a running
@@ -15036,6 +15187,30 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn uncommitted_totals_every_kind_of_change_once() {
+        let repo = Scratch::new("uncommitted");
+        repo.write("new.txt", b"1\n2");
+        repo.git(&["add", "new.txt"]);
+        let before = repo.open().uncommitted().expect("no commit yet");
+        assert_eq!((before.files, before.added, before.removed), (1, 2, 0));
+        repo.write("a.txt", b"one\ntwo\nthree\n");
+        repo.git(&["add", "a.txt"]);
+        repo.git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(repo.open().uncommitted().unwrap(), Uncommitted::default());
+
+        // Staged, then edited again: one file, against HEAD.
+        repo.write("a.txt", b"one\n2\nthree\n");
+        repo.git(&["add", "a.txt"]);
+        repo.write("a.txt", b"one\n2\nthree\nfour\n");
+        // Untracked, one of them no text at all.
+        repo.write("notes.md", b"x\ny\n");
+        repo.write("blob", b"\0\n\n\n");
+        let got = repo.open().uncommitted().unwrap();
+        assert_eq!((got.files, got.added, got.removed), (3, 4, 1));
+        assert!(got.touched.is_some_and(|at| at > 1_700_000_000));
     }
 
     #[test]

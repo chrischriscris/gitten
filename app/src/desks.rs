@@ -12,7 +12,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gitten_core::desks::{arrange, Entry, Opened};
-use gitten_core::status::Status;
 use gitten_core::worktrees::Worktree;
 use gitten_git::Repo;
 
@@ -117,7 +116,7 @@ pub fn survey(
         let dirty = (w.path != here)
             .then(|| GitOpener.open(&path_from_bytes(&w.path)).status().ok())
             .flatten()
-            .map(|status| changed_files(&status));
+            .map(|status| status.paths().len());
         Entry {
             path: w.path.clone(),
             name,
@@ -193,23 +192,6 @@ fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
 }
 
-/// Distinct paths the working tree reports, across all four status lists —
-/// the same count the Changes pane's label spells.
-fn changed_files(status: &Status) -> usize {
-    let mut seen: HashSet<&[u8]> = HashSet::new();
-    for path in status
-        .staged
-        .iter()
-        .map(|e| e.path.as_bytes())
-        .chain(status.unstaged.iter().map(|e| e.path.as_bytes()))
-        .chain(status.untracked.iter().map(|e| e.path.as_bytes()))
-        .chain(status.conflicts.iter().map(|e| e.path.as_bytes()))
-    {
-        seen.insert(path);
-    }
-    seen.len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,30 +254,6 @@ mod tests {
         assert!(!first_run);
         assert_eq!(opened.tabs(), &[b"/repo/a".to_vec()]);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn changed_files_counts_distinct_paths_across_lists() {
-        use gitten_core::status::*;
-        let mut status = Status::default();
-        let path = PathBytes::from("a.txt");
-        status.staged.push(StagedEntry {
-            path: path.clone(),
-            change: Change::Modified,
-            old_path: None,
-            kind: Kind::File,
-            submodule: Submodule::default(),
-        });
-        status.unstaged.push(UnstagedEntry {
-            path: path.clone(),
-            change: Change::Modified,
-            kind: Kind::File,
-            submodule: Submodule::default(),
-        });
-        status.untracked.push(UntrackedEntry {
-            path: PathBytes::from("b.txt"),
-        });
-        assert_eq!(changed_files(&status), 2);
     }
 
     #[test]

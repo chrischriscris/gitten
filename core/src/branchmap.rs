@@ -57,7 +57,7 @@ impl<'a> History<'a> {
 ///
 /// Data rather than a condition inside [`kind_for`] and again inside a client:
 /// a new convention is a new entry here, and every screen agrees about it.
-pub const AGENT_PREFIXES: &[&str] = &["agent/", "claude/"];
+pub const AGENT_PREFIXES: &[&str] = &["agent/", "claude/", "codex/", "cursor/", "t3/"];
 
 /// Whether `name` belongs to an agent, by the prefixes above.
 pub fn is_agent_branch(name: &str) -> bool {
@@ -480,6 +480,7 @@ mod tests {
     fn agent_prefixes_are_data() {
         assert!(is_agent_branch("agent/fix"));
         assert!(is_agent_branch("claude/refactor"));
+        assert!(is_agent_branch("t3/review-topics"));
         assert!(!is_agent_branch("topic"));
         assert!(!is_agent_branch("my-agent/fix"));
     }

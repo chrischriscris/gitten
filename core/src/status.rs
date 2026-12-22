@@ -26,7 +26,7 @@ use std::fmt;
 /// so the bytes travel untouched to whoever can use them, and every consumer
 /// that wants text asks for it with [`PathBytes::to_string_lossy`], at the
 /// layer that knows *displaying* is the job rather than *addressing*.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathBytes(Box<[u8]>);
 
 impl PathBytes {
@@ -263,6 +263,15 @@ pub struct Status {
 }
 
 impl Status {
+    /// Every path on any of the four lists, once each.
+    pub fn paths(&self) -> std::collections::BTreeSet<&PathBytes> {
+        (self.staged.iter().map(|e| &e.path))
+            .chain(self.unstaged.iter().map(|e| &e.path))
+            .chain(self.untracked.iter().map(|e| &e.path))
+            .chain(self.conflicts.iter().map(|e| &e.path))
+            .collect()
+    }
+
     /// Nothing to show, in any list.
     pub fn is_empty(&self) -> bool {
         self.staged.is_empty()
@@ -276,6 +285,29 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_on_two_lists_is_one_path() {
+        let mut status = Status::default();
+        let path = PathBytes::from("a.txt");
+        status.staged.push(StagedEntry {
+            path: path.clone(),
+            change: Change::Modified,
+            old_path: None,
+            kind: Kind::File,
+            submodule: Submodule::default(),
+        });
+        status.unstaged.push(UnstagedEntry {
+            path,
+            change: Change::Modified,
+            kind: Kind::File,
+            submodule: Submodule::default(),
+        });
+        status.untracked.push(UntrackedEntry {
+            path: PathBytes::from("b.txt"),
+        });
+        assert_eq!(status.paths().len(), 2);
+    }
 
     #[test]
     fn kinds_come_from_gits_modes() {

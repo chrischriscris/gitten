@@ -55,6 +55,7 @@
 pub mod acquire;
 pub mod act;
 pub mod blobs;
+pub mod checkouts;
 pub mod cli;
 pub mod clock;
 pub mod commitmsg;
