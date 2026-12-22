@@ -209,17 +209,12 @@ pub struct Syntax {
     call_heuristic: bool,
     line_needs_boundary: bool,
     quote_after_eq: bool,
-    /// Bytes that could open a comment or a string here. Without it every byte
-    /// of every file walks every rule; with it only the few bytes that could
-    /// start something pay. Worth ~2x on every language measured.
-    opens: [bool; 256],
-    /// The same lookup split per rule category, and this is why the split
-    /// exists: a word character reaches the rule walk for every identifier in
-    /// the file, and almost no rule opens with a word character — so the walk
-    /// is skipped whole rather than walked to a failing compare per identifier.
-    line_opens: [bool; 256],
-    block_opens: [bool; 256],
-    string_opens: [bool; 256],
+    /// What each byte could be here: part of a word, a digit, or the start of a
+    /// comment or a string, as bits. One load says all of it, and the many bytes
+    /// that are none of these — spaces, brackets, operators — are skipped as a
+    /// run. The openers are a bit per category because a rule walk is worth
+    /// skipping whole: an identifier would otherwise fail a compare per rule.
+    class: [u8; 256],
     /// The keywords again, as the scanner asks for them.
     words: Words,
 }
@@ -230,20 +225,14 @@ impl Default for Syntax {
     }
 }
 
-/// Records a pattern's first byte in one category's table and in the union.
-/// An empty opener matches at any byte, so the degenerate config marks every
-/// byte — the tables stay exact and the scanner stays correct, just without
-/// its fast path, which no real table forfeits.
-fn mark(table: &mut [bool; 256], opens: &mut [bool; 256], pat: &str) {
+/// Marks a pattern's first byte as opening `what`. An empty opener matches at any
+/// byte, so the degenerate config marks every byte — the table stays exact and
+/// the scanner stays correct, just without its fast path, which no real table
+/// forfeits.
+fn mark(class: &mut [u8; 256], what: u8, pat: &str) {
     match pat.as_bytes().first() {
-        Some(&b) => {
-            table[b as usize] = true;
-            opens[b as usize] = true;
-        }
-        None => {
-            table.fill(true);
-            opens.fill(true);
-        }
+        Some(&b) => class[b as usize] |= what,
+        None => class.iter_mut().for_each(|c| *c |= what),
     }
 }
 
@@ -259,10 +248,7 @@ impl Syntax {
             call_heuristic: false,
             line_needs_boundary: false,
             quote_after_eq: false,
-            opens: [false; 256],
-            line_opens: [false; 256],
-            block_opens: [false; 256],
-            string_opens: [false; 256],
+            class: WORDS,
             words: Words::default(),
         }
     }
@@ -270,7 +256,7 @@ impl Syntax {
     /// Comment markers that run to the end of the line: `//`, `#`, `--`.
     pub fn line(mut self, pats: &[&str]) -> Self {
         for p in pats {
-            mark(&mut self.line_opens, &mut self.opens, p);
+            mark(&mut self.class, LINE, p);
             self.line.push((*p).to_string());
         }
         self
@@ -279,7 +265,7 @@ impl Syntax {
     /// Delimited comments: `("/*", "*/")`, `("<!--", "-->")`.
     pub fn block(mut self, pairs: &[(&str, &str)]) -> Self {
         for (o, c) in pairs {
-            mark(&mut self.block_opens, &mut self.opens, o);
+            mark(&mut self.class, BLOCK, o);
             self.block.push(((*o).to_string(), (*c).to_string()));
         }
         self
@@ -294,7 +280,7 @@ impl Syntax {
     /// String rules, longest opener first: `"""` must be tried before `"`.
     pub fn strings(mut self, rules: &[(&str, &str, bool, bool)]) -> Self {
         for (open, close, escape, multiline) in rules {
-            mark(&mut self.string_opens, &mut self.opens, open);
+            mark(&mut self.class, STRING, open);
             self.strings.push(StrRule {
                 open: (*open).to_string(),
                 close: (*close).to_string(),
@@ -555,26 +541,30 @@ impl Highlighter for Highlighters {
 
 // ---------------------------------------------------------------- the scanner
 
-/// Word bytes, precomputed: the run-length scan below is the hottest loop in
-/// the scanner, and one indexed load beats the three comparisons an
-/// `is_ascii_alphanumeric || == '_'` chain costs every character.
-const WORD: [bool; 256] = {
-    let mut t = [false; 256];
-    let mut c = 0usize;
+/// The bits of [`Syntax`]'s byte classes.
+const WORD: u8 = 1;
+const DIGIT: u8 = 2;
+const LINE: u8 = 4;
+const BLOCK: u8 = 8;
+const STRING: u8 = 16;
+
+/// The classes every language starts from. No byte above ASCII has one, so a
+/// multi-byte character is skipped like any other byte that opens nothing.
+const WORDS: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut c = 0;
     while c < 256 {
-        t[c] = (c >= b'a' as usize && c <= b'z' as usize)
-            || (c >= b'A' as usize && c <= b'Z' as usize)
-            || (c >= b'0' as usize && c <= b'9' as usize)
-            || c == b'_' as usize;
+        let b = c as u8;
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            t[c] = WORD;
+        }
+        if b.is_ascii_digit() {
+            t[c] |= DIGIT;
+        }
         c += 1;
     }
     t
 };
-
-#[inline]
-fn is_word(c: u8) -> bool {
-    WORD[c as usize]
-}
 
 #[inline]
 fn at(b: &[u8], i: usize, p: &[u8]) -> bool {
@@ -606,20 +596,21 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
     'scan: while i < b.len() {
         let c = b[i];
 
-        // The common case by a wide margin: a byte that cannot open anything.
-        if !syn.opens[c as usize] && !is_word(c) {
+        // The common case by a wide margin: bytes that cannot open anything.
+        let class = syn.class[c as usize];
+        if class == 0 {
             i += 1;
-            while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            while i < b.len() && syn.class[b[i] as usize] == 0 {
                 i += 1;
             }
             continue;
         }
 
-        // Each category is gated on its own first-byte table before any rule
+        // Each category is gated on its own bit before any rule
         // in it is walked, so an identifier — most of the bytes of code —
         // reaches the word branch without a single failing compare.
 
-        if syn.line_opens[c as usize] {
+        if class & LINE != 0 {
             // The boundary test does not depend on the pattern; computing it
             // once keeps a `#`-after-whitespace language from re-deriving it
             // per marker.
@@ -629,10 +620,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                     let p = pat.as_bytes();
                     if may_open(p, c) && at(b, i, p) {
                         let start = i;
-                        i += b[i..]
-                            .iter()
-                            .position(|&d| d == b'\n')
-                            .unwrap_or(b.len() - i);
+                        i = src[i..].find('\n').map_or(b.len(), |n| start + n);
                         push(start, i, Kind::Comment);
                         continue 'scan;
                     }
@@ -640,7 +628,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             }
         }
 
-        if syn.block_opens[c as usize] {
+        if class & BLOCK != 0 {
             for (open, close) in &syn.block {
                 let o = open.as_bytes();
                 if may_open(o, c) && at(b, i, o) {
@@ -667,7 +655,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             }
         }
 
-        if syn.string_opens[c as usize] {
+        if class & STRING != 0 {
             for r in &syn.strings {
                 let op = r.open.as_bytes();
                 if !(may_open(op, c) && at(b, i, op)) {
@@ -703,13 +691,13 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             }
         }
 
-        if c.is_ascii_digit() {
+        if class & DIGIT != 0 {
             let start = i;
             // Suffixes and separators stay inside the literal: 0xFF, 1_000, 3.5,
             // 10ms. A `.` only continues a number if a digit follows, so `x.0.1`
             // and a range `0..n` do not swallow the operator.
             while i < b.len()
-                && (is_word(b[i])
+                && (syn.class[b[i] as usize] & WORD != 0
                     || (b[i] == b'.' && matches!(b.get(i + 1), Some(d) if d.is_ascii_digit())))
             {
                 i += 1;
@@ -718,9 +706,9 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
             continue;
         }
 
-        if is_word(c) {
+        if class & WORD != 0 {
             let start = i;
-            while i < b.len() && is_word(b[i]) {
+            while i < b.len() && syn.class[b[i] as usize] & WORD != 0 {
                 i += 1;
             }
             let word = &src[start..i];
@@ -731,13 +719,13 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                 push(start, i, if shouty { Kind::Constant } else { Kind::Type });
             } else if syn.call_heuristic {
                 let next = b[i..].iter().find(|c| !c.is_ascii_whitespace()).copied();
-                let prev = b[..start]
-                    .iter()
-                    .rposition(|c| !c.is_ascii_whitespace())
-                    .filter(|&p| b[p] == b'.');
                 if matches!(next, Some(b'(') | Some(b'!')) {
                     push(start, i, Kind::Func);
-                } else if let Some(dot) = prev {
+                } else if let Some(dot) = b[..start]
+                    .iter()
+                    .rposition(|c| !c.is_ascii_whitespace())
+                    .filter(|&p| b[p] == b'.')
+                {
                     // `x.y` is a field, but `0..n` and `a..b` are ranges: the
                     // dot before this one makes it an operator, which is the
                     // check `!trim_end().ends_with("..")` used to do — here
