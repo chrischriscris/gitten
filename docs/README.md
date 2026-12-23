@@ -19,7 +19,7 @@ which numbers those decisions rest on, and the diagrams.
 | [commit-graph.md](commit-graph.md) | lane assignment, hues, the cap, the drawing |
 | [terminal.md](terminal.md) | the terminal frontend, and what writing it moved into `core` |
 | [worktrees.md](worktrees.md) | where worktrees live, and the checklist for removing one |
-| [blobs.md](blobs.md) | bytes with no lines: classify, read, rasterize, draw |
+| [blobs.md](blobs.md) | files with no lines: pictures, PDFs, and the Open button |
 | [extending.md](extending.md) | every seam, with a worked example each |
 | [roadmap.md](roadmap.md) | build order from viewer to product, one block at a time |
 | [installing.md](installing.md) | installing on Linux: tarball, `.deb`, Arch and Fedora, runtime libraries |

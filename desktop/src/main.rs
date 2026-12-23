@@ -12,6 +12,7 @@ mod desks;
 mod diff;
 mod keys;
 mod live;
+mod media;
 mod notice;
 mod palette;
 mod pill;

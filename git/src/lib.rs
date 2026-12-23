@@ -2239,6 +2239,14 @@ impl Repo for Binary {
         args.extend(tail);
         let raw = self.side_raw(args, Some(path))?;
         let Some(change) = parse_raw(&raw).pop() else {
+            if let DiffSource::Stash { commit, .. } = source {
+                // `git stash push -u` parks untracked files in a third
+                // parent, a root commit of their own. Most stashes have none.
+                let parked = DiffSource::Commit {
+                    sha: format!("{commit}^3"),
+                };
+                return Ok(self.blob_pair(&parked, path, cap).unwrap_or_default());
+            }
             // Nothing changed for that path in that range, so there is no side
             // to draw — an honest empty pair rather than an error, the same
             // answer the text read gives by returning no pairs at all.
@@ -8627,6 +8635,15 @@ mod tests {
             vec!["fresh.txt"],
             "and it is in the entry, read out of the third parent"
         );
+        let stash = DiffSource::Stash {
+            index: 0,
+            commit: g.stashes().unwrap()[0].commit.clone(),
+        };
+        let blobs = |path: &[u8]| g.blob_pair(&stash, path, 1 << 20).unwrap();
+        let fresh = blobs(b"fresh.txt");
+        assert!(fresh.old.is_absent());
+        assert!(fresh.new.blob().is_some(), "and so are its bytes");
+        assert!(blobs(b"no-such-file").is_empty());
     }
 
     #[test]

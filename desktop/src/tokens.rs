@@ -715,6 +715,27 @@ pub const RADIUS_KEY: f32 = 4.0;
 pub const SIDEBAR_W: f32 = 292.0;
 pub const SIDEBAR_MIN_W: f32 = 220.0;
 pub const SIDEBAR_MAX_W: f32 = 440.0;
+// What stands in a card that has no text to compare.
+/// A body that is one line.
+pub const NOTE_H: f32 = 44.0;
+/// Around the pictures of a file, between them, and the line under each.
+pub const PICTURE_PAD: f32 = 16.0;
+pub const PICTURE_GAP: f32 = 16.0;
+pub const PICTURE_NAME_H: f32 = 30.0;
+/// The tallest a picture and a document's page are drawn, and the least a
+/// card keeps for either.
+pub const PICTURE_H: f32 = 360.0;
+pub const PAGE_H: f32 = 560.0;
+pub const PICTURE_MIN_H: f32 = 20.0;
+/// The longer side a small vector drawing is grown to.
+pub const PICTURE_VECTOR: f32 = 120.0;
+/// The row that turns a document's pages.
+pub const PAGER_H: f32 = 32.0;
+/// The squares behind a picture: two to a tile this wide. Their ink is half
+/// clear and halfway to white, so it shows on every theme's card.
+pub const CHECKER: f32 = 16.0;
+pub const CHECKER_INK: [u8; 4] = [128, 128, 128, 40];
+
 /// The panel of cards on the right of Changes, Review and History.
 pub const PANEL_W: f32 = 320.0;
 pub const PANEL_MIN_W: f32 = 270.0;

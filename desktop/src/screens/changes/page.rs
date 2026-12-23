@@ -31,6 +31,7 @@ use rune::{Color, El, GrowthSpec, ScrollPos, ScrollSource, Tx, col, el, row};
 use super::card::{self, Cards};
 use super::{panel, switch};
 use crate::diff;
+use crate::media::{self, Media, Of};
 use crate::notice::run;
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -39,12 +40,12 @@ use crate::ui::{self, Button};
 /// How long a frame spends laying out files that are off screen.
 const LAY_BUDGET: Duration = Duration::from_millis(3);
 
-/// A card whose body is one line instead of a diff.
-const NOTE_H: f32 = 44.0;
+/// The versions of the page and its pictures, and of its layouts: what every
+/// card's height is good for.
+type Heights = (u64, u64);
 
-/// Where each card starts, and the versions of the page and of its layouts
-/// they were added up from.
-type Tops = (Option<(u64, u64)>, Vec<f32>);
+/// Where each card starts, and the heights they were added up from.
+type Tops = (Option<Heights>, Vec<f32>);
 
 pub struct Page {
     cards: Vec<Card>,
@@ -76,6 +77,7 @@ pub struct Page {
     laid: Cell<u64>,
     pending: Cell<bool>,
     tops: RefCell<Tops>,
+    media: Media,
 }
 
 impl Default for Page {
@@ -100,6 +102,7 @@ impl Default for Page {
             laid: Cell::new(0),
             pending: Cell::new(false),
             tops: Default::default(),
+            media: Default::default(),
         }
     }
 }
@@ -109,6 +112,8 @@ struct Card {
     /// `None` for a stash's file, which is on no side of the index.
     section: Option<Section>,
     path: PathBytes,
+    /// The file itself, for a card that shows more than its lines.
+    of: Option<Of>,
     diff: Arc<FileDiff>,
     /// Whose each hunk is, when they are a conflict's.
     parts: Vec<Part>,
@@ -265,16 +270,20 @@ fn sent(section: Option<Section>, path: PathBytes, body: Body) -> Sent {
     }
 }
 
+fn stash_source(stash: &StashId) -> DiffSource {
+    DiffSource::Stash {
+        index: stash.index,
+        commit: stash.commit.clone(),
+    }
+}
+
 fn read_stash(
     repo: &dyn Repo,
     stash: &StashId,
     host: &Host,
     over: &gitten_core::differ::Overrides,
 ) -> Result<Vec<Sent>, String> {
-    let source = DiffSource::Stash {
-        index: stash.index,
-        commit: stash.commit.clone(),
-    };
+    let source = stash_source(stash);
     match refresh::load(&Reload::Diff { source }, repo, host, over)? {
         Reloaded::Diff { files, .. } => Ok(files
             .into_iter()
@@ -291,6 +300,7 @@ fn read_stash(
 /// changed, or wants another frame to lay itself out in.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let shown = s.screen == Screen::Changes;
+    let pictured = media::poll(s, tx, shelf);
     let landed = land(s);
     if landed && let Some(key) = s.changes.page.reveal.take() {
         go_to(s, key, tx);
@@ -298,7 +308,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if shown {
         ask(s);
     }
-    landed || (shown && s.changes.page.pending.get())
+    landed || pictured || (shown && s.changes.page.pending.get())
 }
 
 /// Takes what a worker read, if it is in.
@@ -376,8 +386,17 @@ impl Page {
             } else {
                 over_parts(&file.parts)
             };
+            let path = file.path.clone();
+            let of = match (file.section, &self.of) {
+                _ if file.note.is_some() => None,
+                (Some(section), _) => Some(Of::new(section.source(path.clone()), path)),
+                (None, stash) => stash
+                    .as_ref()
+                    .map(|stash| Of::named(stash_source(stash), &path)),
+            };
             self.cards.push(Card {
                 key,
+                of,
                 section: file.section,
                 path: file.path,
                 diff: file.diff,
@@ -398,6 +417,7 @@ impl Page {
                 )
             })
             .collect();
+        self.media.stale();
         self.version += 1;
     }
 
@@ -446,8 +466,10 @@ impl Page {
 
     fn body_height(&self, i: usize) -> f32 {
         let (card, file) = (&self.cards[i], &self.painted[i]);
-        if card.note.is_some() || file.hunks.is_empty() {
-            NOTE_H
+        if card.note.is_some() {
+            t::NOTE_H
+        } else if let Some(of) = card::pictured(&self.media, file, card.of.as_ref()) {
+            self.media.height(of, self.width)
         } else {
             card::height(file, &card.over)
         }
@@ -462,8 +484,9 @@ impl Page {
         t::CARD_HEAD_H + body + t::CARD_GAP
     }
 
-    fn heights_version(&self) -> (u64, u64) {
-        (self.version, self.laid.get())
+    fn heights_version(&self) -> Heights {
+        // Neither ever goes back, so their sum never repeats.
+        (self.version + self.media.version(), self.laid.get())
     }
 
     /// Where each card starts, from the first one's top.
@@ -629,7 +652,12 @@ const CARDS: Cards = Cards {
     get_mut: |s, i| s.changes.page.painted.get_mut(i),
     over: over_hunk,
     wash,
+    shelf,
 };
+
+fn shelf(s: &State) -> &Media {
+    &s.changes.page.media
+}
 
 /// The page as a scroll viewport.
 pub fn view(s: &State) -> El {
@@ -728,6 +756,7 @@ fn file_card(s: &State, i: usize, card: &Card) -> El {
     let page = &s.changes.page;
     let file = &page.painted[i];
     let folded = page.folded(i);
+    let shown = card::pictured(&page.media, file, card.of.as_ref()).filter(|_| !folded);
     let head = ui::card_head()
         .sticky_top(0.0)
         .child(
@@ -743,16 +772,19 @@ fn file_card(s: &State, i: usize, card: &Card) -> El {
         .child(ui::spring())
         .children(
             (!folded)
-                .then(|| card::document(s, i, file, CARDS))
+                .then(|| card::document(s, i, file, card.of.as_ref(), CARDS))
                 .flatten(),
         )
         .child(card::stats(file.adds, file.dels, file.moved))
+        .children(shown.and_then(|of| media::open_button(s, shelf, &card.key, of)))
         .children(card.section.map(|section| side_button(card, section)));
     let body = match &card.note {
         _ if folded => el(),
         Some(note) => note_row(card, note),
-        None if file.hunks.is_empty() => line_of("No text changes".into()),
-        None => card::rows(s, i, file, card.over.clone(), CARDS),
+        None => match shown {
+            Some(of) => page.media.view(s, shelf, &card.key, of, page.width),
+            None => card::rows(s, i, file, card.over.clone(), CARDS),
+        },
     };
     ui::card(format!("{}-card", card.key))
         .hover_group()
@@ -789,20 +821,10 @@ fn side_button(card: &Card, section: Section) -> El {
         })
 }
 
-fn line_of(text: String) -> El {
-    row()
-        .w_full()
-        .h(NOTE_H)
-        .px(14.0)
-        .gap(8.0)
-        .items_center()
-        .child(ui::muted(text).min_w(0.0).truncate())
-}
-
 fn note_row(card: &Card, note: &Note) -> El {
     match note {
-        Note::Failed(why) => line_of(why.clone()),
-        Note::Later(lines) => line_of(ui::count(*lines, "line")).child(
+        Note::Failed(why) => media::line(why.clone()),
+        Note::Later(lines) => media::line(ui::count(*lines, "line")).child(
             Button::new(format!("{}-show", card.key), "Show")
                 .medium()
                 .build()

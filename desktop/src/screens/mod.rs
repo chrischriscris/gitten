@@ -23,7 +23,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.project.is_none() {
         return settings::poll(s);
     }
-    let a = history::poll(s);
+    let a = history::poll(s, tx);
     let b = review::poll(s, tx);
     let c = map::poll(s, tx);
     let d = operations::poll(s);

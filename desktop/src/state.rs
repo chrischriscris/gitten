@@ -26,6 +26,7 @@ use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened};
 use gitten_core::host::Host;
 use gitten_core::operation::Operation;
 use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, StashId, Target};
+use gitten_core::status::PathBytes;
 use gitten_core::worktrees::Worktree;
 use gitten_git::Handle;
 use rune::{TextEdit, Tx, Waker};
@@ -979,6 +980,16 @@ impl State {
         self.apply_section(&desk.raw_path);
         self.show(self.screen);
         self.refresh();
+    }
+
+    /// Where a file of this worktree is on disk.
+    pub fn file_path(&self, path: &PathBytes) -> PathBuf {
+        let top = if self.here_bytes.is_empty() {
+            self.repo_path.clone()
+        } else {
+            path_from_bytes(&self.here_bytes)
+        };
+        top.join(path_from_bytes(path.as_bytes()))
     }
 
     /// Puts the draft away with the desk it is for, as the window leaves it.

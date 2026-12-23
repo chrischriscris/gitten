@@ -121,6 +121,9 @@ task; match them.
   rebase takes that box's place, and a notice sits above it.
 - **A file's diff is a card** (`changes/card.rs`), the same on every view.
   Changes reads its page of them in `changes/page.rs`, newest question wins.
+- **A file with no text** shows what it holds in the same card (`src/media.rs`):
+  pictures and PDF pages side by side, anything else in one line, with Open.
+  [docs/blobs.md](../docs/blobs.md) has the rules.
 - **Nothing being read moves.** A diff, a card, marking one reviewed, folding it
   and jumping to the next all happen at once (`tx.settle()`). Motion is for what
   is around the code: tabs, the sidebar, the panel's lists, popovers.

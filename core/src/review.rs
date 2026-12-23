@@ -519,30 +519,38 @@ fn classify_in(files: &[FileDiff], reviewed: &HashSet<HunkId>, commit: Option<&s
             None => (None, file.path.clone()),
         };
         if file.hunks.is_empty() {
-            if let Some(old) = old_path {
-                let id = HunkId {
-                    commit: commit.map(str::to_owned),
-                    path: file.path.clone(),
-                    header: String::new(),
-                };
-                let detail = format!("{old}{RENAME_SEPARATOR}{display_path}");
-                let item = HunkItem {
-                    index,
-                    id,
-                    kind: Kind::Renamed,
-                    path: display_path,
-                    header: String::new(),
-                    lines: Vec::new(),
-                    line_start: 0,
-                    line_end: 0,
-                    added: 0,
-                    removed: 0,
-                    detail: Some(detail),
-                };
-                let slot = kind_slot(Kind::Renamed);
-                buckets[slot].push(item);
-                index += 1;
-            }
+            // A picture, a mode, a rename: no line to show, and still a
+            // change somebody has to see.
+            let id = HunkId {
+                commit: commit.map(str::to_owned),
+                path: file.path.clone(),
+                header: String::new(),
+            };
+            let kind = if old_path.is_some() {
+                Kind::Renamed
+            } else if is_generated_path(&file.path) {
+                Kind::Generated
+            } else if reviewed.contains(&id) {
+                Kind::Reviewed
+            } else {
+                Kind::Unreviewed
+            };
+            let detail = old_path.map(|old| format!("{old}{RENAME_SEPARATOR}{display_path}"));
+            let item = HunkItem {
+                index,
+                id,
+                kind,
+                path: display_path,
+                header: String::new(),
+                lines: Vec::new(),
+                line_start: 0,
+                line_end: 0,
+                added: 0,
+                removed: 0,
+                detail,
+            };
+            buckets[kind_slot(kind)].push(item);
+            index += 1;
             continue;
         }
         for hunk in &file.hunks {
@@ -686,6 +694,16 @@ mod tests {
         );
         let groups = classify(&[file("a.rs", vec![mixed])], &HashSet::new());
         assert_eq!(kinds(&groups), vec![(Kind::Unreviewed, 1)]);
+    }
+
+    #[test]
+    fn a_file_with_no_text_is_still_to_be_reviewed() {
+        let files = [file("logo.png", vec![])];
+        let groups = classify(&files, &HashSet::new());
+        assert_eq!(kinds(&groups), vec![(Kind::Unreviewed, 1)]);
+        let id = groups[0].items[0].id.clone();
+        let groups = classify(&files, &HashSet::from([id]));
+        assert_eq!(kinds(&groups), vec![(Kind::Reviewed, 1)]);
     }
 
     #[test]

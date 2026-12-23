@@ -7,6 +7,7 @@ use std::rc::Rc;
 use rune::{Color, El, col, el, row};
 
 use crate::diff;
+use crate::media::{self, Of, Shelf};
 use crate::state::State;
 use crate::tokens as t;
 use crate::ui;
@@ -23,6 +24,8 @@ pub struct Cards {
     pub over: fn(&State, usize, usize) -> El,
     /// What hunk `h`'s lines are washed with, when it is not theirs to say.
     pub wash: fn(&State, usize, usize) -> Option<Color>,
+    /// The pictures of the screen the cards are on.
+    pub shelf: Shelf,
 }
 
 /// Which hunk each row of a file's card falls in, and how tall what stands
@@ -77,6 +80,12 @@ pub fn bands(file: &diff::File) -> Rc<[f32]> {
 pub fn height(file: &diff::File, over: &[f32]) -> f32 {
     let hunks: f32 = file.hunks.iter().map(|h| h.height()).sum();
     hunks + over.iter().sum::<f32>() + t::CARD_PB
+}
+
+/// The picture of a file that is shown for its text: all there is of one
+/// with no text, or a drawing somebody asked to see drawn.
+pub fn pictured<'a>(shelf: &media::Media, file: &diff::File, of: Option<&'a Of>) -> Option<&'a Of> {
+    of.filter(|of| file.hunks.is_empty() || shelf.rendered(of))
 }
 
 /// The rows of file `i`.
@@ -147,12 +156,24 @@ pub fn stats(adds: usize, dels: usize, moved: usize) -> El {
     stats
 }
 
-/// A Markdown file's switch between how it reads and how it is written.
-pub fn document(s: &State, i: usize, file: &diff::File, cards: Cards) -> Option<El> {
+/// The switch of a file that can be seen as more than its text: a Markdown
+/// file between how it reads and how it is written, a drawing between what
+/// it draws and what it says.
+pub fn document(
+    s: &State,
+    i: usize,
+    file: &diff::File,
+    of: Option<&Of>,
+    cards: Cards,
+) -> Option<El> {
+    let key = format!("{}-document-{i}", cards.key);
+    if let Some(of) = of.filter(|_| !file.hunks.is_empty() && media::drawable(&file.path)) {
+        return Some(media::switch(s, cards.shelf, &key, of));
+    }
     file.markdown().then(|| {
         ui::document_switch(
             &s.pills,
-            &format!("{}-document-{i}", cards.key),
+            &key,
             file.hunks.first().is_some_and(|h| h.rendering),
             true,
             move |s, on| {

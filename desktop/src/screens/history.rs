@@ -13,6 +13,7 @@ use gitten_core::differ::Overrides;
 use gitten_core::graph::{Draw, MAX_LANES, plan};
 use gitten_core::prepared::Prepared;
 use gitten_core::source::DiffSource;
+use gitten_core::status::PathBytes;
 use gitten_core::theme::Theme;
 use gitten_core::{Commit, FileDiff, LineKind, assign_lanes};
 use rune::{
@@ -21,6 +22,7 @@ use rune::{
 };
 
 use crate::diff;
+use crate::media::{self, Media, Of};
 use crate::notice::run;
 use crate::screens::changes::card::{self, Cards};
 use crate::shell;
@@ -76,6 +78,7 @@ pub struct Model {
     body: String,
     /// The file whose diff stands where the commit list was.
     open: Option<Open>,
+    media: Media,
     rows: usize,
     focus_pending: bool,
     /// The commit-detail rail on the right; the commit list is the main
@@ -93,6 +96,7 @@ impl Default for Model {
             files_error: None,
             body: String::new(),
             open: None,
+            media: Default::default(),
             rows: 30,
             focus_pending: true,
             panes: ui::SidePanes::new(
@@ -142,6 +146,8 @@ struct Open {
     /// Its colours, on their way from a worker.
     rx: Option<Receiver<Prepared>>,
     painted: Option<diff::File>,
+    /// The file itself, for a card that shows more than its lines.
+    of: Of,
     width: f32,
 }
 
@@ -155,7 +161,12 @@ const OPEN: Cards = Cards {
         None => el(),
     },
     wash: |_, _, _| None,
+    shelf,
 };
+
+fn shelf(s: &State) -> &Media {
+    &s.history.media
+}
 
 impl Model {
     /// A file's diff stands where the commits were.
@@ -200,7 +211,9 @@ fn open_file(s: &mut State, path: &str) {
     let host = s.host.clone();
     let rx = s.spawn_read(move |_| diff::prepare(std::slice::from_ref(&*file), &host));
     let width = s.history.open.as_ref().map_or(0.0, |o| o.width);
+    let source = DiffSource::Commit { sha: sha.clone() };
     s.history.open = Some(Open {
+        of: Of::named(source, &PathBytes::from(path)),
         sha,
         path: path.to_string(),
         rx: Some(rx),
@@ -236,8 +249,8 @@ fn left_commit(s: &mut State) {
 
 /// Folds in this screen's background answers; true when something visible
 /// changed.
-pub fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = media::poll(s, tx, shelf);
     if let Some(open) = &mut s.history.open
         && let Some(rx) = &open.rx
     {
@@ -405,8 +418,8 @@ fn file_pane(s: &State, open: &Open) -> El {
         .child(step("history-prev-file", "Previous", -1))
         .child(step("history-next-file", "Next", 1));
     let card = match &open.painted {
-        Some(file) if file.hunks.is_empty() => ui::muted(format!("{} · no text", open.path)),
         Some(file) => {
+            let shown = card::pictured(&s.history.media, file, Some(&open.of));
             let stats = card::stats(file.adds, file.dels, file.moved);
             ui::card("history-file-0")
                 .child(
@@ -414,10 +427,19 @@ fn file_pane(s: &State, open: &Open) -> El {
                         .sticky_top(0.0)
                         .child(ui::path(&file.path))
                         .child(ui::spring())
-                        .children(card::document(s, 0, file, OPEN))
-                        .child(stats),
+                        .children(card::document(s, 0, file, Some(&open.of), OPEN))
+                        .child(stats)
+                        .children(
+                            shown.and_then(|of| media::open_button(s, shelf, "history-file", of)),
+                        ),
                 )
-                .child(card::rows(s, 0, file, card::bands(file), OPEN))
+                .child(match shown {
+                    Some(of) => {
+                        let media = &s.history.media;
+                        media.view(s, shelf, "history-file", of, open.width)
+                    }
+                    None => card::rows(s, 0, file, card::bands(file), OPEN),
+                })
         }
         None => ui::muted("loading").enter_delay(t::motion::LOADING_DELAY),
     };

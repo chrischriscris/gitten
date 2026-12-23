@@ -17,7 +17,7 @@ use crate::status::PathBytes;
 ///
 /// Pure data, like everything in this crate — git reads it, clients draw it,
 /// and neither teaches the other about the pair.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiffSource {
     /// `HEAD`'s tree → the index: the staged side of one path.
     Staged { path: PathBytes },

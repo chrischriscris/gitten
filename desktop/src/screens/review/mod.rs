@@ -20,6 +20,7 @@ use gitten_core::prepared::Prepared;
 use gitten_core::refs::HeadState;
 use gitten_core::review::{self, By, CommitDiff, Group, GroupKey, HunkId, HunkItem, Kind};
 use gitten_core::source::DiffSource;
+use gitten_core::status::PathBytes;
 use gitten_core::theme::Theme;
 use gitten_core::tree::{self, RowKind, Tree};
 use rune::{
@@ -28,6 +29,7 @@ use rune::{
 };
 
 use crate::diff;
+use crate::media::{self, Media, Of};
 use crate::screens::changes::card::stats;
 use crate::screens::facts;
 use crate::shell;
@@ -148,6 +150,9 @@ pub struct Model {
     shared_width: Arc<AtomicU32>,
     painted: Vec<diff::File>,
     painted_at: HashMap<HunkId, (usize, usize)>,
+    /// The files with no lines, which show what they hold instead.
+    pictures: HashMap<HunkId, Of>,
+    media: Media,
     /// Bumped whenever a card's settled height may have changed (load,
     /// mark, regroup, a moved card opened), so the cards list can skip
     /// re-deriving its height estimates while it stands.
@@ -317,6 +322,9 @@ impl Model {
         self.commit_diffs.clear();
         self.painted.clear();
         self.painted_at.clear();
+        self.pictures.clear();
+        // The same names, at wherever the branch is now.
+        self.media.stale();
         self.append_paint(&loaded.files, loaded.prepared, None, host);
         diff::install(&mut self.painted, loaded.laid);
         if self.fingerprint != loaded.fingerprint {
@@ -344,7 +352,22 @@ impl Model {
     ) {
         let base = self.painted.len();
         self.painted.extend(diff::adopt(prepared, host, self.width));
+        let source = || match commit {
+            Some(sha) => DiffSource::Commit { sha: sha.into() },
+            None => compared(&self.base),
+        };
         for (f, file) in files.iter().enumerate() {
+            if file.hunks.is_empty() {
+                let path = PathBytes::from(file.path.as_str());
+                self.pictures.insert(
+                    HunkId {
+                        path: file.path.clone(),
+                        header: String::new(),
+                        commit: commit.map(str::to_owned),
+                    },
+                    Of::named(source(), &path),
+                );
+            }
             for (h, hunk) in file.hunks.iter().enumerate() {
                 self.painted_at.insert(
                     HunkId {
@@ -576,6 +599,14 @@ impl Model {
     /// painted rows supply both the virtual estimate and mounted layout.
     fn card_height(&self, item: &HunkItem) -> f32 {
         let open = self.open(item, self.reviewed.contains(&item.id));
+        if let Some(of) = self.pictures.get(&item.id) {
+            let shown = if open {
+                self.media.height(of, self.width)
+            } else {
+                0.0
+            };
+            return t::CARD_HEAD_H + shown + t::CARD_GAP;
+        }
         let lines = self
             .painted_at
             .get(&item.id)
@@ -920,8 +951,12 @@ fn start_notes(s: &mut State, force: bool) {
 /// Folds in this screen's background answers; true only when visible state
 /// changed. A read still in flight needs no polling: its waker wakes the loop
 /// when the answer lands.
+fn shelf(s: &State) -> &Media {
+    &s.review.media
+}
+
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = notes_ui::poll(s, tx);
+    let mut changed = notes_ui::poll(s, tx) | media::poll(s, tx, shelf);
     let answer = match &s.review.rx {
         Some(rx) => match rx.try_recv() {
             Ok(loaded) => Some(Some(loaded)),
@@ -1131,6 +1166,13 @@ fn load_commits(
     .collect()
 }
 
+/// What a branch holds that its base does not.
+fn compared(base: &str) -> DiffSource {
+    DiffSource::Revspec {
+        arg: format!("{base}...HEAD"),
+    }
+}
+
 fn load_review(
     repo: &dyn gitten_git::Repo,
     host: &Host,
@@ -1140,9 +1182,7 @@ fn load_review(
     width: &AtomicU32,
 ) -> Loaded {
     let diff = Reload::Diff {
-        source: DiffSource::Revspec {
-            arg: format!("{base}...HEAD"),
-        },
+        source: compared(&base),
     };
     let files = if base.is_empty() {
         Vec::new()
@@ -2212,6 +2252,8 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
         label = label.child(ui::muted(text).truncate().shrink_by(1000.0).ml(10.0));
     }
     let open = m.open(item, reviewed);
+    let picture = m.pictures.get(&item.id).filter(|_| open);
+    let key = format!("hunk-{}", item.index);
     let card = ui::card(format!("hunk-{}", item.index)).child(
         // The head sticks while its card scrolls through the viewport: a
         // card taller than the pane keeps its path, range, tag and
@@ -2228,11 +2270,15 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
             )
             .child(ui::spring())
             .children(presentation(s, item))
+            .children(picture.and_then(|of| media::open_button(s, shelf, &key, of)))
             .child(stats(item.added, item.removed, 0))
             .child(reviewed_button(item, reviewed, mark)),
     );
     if !open {
         return card;
+    }
+    if let Some(of) = picture {
+        return card.child(m.media.view(s, shelf, &key, of, m.width));
     }
     card.child(
         col()

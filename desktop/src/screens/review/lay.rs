@@ -87,7 +87,11 @@ impl Model {
         } else {
             self.notes_measure() as u64
         };
-        (self.estimates_version, self.laid.get() << 16 | notes)
+        (
+            // Neither ever goes back, so their sum never repeats.
+            self.estimates_version.wrapping_add(self.media.version()),
+            self.laid.get() << 16 | notes,
+        )
     }
 }
 

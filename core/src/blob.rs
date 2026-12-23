@@ -143,6 +143,68 @@ impl Kind {
             Kind::Opaque => "opaque",
         }
     }
+
+    /// What a path claims to be, by its extension: enough to hold a place for
+    /// a file whose bytes are still being read, and never the last word on it.
+    pub fn claimed(path: &str) -> Option<Self> {
+        Some(match extension(path)?.as_str() {
+            "png" => Kind::Png,
+            "jpg" | "jpeg" => Kind::Jpeg,
+            "gif" => Kind::Gif,
+            "webp" => Kind::Webp,
+            "bmp" => Kind::Bmp,
+            "ico" => Kind::Ico,
+            "tif" | "tiff" => Kind::Tiff,
+            "svg" => Kind::Svg,
+            "pdf" => Kind::Pdf,
+            _ => return None,
+        })
+    }
+
+    /// Whether an image decoder is what draws it.
+    pub fn is_picture(self) -> bool {
+        !matches!(self, Kind::Pdf | Kind::Text | Kind::Opaque)
+    }
+}
+
+/// The last extension of a path's file name, lowercased.
+fn extension(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    let (stem, ext) = name.rsplit_once('.')?;
+    (!stem.is_empty()).then(|| ext.to_ascii_lowercase())
+}
+
+/// Whether the system's application for this file reads it rather than runs
+/// it. A list of what is known to be safe: the file came out of a repository,
+/// and opening a script or an installer is running what somebody committed.
+pub fn opens_as_document(path: &str) -> bool {
+    const DOCUMENTS: [&str; 37] = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic", "avif", "psd",
+        "pdf", "mp4", "m4v", "mov", "webm", "mkv", "avi", "mp3", "m4a", "wav", "flac", "ogg",
+        "aac", "docx", "xlsx", "pptx", "odt", "ods", "odp", "pages", "numbers", "key", "ttf",
+        "otf", "epub",
+    ];
+    extension(path).is_some_and(|ext| DOCUMENTS.contains(&ext.as_str()))
+}
+
+/// A size as a person reads it: `214 KB`, `2.4 MB`.
+pub fn size_text(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    let mut unit = "bytes";
+    for next in ["KB", "MB", "GB", "TB"] {
+        // What would round up to four digits belongs to the next unit.
+        if size < 999.5 {
+            break;
+        }
+        size /= 1000.0;
+        unit = next;
+    }
+    match unit {
+        "bytes" if bytes == 1 => "1 byte".into(),
+        "bytes" => format!("{bytes} bytes"),
+        _ if size < 9.95 => format!("{size:.1} {unit}"),
+        _ => format!("{size:.0} {unit}"),
+    }
 }
 
 /// A PDF's header, which the format allows to be preceded by up to a kilobyte
@@ -459,6 +521,50 @@ mod tests {
 
     /// Every kind is decided by the bytes, and the ones a viewer can draw are
     /// named. A wrong answer here is a picture that does not appear.
+    #[test]
+    fn a_path_only_claims_what_its_extension_says() {
+        assert_eq!(Kind::claimed("docs/Logo.PNG"), Some(Kind::Png));
+        assert_eq!(Kind::claimed("a.b/report.pdf"), Some(Kind::Pdf));
+        assert_eq!(Kind::claimed("a.png/readme"), None);
+        assert_eq!(Kind::claimed(".svg"), None);
+    }
+
+    #[test]
+    fn only_what_is_read_and_not_run_opens() {
+        for safe in ["a.png", "b.PDF", "c/d.docx", "clip.mp4"] {
+            assert!(opens_as_document(safe), "{safe}");
+        }
+        for runs in [
+            "run.command",
+            "x.png.command",
+            "App.app",
+            "setup.pkg",
+            "a.sh",
+            "page.html",
+            "logo.svg",
+            "tool",
+            "a.jar",
+        ] {
+            assert!(!opens_as_document(runs), "{runs}");
+        }
+    }
+
+    #[test]
+    fn sizes_read_like_a_file_manager_writes_them() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1_000, "1.0 KB"),
+            (214_300, "214 KB"),
+            (999_600, "1.0 MB"),
+            (2_440_000, "2.4 MB"),
+            (5_000_000_000, "5.0 GB"),
+        ] {
+            assert_eq!(size_text(bytes), text);
+        }
+    }
+
     #[test]
     fn a_kind_comes_from_the_header_and_not_the_name() {
         assert_eq!(Kind::of(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), Kind::Png);
