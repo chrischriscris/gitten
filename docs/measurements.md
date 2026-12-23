@@ -890,6 +890,34 @@ The five reads run side by side and the window waits 120 ms for them, then opens
 and says `loading` for what is missing. The desk picker's survey of the 31
 worktrees went from 12.5 s to 6.5 s: a `git status` each, four at a time.
 
+### Many changed files
+
+Changes with 525 files changed, headless at 1440×900 and 120 fps on an i5-1035G1
+under Linux. *Before* is `59f6b49`; after is the files list virtual past 80 rows
+and Rune at `080b627`.
+
+```sh
+desktop/scripts/frames.sh changes REPO --script steps.json
+```
+
+The steps scroll the list (x 120, six flicks of 1800 px, half a second apart),
+or click a file and press `j` 90 times at 30 a second.
+
+| slowest frame, ms | before | after |
+|---|---|---|
+| the list landing | 416 | 102 |
+| scrolling the list | 17 | 5 |
+| `j` held down | 219 | 35 |
+
+Frames over 8.3 ms while scrolling the list went from 288 of 378 to between none
+and 3 of 480, run to run: with other work on the machine the slowest reaches
+10 ms. Every read is in after 315 ms instead of 660.
+
+`j` was text. Shaping a line with a ligature in it (`//`, `->`, `!=`) cost 615 µs
+on average on this repository's diffs and one without 13 µs; the newer Rune takes
+56 µs. Three operators to a line still take it 195 µs. The `NL` cut of the face,
+which has no ligatures, takes 40.
+
 ## Not reproducible from this repo
 
 These decided things, so they are recorded in full. Each was run in a throwaway

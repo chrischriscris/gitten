@@ -24,10 +24,10 @@ gitten-core = { path = "../core" }
 gitten-git = { path = "../git" }
 gitten-app = { path = "../app" }
 # Open repository… asks the platform for a folder, which Rune leaves off.
-rune = { git = "https://github.com/anomalyco/rune", rev = "0e644dd1010392233fd88222abcb7eefeab5882f", features = ["native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", features = ["native-file-dialog"] }
 # Scroll bars (`ui::bar`): Rune's own viewports draw none. Without the
 # default syntax lexers, which the window gets from core instead.
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "0e644dd1010392233fd88222abcb7eefeab5882f", default-features = false, features = ["shell-layout"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false, features = ["shell-layout"] }
 
 # Rune unoptimized is unusably slow, as GPUI is at the root: optimize every
 # dependency in dev builds, keep our own crates light and debuggable.

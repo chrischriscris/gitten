@@ -89,7 +89,7 @@ the bare binary; there is no Linux bundle, on purpose.
   "Oops", never "Looks good!". `1 file`, `2 files`: count the plural.
 - **The window is a desktop app.** Mouse first: everything is pressable and
   hoverable; keys are for what you do often and are shown as keycaps.
-- **Rune's API**: `~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/0e644dd/docs/api-index.md`
+- **Rune's API**: `~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/080b627/docs/api-index.md`
   lists every `El`, `Cx`, `Tx` and `App` method. Grep it before guessing a
   name. There is no `.p()` or `.m()`: use `.px().py()` and `.mx().my()`.
 
