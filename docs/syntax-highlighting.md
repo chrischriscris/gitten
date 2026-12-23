@@ -33,9 +33,14 @@ a bracket, an operator — is skipped, and so is the rest of its run. The opener
 have a bit per category, so each attempt declines on the first byte instead of
 walking its patterns.
 
+Inside a comment or a string only a few bytes matter: its end, a newline, a
+backslash. `find_any` looks for them eight bytes at a time, and finds the next
+marker in Markdown prose the same way.
+
 Nearly every word is looked up as a possible keyword and most are not one, so the
-lookup compares no strings: `Words` packs a word of up to sixteen bytes into two
-integers and probes a sparse table for it.
+lookup compares no strings. Most words stop at their first byte and length, which
+no keyword has together; `Words` packs the rest, up to sixteen bytes, into two
+integers and probes a sparse table for them.
 
 The one non-obvious invariant: **a byte whose opener matched but whose rule then
 declined must still advance the cursor.** An apostrophe in HTML prose, a `#`

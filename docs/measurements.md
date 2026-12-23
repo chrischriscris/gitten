@@ -239,6 +239,16 @@ of six interleaved rounds on an i5-1035G1 under Linux with its clock capped at
 
 What is left is mostly the scan itself, about nine cycles a byte.
 
+A second pass searches comments, strings and Markdown prose eight bytes at a time,
+and drops most words by their first byte and length before the table is probed.
+Same command, input, machine and rounds, with the clock no longer capped, so these
+times do not compare with the ones above:
+
+| | before | after |
+|---|---|---|
+| `prepare`, wall on 8 threads | 17.0 ms | 16.1 ms |
+| of which syntax, cpu | 55.1 ms | 46.2 ms |
+
 ### The Markdown layout pass
 
 `markdown::lay_out` — block classification, marker removal, range remapping. Runs
