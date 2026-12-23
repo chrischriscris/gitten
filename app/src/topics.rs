@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -123,14 +123,17 @@ pub fn spawn_cancelable(
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<String, String> {
     let (program, args) = argv.split_first().ok_or("No command configured")?;
-    let mut child = Command::new(program)
+    let mut child = gitten_git::programs::command_like_shell(program)
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{program}: {e}"))?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("{program} not found"),
+            _ => format!("{program}: {e}"),
+        })?;
     // Drain both pipes while writing so a full pipe cannot stall the timeout.
     let deadline = Instant::now() + timeout;
     let stdout = read_pipe(child.stdout.take().unwrap());

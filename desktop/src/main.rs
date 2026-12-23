@@ -46,6 +46,8 @@ const SCENES: &[(&str, SceneFn)] = &[
 ];
 
 fn main() {
+    // Opened from the Dock, the user's own `PATH` is their shell's to say.
+    gitten_git::programs::ask_shell();
     let state = match Args::parse().and_then(State::open) {
         Ok(state) => state,
         Err(exit) => exit.finish(),

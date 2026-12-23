@@ -27,6 +27,7 @@
 //! write can never be steered through a link somebody planted.
 
 use gitten_core::source::DiffSource;
+use gitten_git::programs::{self, command_like_shell};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
@@ -105,14 +106,14 @@ const CANDIDATES: [Tool; 4] = [
 impl Rasterizer {
     /// The renderer this machine has, or `None` when it has none.
     ///
-    /// Probed once per process: `PATH` does not change under a running app,
+    /// Probed once per process: the `PATH` we run programs with is settled once,
     /// and a lookup is a `stat` per directory per candidate.
     pub fn found() -> Option<Rasterizer> {
         static FOUND: OnceLock<Option<Rasterizer>> = OnceLock::new();
         *FOUND.get_or_init(|| {
             CANDIDATES
                 .into_iter()
-                .find(|tool| on_path(tool.name()).is_some())
+                .find(|tool| programs::find(tool.name()).is_some())
                 .map(|tool| Rasterizer { tool })
         })
     }
@@ -146,7 +147,7 @@ impl Rasterizer {
                 // `-o -` is standard output, `-p n` is one page, `-q` keeps its
                 // progress off our stderr.
                 let out = run(
-                    Command::new("mutool").args([
+                    command_like_shell("mutool").args([
                         "draw",
                         "-q",
                         "-o",
@@ -165,7 +166,7 @@ impl Rasterizer {
             }
             Tool::Ghostscript => {
                 let out = run(
-                    Command::new("gs").args([
+                    command_like_shell("gs").args([
                         "-q",
                         "-dNOPAUSE",
                         "-dBATCH",
@@ -196,7 +197,7 @@ impl Rasterizer {
                 let result = (|| {
                     write_new(&pdf_path, pdf)?;
                     run(
-                        Command::new("pdftoppm")
+                        command_like_shell("pdftoppm")
                             .args([
                                 "-png",
                                 "-singlefile",
@@ -233,7 +234,7 @@ impl Rasterizer {
                     write_new(&pdf_path, pdf)?;
                     let size = PAGE_PX.to_string();
                     run(
-                        Command::new("qlmanage")
+                        command_like_shell("qlmanage")
                             .args(["-t", "-s", &size, "-o"])
                             .arg(&dir)
                             .arg(&pdf_path),
@@ -253,21 +254,6 @@ impl Rasterizer {
             }
         }
     }
-}
-
-/// `Some(path)` when `name` is an executable file on `PATH`.
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
 }
 
 /// A command with the document on its standard input, slurping its standard
@@ -726,26 +712,9 @@ mod tests {
                 rasterizer.name()
             );
             assert!(
-                on_path(rasterizer.name()).is_some(),
+                programs::find(rasterizer.name()).is_some(),
                 "a renderer was reported that is not on PATH"
             );
         }
-    }
-
-    /// The lookup is a lookup: a name nothing installs is not found, and the
-    /// non-executable case is refused rather than run.
-    #[test]
-    fn a_lookup_finds_what_is_there_and_nothing_else() {
-        assert!(on_path("gitten-no-such-tool").is_none());
-        let dir = std::env::temp_dir().join(format!("gitten-path-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a temp dir");
-        let plain = dir.join("gitten-not-executable");
-        std::fs::write(&plain, b"#!").expect("written");
-        assert!(!is_executable(&plain), "a mode without x is not a tool");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            !is_executable(Path::new("/")),
-            "a directory is not an executable"
-        );
     }
 }

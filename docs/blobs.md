@@ -79,7 +79,7 @@ C++ and the dependency rule is not worth a document viewer:
 | `gs` | stdin → stdout | everywhere, slower |
 | `qlmanage` | directory thumbnail | every Mac has it; a *thumbnail*, so the page is fitted into a square at the width asked for |
 
-Found **by name on `PATH`**, never by `cfg(target_os)` — plans/003's rule for
+Found **by name on the user's `PATH`** (`gitten_git::programs`), never by `cfg(target_os)` — plans/003's rule for
 external tools, and the reason a Mac with poppler installed gets poppler's page
 rather than Quick Look's. The probe runs once per process and caches its answer.
 No tool at all is not a failure: the card says what the file is and how big.

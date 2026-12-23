@@ -46,6 +46,11 @@ the Dock. `./export` installs `Gitten.app` into `~/Applications`
 Rune has no app-icon hook; the bundle plist is the icon and the app-menu
 name, and `AppSpec`'s title stays `"gitten"`.
 
+Opened from Finder or the Dock, the process has only the system folders on
+its `PATH`. `gitten_git::programs` asks the login shell for the user's own,
+once and in the background, so `claude`, git hooks and the PDF tools are
+found as they are in a terminal. Spawn through it, never `Command::new`.
+
 On Linux the counterpart is a `.desktop` launcher (`assets/gitten.desktop`,
 icon name `dev.gitten.desktop`) plus hicolor PNGs rendered from the same
 two masters by `scripts/linux-icons.sh` — 16/32 px from `small.svg`, the

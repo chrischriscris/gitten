@@ -43,6 +43,8 @@
 //! The OIDs are the reason to want it this way round anyway: a blob's content
 //! never changes, so a diff keyed on the pair of them is cacheable forever.
 
+pub mod programs;
+
 use gitten_core::blob::{Blob, Pair as BlobPair, Side as BlobSide};
 use gitten_core::branchlist::{Own, COMMITS_NAMED};
 use gitten_core::checkouts::Uncommitted;
@@ -67,7 +69,7 @@ use gitten_core::{parse_log, Commit, FileDiff};
 pub use gitten_core::rebase::{FixupKind, Plan, TodoScript};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -93,7 +95,7 @@ fn is_null_oid(oid: &str) -> bool {
 }
 
 fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
+    let out = programs::command("git")
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -113,7 +115,7 @@ fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// reason [`join_raw`] exists for paths. Same process shape, byte arguments.
 fn run_bytes(repo: &Path, args: &[&[u8]]) -> Result<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
-    let out = Command::new("git")
+    let out = programs::command("git")
         .arg("-C")
         .arg(repo)
         .args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
@@ -137,7 +139,7 @@ fn run_bytes(repo: &Path, args: &[&[u8]]) -> Result<Vec<u8>> {
 /// returns git's code plus stdout and stderr as bytes.
 fn run_bytes_status(repo: &Path, args: &[&[u8]]) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
     use std::os::unix::ffi::OsStrExt;
-    let out = Command::new("git")
+    let out = programs::command("git")
         .arg("-C")
         .arg(repo)
         .args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
@@ -165,7 +167,7 @@ fn nul_paths(out: &[u8]) -> impl Iterator<Item = String> + '_ {
 fn run_stdin(repo: &Path, args: &[&[u8]], input: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
-    let mut child = Command::new("git")
+    let mut child = programs::command("git")
         .arg("-C")
         .arg(repo)
         .args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
@@ -207,7 +209,7 @@ fn display_args(args: &[&[u8]]) -> String {
 /// answers without a human — never at changing what git itself reads.
 fn run_env(repo: &Path, args: &[&[u8]], env: &[(&str, &str)]) -> Result<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
-    let mut command = Command::new("git");
+    let mut command = programs::command("git");
     command.arg("-C").arg(repo);
     for (key, value) in env {
         command.env(key, value);
@@ -4421,7 +4423,7 @@ impl Binary {
     /// own summary, and the answer is one cheap rev-parse away.
     fn commit_via(&self, head: &[&[u8]], message: &str) -> Result<String> {
         use std::os::unix::ffi::OsStrExt;
-        let mut child = Command::new("git")
+        let mut child = programs::command("git")
             .arg("-C")
             .arg(&self.root)
             .args(head.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
@@ -5871,7 +5873,7 @@ impl BlobStream {
                 writer: None,
             });
         }
-        let mut child = Command::new("git")
+        let mut child = programs::command("git")
             .arg("-C")
             .arg(repo)
             .args(["cat-file", "--batch"])
@@ -6253,7 +6255,7 @@ impl LogStream {
 
     /// Spawns `git log` and its reader.
     fn spawn(root: &Path, limit: usize) -> Result<Self> {
-        let mut child = Command::new("git")
+        let mut child = programs::command("git")
             .arg("-C")
             .arg(root)
             .args(["log", "--topo-order", "-n", &limit.to_string()])
@@ -6414,6 +6416,7 @@ mod tests {
     use super::*;
     use gitten_core::differ::Whitespace;
     use gitten_core::refs::RefName;
+    use std::process::Command;
 
     /// A throwaway repository, because untracked files and conflicts are the
     /// things that cannot be tested against a canned string: they exist only
