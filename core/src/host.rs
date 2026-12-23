@@ -139,6 +139,9 @@ pub struct Host {
     /// setting, not the machine. The default is
     /// [`crate::desks::DEFAULT_WORKTREES_DIR`].
     pub worktrees_dir: String,
+    /// Folders to look for repositories in, a leading `~/` as it is written.
+    /// Empty looks beside the ones opened before.
+    pub projects: Vec<String>,
     /// Ignored files a worktree can lose without a word, beside the ones
     /// [`crate::ignored`] knows of.
     pub disposable: Vec<String>,
@@ -196,6 +199,7 @@ impl Host {
                 .into(),
             chrome_family: String::from("SF Pro Text"),
             worktrees_dir: crate::desks::DEFAULT_WORKTREES_DIR.into(),
+            projects: Vec::new(),
             disposable: Vec::new(),
             forges: Forges::builtin(),
             agents: Agents::builtin(),

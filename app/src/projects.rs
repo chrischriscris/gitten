@@ -167,6 +167,27 @@ pub struct Listed {
     pub when: Option<i64>,
     /// Nothing is at its path any more.
     pub missing: bool,
+    /// Never opened: [`nearby`] came across it.
+    pub found: bool,
+}
+
+impl Listed {
+    /// Reads a directory and runs no git.
+    fn at(root: PathBuf, when: Option<i64>) -> Listed {
+        let git = root.join(".git");
+        let common = if git.is_dir() { &git } else { &root };
+        // A bare repository is no checkout of its own.
+        let linked = std::fs::read_dir(common.join("worktrees")).map_or(0, |dir| dir.count());
+        Listed {
+            name: name(&root),
+            place: place(&root),
+            worktrees: linked + usize::from(git.exists()),
+            when,
+            missing: !root.exists(),
+            found: false,
+            root,
+        }
+    }
 }
 
 /// The stored list with what to show of each. Reads a directory per
@@ -174,21 +195,102 @@ pub struct Listed {
 pub fn list() -> Vec<Listed> {
     entries()
         .into_iter()
-        .map(|e| {
-            let git = e.path.join(".git");
-            let common = if git.is_dir() { &git } else { &e.path };
-            // A bare repository is no checkout of its own.
-            let linked = std::fs::read_dir(common.join("worktrees")).map_or(0, |dir| dir.count());
-            Listed {
-                name: name(&e.path),
-                place: place(&e.path),
-                worktrees: linked + usize::from(git.exists()),
-                when: e.when,
-                missing: !e.path.exists(),
-                root: e.path,
-            }
-        })
+        .map(|e| Listed::at(e.path, e.when))
         .collect()
+}
+
+/// Where people keep their repositories, for whoever has opened none yet.
+const USUAL: [&str; 8] = [
+    "Projects",
+    "projects",
+    "Code",
+    "code",
+    "Developer",
+    "dev",
+    "src",
+    "repos",
+];
+
+/// How far below a folder a repository is looked for.
+const DEPTH: usize = 3;
+
+/// How many folders are read before giving up: one configured too high up, or
+/// a tree with no repository in it.
+const FOLDERS: usize = 4000;
+
+/// The repositories on this machine that are not in `known`, by name: those
+/// in `dirs`, or, with none configured, beside the known ones and in the
+/// usual places. Reads directories and runs no git.
+pub fn nearby(known: &[Listed], dirs: &[String]) -> Vec<Listed> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let known: Vec<PathBuf> = known.iter().map(|r| norm(&r.root)).collect();
+    let mut found = Vec::new();
+    let mut left = FOLDERS;
+    for dir in folders(&known, dirs, home.as_deref()) {
+        walk(&dir, DEPTH, &mut left, &mut found);
+    }
+    found.sort();
+    found.dedup();
+    found.retain(|root| !known.contains(root));
+    let listed = found.into_iter().map(|root| Listed {
+        found: true,
+        ..Listed::at(root, None)
+    });
+    let mut listed: Vec<Listed> = listed.collect();
+    listed.sort_by_key(|r| (r.name.to_lowercase(), r.place.clone()));
+    listed
+}
+
+/// The folders to look through, none inside another.
+fn folders(known: &[PathBuf], dirs: &[String], home: Option<&Path>) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = if dirs.is_empty() {
+        let beside = known.iter().filter_map(|root| root.parent());
+        let usual = home
+            .into_iter()
+            .flat_map(|h| USUAL.map(|name| h.join(name)));
+        // Home itself, and what is above it, hold everything else too.
+        beside
+            .filter(|dir| home.is_none_or(|home| !norm(home).starts_with(dir)))
+            .map(Path::to_path_buf)
+            .chain(usual)
+            .collect()
+    } else {
+        dirs.iter()
+            .filter(|dir| !dir.trim().is_empty())
+            .map(|dir| crate::desks::expand_worktrees_dir(dir, home))
+            .collect()
+    };
+    all.retain(|dir| dir.is_dir());
+    all.iter_mut().for_each(|dir| *dir = norm(dir));
+    all.sort();
+    // Sorted, so whatever holds a folder is before it.
+    all.dedup_by(|dir, before| dir.starts_with(before));
+    all
+}
+
+/// Notes the repositories at and under `dir`. A linked worktree and a
+/// submodule have a `.git` file, and are their repository's.
+fn walk(dir: &Path, depth: usize, left: &mut usize, found: &mut Vec<PathBuf>) {
+    let git = dir.join(".git");
+    if git.is_dir() {
+        found.push(dir.to_path_buf());
+        return;
+    }
+    if depth == 0 || *left == 0 || git.exists() {
+        return;
+    }
+    *left -= 1;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let folder = entry.file_type().is_ok_and(|t| t.is_dir());
+        if folder && !name.starts_with('.') && !gitten_core::ignored::remade(&name, &[]) {
+            walk(&entry.path(), depth - 1, left, found);
+        }
+    }
 }
 
 /// The path as the filesystem spells it, so `/tmp/x` and `/tmp/x/.` compare
@@ -324,6 +426,43 @@ mod tests {
         let file = scratch("override");
         let _override = EnvOverride::set(&file);
         assert_eq!(path(), file);
+    }
+
+    #[test]
+    fn repositories_beside_the_known_ones_are_found() {
+        let dir = std::env::temp_dir().join(format!("gitten-nearby-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for repo in [
+            "b",
+            "work/a",
+            "work/a/inner",
+            "node_modules/dep",
+            ".hidden/x",
+        ] {
+            std::fs::create_dir_all(dir.join(repo).join(".git")).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("tree")).unwrap();
+        std::fs::write(dir.join("tree/.git"), "gitdir: elsewhere").unwrap();
+        std::fs::create_dir_all(dir.join("1/2/3/4/.git")).unwrap();
+        let names = |known: &[Listed], dirs: &[String]| -> Vec<String> {
+            let all = nearby(known, dirs).into_iter();
+            all.filter(|r| r.found && r.root.starts_with(norm(&dir)))
+                .map(|r| r.name)
+                .collect()
+        };
+        let known = [Listed::at(dir.join("b"), Some(1))];
+        assert_eq!(names(&known, &[]), ["a"]);
+        let at = dir.to_string_lossy().into_owned();
+        assert_eq!(names(&[], &[at.clone(), format!("{at}/work")]), ["a", "b"]);
+        assert!(names(&known, &[format!("{at}/gone")]).is_empty());
+
+        let home = Path::new("/h");
+        let known = [PathBuf::from("/h/api"), PathBuf::from("/api")];
+        assert!(
+            folders(&known, &[], Some(home)).is_empty(),
+            "not all of home"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

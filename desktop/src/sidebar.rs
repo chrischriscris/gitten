@@ -361,7 +361,7 @@ fn projects(s: &State) -> El {
         .repos
         .rows
         .iter()
-        .filter(|r| !r.missing)
+        .filter(|r| !r.missing && !r.found)
         .map(|r| Line {
             root: &r.root,
             name: &r.name,

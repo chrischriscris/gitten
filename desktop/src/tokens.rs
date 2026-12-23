@@ -744,6 +744,10 @@ pub const PANEL_MAX_W: f32 = 640.0;
 /// (half over the rail, half over its neighbour), so it costs neither
 /// pane any width.
 pub const RAIL_GRIP_W: f32 = 6.0;
+/// Above the list a window outside any repository opens on. It hangs from
+/// here, so the field stays where it is as the list under it changes.
+pub const START_PT: f32 = 96.0;
+
 /// The Branches page: a row of its table, the field that searches it, and
 /// the facts of one branch at its right.
 pub const BRANCH_ROW_H: f32 = 38.0;

@@ -126,7 +126,7 @@ fn fill(s: &mut State) {
             ));
         }
     }
-    for repo in crate::repos::others(s, hit).take(MOST) {
+    for repo in crate::repos::others(s, !query.is_empty(), hit).take(MOST) {
         items.push(item(
             "Repositories",
             repo.name.clone(),

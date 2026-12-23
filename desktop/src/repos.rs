@@ -26,7 +26,8 @@ const WAIT_S: f64 = 0.15;
 
 #[derive(Default)]
 pub struct Model {
-    /// The recent repositories, as last read.
+    /// The recent repositories, as last read, then the ones nearby that were
+    /// never opened.
     pub rows: Vec<projects::Listed>,
     listing: Option<Receiver<Vec<projects::Listed>>>,
     filter: TextEdit,
@@ -35,6 +36,8 @@ pub struct Model {
     selected: usize,
     opening: Option<Receiver<Result<Landing, String>>>,
     next: Option<Next>,
+    /// The first page has put the keys in its search field.
+    ready: bool,
     /// A folder is being dragged over the window.
     dropping: bool,
     titled: String,
@@ -81,6 +84,7 @@ pub fn refusal(path: &Path) -> String {
 pub fn start(s: &mut State) {
     s.repos.rows = projects::list();
     refilter(&mut s.repos);
+    list_after(s, || {});
 }
 
 /// Notes the window's repository as the last one opened.
@@ -119,18 +123,25 @@ fn forget(m: &mut Model, root: &Path) {
 /// Reads the list again once `change` is made. A list still being read is
 /// from before it, and its answer goes unheard.
 fn list_after(s: &mut State, change: impl FnOnce() + Send + 'static) {
+    let dirs = s.host.projects.clone();
     s.repos.listing = Some(s.spawn_read(move |_| {
         change();
-        projects::list()
+        let mut rows = projects::list();
+        rows.extend(projects::nearby(&rows, &dirs));
+        rows
     }));
 }
 
 fn refilter(m: &mut Model) {
     let query = m.filter.text.trim().to_lowercase();
+    // At rest the ones opened before are enough to pick from.
+    let all = !query.is_empty() || m.rows.iter().all(|r| r.found);
     m.shown = (0..m.rows.len())
         .filter(|&i| {
             let r = &m.rows[i];
-            r.name.to_lowercase().contains(&query) || r.place.to_lowercase().contains(&query)
+            (all || !r.found)
+                && (r.name.to_lowercase().contains(&query)
+                    || r.place.to_lowercase().contains(&query))
         })
         .collect();
     m.selected = m.selected.min(m.shown.len().saturating_sub(1));
@@ -140,15 +151,17 @@ fn is_here(s: &State, root: &Path) -> bool {
     s.project.as_ref().is_some_and(|p| p.root == root)
 }
 
-/// The other repositories a query names, for Go to.
+/// The other repositories a query names, for Go to: with `found`, those
+/// never opened too.
 pub fn others<'a>(
     s: &'a State,
+    found: bool,
     hit: impl Fn(&str) -> bool + 'a,
 ) -> impl Iterator<Item = &'a projects::Listed> + 'a {
     s.repos
         .rows
         .iter()
-        .filter(move |r| !r.missing && !is_here(s, &r.root) && hit(&r.name))
+        .filter(move |r| (found || !r.found) && !r.missing && !is_here(s, &r.root) && hit(&r.name))
 }
 
 // ----------------------------------------------------------- the switch
@@ -225,6 +238,10 @@ fn resolve(pick: Pick) -> Result<Landing, String> {
 /// Every poll. True when something on screen changed.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if s.screen == Screen::Repositories && !s.repos.ready {
+        s.repos.ready = true;
+        tx.focus("repos-filter", false);
+    }
     if let Some(rx) = &s.repos.listing {
         match rx.try_recv() {
             Ok(rows) => {
@@ -371,7 +388,8 @@ pub fn backdrop() -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| close(s))
 }
 
-pub fn overlay(s: &State) -> El {
+/// The field over the list. Escape in it is `escape`'s, or clears it.
+fn search(s: &State, escape: fn(&mut State, &mut Tx) -> bool) -> El {
     let field = text_input(&s.repos.filter, t::ui())
         .key("repos-filter")
         .on_edit(|s: &mut State| &mut s.repos.filter)
@@ -379,25 +397,24 @@ pub fn overlay(s: &State) -> El {
             s.repos.selected = 0;
             refilter(&mut s.repos);
         })
-        .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+        .on_input_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape {
-                close(s);
-                tx.blur();
-                return true;
+                return escape(s, tx);
             }
             list_key(s, ev, tx)
         })
         .single_line()
-        .label_static("Repositories")
-        .placeholder("Repositories", t::muted())
+        .label_static("Search repositories")
+        .placeholder("Search repositories", t::muted())
         .w_full()
         .min_w(0.0)
         .color(t::text())
         .no_focus_ring();
-    let search = row()
+    row()
         .key("repos-search")
         .w_full()
         .h(32.0)
+        .shrink_by(0.0)
         .px(9.0)
         .gap(6.0)
         .items_center()
@@ -405,7 +422,15 @@ pub fn overlay(s: &State) -> El {
         .fill(t::well())
         .border(1.0, t::line_control())
         .child(icon(&ui::ICON_FILTER, 13.0).color(t::muted()))
-        .child(field);
+        .child(field)
+}
+
+pub fn overlay(s: &State) -> El {
+    let search = search(s, |s, tx| {
+        close(s);
+        tx.blur();
+        true
+    });
     ui::floating("repos")
         .anchored_fit("repo", Side::Bottom, Align::Start, 6.0)
         .w(400.0)
@@ -516,6 +541,10 @@ fn repo_row(s: &State, r: &projects::Listed, at: usize, now: Option<i64>) -> El 
     if here {
         return line;
     }
+    // Not on the list to begin with.
+    if r.found {
+        return line;
+    }
     let root = r.root.clone();
     let forget = ui::row_action(
         format!("repo-forget-{at}"),
@@ -572,10 +601,19 @@ pub fn body(s: &State) -> El {
         .w(520.0)
         .h_full()
         .min_h(0.0)
-        .py(40.0)
+        .pt(t::START_PT)
+        .pb(40.0)
         .gap(14.0)
-        .justify_center()
         .child(ui::words("Repositories", t::heading(), t::text_strong()).shrink_by(0.0));
+    if !s.repos.rows.is_empty() {
+        column = column.child(search(s, |s, tx| {
+            s.repos.filter = TextEdit::new("");
+            refilter(&mut s.repos);
+            // The list is all this window has: its field keeps the keys.
+            tx.focus("repos-filter", false);
+            true
+        }));
+    }
     if !s.repos.rows.is_empty() {
         column = column.child(
             ui::card("repos-card")
@@ -623,6 +661,7 @@ mod tests {
                     worktrees: 1,
                     when: None,
                     missing: false,
+                    found: false,
                 })
                 .collect(),
             ..Model::default()
@@ -657,6 +696,21 @@ mod tests {
         m.filter = TextEdit::new("/r");
         refilter(&mut m);
         assert_eq!(m.shown, [0, 1]);
+    }
+
+    #[test]
+    fn one_never_opened_shows_once_it_is_asked_for() {
+        let mut m = model(&["api", "apiary"]);
+        m.rows[1].found = true;
+        refilter(&mut m);
+        assert_eq!(m.shown, [0]);
+        m.filter = TextEdit::new("api");
+        refilter(&mut m);
+        assert_eq!(m.shown, [0, 1]);
+        m.filter = TextEdit::new("");
+        m.rows[0].found = true;
+        refilter(&mut m);
+        assert_eq!(m.shown, [0, 1], "nothing was ever opened");
     }
 
     /// `NAME` under a fresh directory, with one commit and one edit.

@@ -307,6 +307,27 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
             warn.push("config: [worktrees] is not a table".into())
         }
     }
+    if let Some(projects) = doc.get("projects") {
+        let dirs = projects.as_table().map(|table| {
+            for key in table.keys().filter(|key| *key != "dirs") {
+                warn.push(format!("config: unknown projects.{key}"));
+            }
+            table.get("dirs")
+        });
+        let names = |v: &toml::Value| {
+            let dirs = v.as_array()?.iter();
+            dirs.map(|v| v.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>()
+        };
+        match dirs {
+            None => warn.push("config: [projects] is not a table".into()),
+            Some(None) => {}
+            Some(Some(dirs)) => match names(dirs) {
+                Some(dirs) => host.projects = dirs,
+                None => warn.push("config: projects.dirs expects an array of strings".into()),
+            },
+        }
+    }
     if let Some(mouse) = doc.get("mouse") {
         apply_mouse(host, mouse, &mut warn);
     }
@@ -326,6 +347,7 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
                 | "mouse"
                 | "keys"
                 | "worktrees"
+                | "projects"
         ) {
             warn.push(format!("config: unknown section [{key}]"));
         }
@@ -1049,6 +1071,19 @@ pub fn dump(host: &Host) -> String {
         host.mouse.copy_on_select
     ));
 
+    out.push_str("# Folders to look for repositories in, such as \"~/Projects\". Empty looks\n");
+    out.push_str("# beside the ones opened before.\n");
+    out.push_str(&format!(
+        "[projects]\ndirs = {}\n\n",
+        toml::Value::Array(
+            host.projects
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect()
+        )
+    ));
+
     out.push_str("# Where a new branch's worktree is created, as <dir>/<repo>/<branch>.\n");
     out.push_str(&format!("[worktrees]\ndir = {:?}\n", host.worktrees_dir));
     out.push_str("# Removing a worktree asks before it takes ignored files, except what a\n");
@@ -1684,6 +1719,19 @@ mod tests {
         assert!(warn.is_empty(), "{warn:?}");
         assert_eq!(h.font.family, "Iosevka");
         assert_eq!(h.font.size, 16.0);
+    }
+
+    #[test]
+    fn projects_dirs_round_trip() {
+        let mut h = host();
+        assert!(apply(&mut h, "[projects]\ndirs=['~/code']").is_empty());
+        let text = dump(&h);
+        let mut again = host();
+        assert!(apply(&mut again, &text).is_empty());
+        assert_eq!(again.projects, ["~/code"]);
+        for wrong in ["[projects]\ndirs='x'", "[projects]\nat=1", "projects=1"] {
+            assert_eq!(apply(&mut h, wrong).len(), 1, "{wrong}");
+        }
     }
 
     #[test]

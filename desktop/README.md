@@ -104,13 +104,13 @@ task; match them.
 |---|---|---|
 | Changes | `changes.rs` (+ `changes/`) | every changed file on one page, files and stashes in the panel, conflicts, one draft commit; reference |
 | History | `history.rs` | log, the commit and its files in the panel, a file's diff in place of the list |
-| Branches | `branches.rs` | a repository's branches and worktrees in one table, by what trunk does not have; a branch's commits and actions in the panel, several deleted at once with Undo |
+| Branches | `branches.rs` | a repository's branches and worktrees in one table, by what the nearest long-lived branch does not have; a branch's commits and actions in the panel, several deleted at once with Undo |
 | Operations | `operations.rs` | HEAD's reflog, Restore |
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |
 | Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
 | Push / Pull previews | `preview.rs`, hung off the header | task 5 |
 | Sidebar | `src/sidebar.rs` | repositories, their worktrees and the state of each; beside every screen |
-| Repositories | `src/repos.rs` | what a window outside any repository opens on |
+| Repositories | `src/repos.rs` | what a window outside any repository opens on: the recent ones, and a search that also finds those never opened |
 
 ### What every screen shares
 
