@@ -109,8 +109,11 @@ pub struct StrRule {
 /// is the scanner's hottest question. A binary search asked it with half a dozen
 /// string compares, each through a pointer. Here a word of up to sixteen bytes
 /// is two integers, and one probe of a sparse table settles almost all of them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Words {
+    /// By first byte, the lengths the words have, as bits: 31 is that and longer.
+    /// Most words that are not keywords stop here, before they are read.
+    lengths: [u32; 256],
     /// Open addressing, a quarter full at most, so a probe always meets an empty
     /// slot (`len` zero). A power of two long, or empty.
     slots: Vec<Word>,
@@ -154,13 +157,27 @@ impl Word {
     }
 }
 
+impl Default for Words {
+    fn default() -> Self {
+        Self {
+            lengths: [0; 256],
+            slots: Vec::new(),
+            long: Vec::new(),
+        }
+    }
+}
+
 impl Words {
     fn new(words: &[String]) -> Self {
         let mut out = Self {
+            lengths: [0; 256],
             slots: vec![Word::default(); (words.len() * 4).next_power_of_two()],
             long: Vec::new(),
         };
         for w in words {
+            if let Some(&c) = w.as_bytes().first() {
+                out.lengths[c as usize] |= 1 << w.len().min(31);
+            }
             match Word::pack(w.as_bytes()) {
                 Some(word) => {
                     let mut at = word.hash() & (out.slots.len() - 1);
@@ -177,7 +194,8 @@ impl Words {
 
     #[inline]
     fn contains(&self, w: &[u8]) -> bool {
-        if self.slots.is_empty() {
+        let first = w.first().map_or(0, |&c| self.lengths[c as usize]);
+        if first & 1 << w.len().min(31) == 0 {
             return false;
         }
         let Some(word) = Word::pack(w) else {
