@@ -44,6 +44,7 @@
 //! never changes, so a diff keyed on the pair of them is cacheable forever.
 
 use gitten_core::blob::{Blob, Pair as BlobPair, Side as BlobSide};
+use gitten_core::branchlist::{Own, COMMITS_NAMED};
 use gitten_core::checkouts::Uncommitted;
 use gitten_core::differ::{Differs, Overrides};
 use gitten_core::operation::{Operation, Side};
@@ -409,12 +410,6 @@ fn parse_branch_activity(raw: &[u8]) -> Vec<BranchActivity> {
     out
 }
 
-/// Union of branch histories outside trunk, with behind counts by tip OID.
-pub struct BranchHistory {
-    pub commits: Vec<Commit>,
-    pub behind: std::collections::HashMap<String, u32>,
-}
-
 /// One repository, as everything behind a client sees it.
 ///
 /// Reads only, for now — writes become verbs on this same trait when they
@@ -531,11 +526,6 @@ pub trait Repo: Send + Sync {
         Err(unserved("a blob"))
     }
 
-    /// Bulk map read. Backends without this capability use bounded individual reads.
-    fn branch_history(&self, _trunk: &str) -> Result<BranchHistory> {
-        Err(unserved("branch histories"))
-    }
-
     /// One commit's whole message, subject and body. The log carries subjects
     /// alone, because a body on every row is a read nobody asked for.
     fn commit_message(&self, _sha: &str) -> Result<String> {
@@ -605,9 +595,10 @@ pub trait Repo: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Full local and tracking ref names whose tips are reachable from base.
-    fn merged_refs(&self, _base: &str) -> Result<Vec<String>> {
-        Ok(Vec::new())
+    /// What `tip` holds that `base` does not have in any form: see
+    /// [`gitten_core::branchlist::Own`].
+    fn own(&self, _base: &[u8], _tip: &[u8]) -> Result<Own> {
+        Err(unserved("what a branch holds"))
     }
 
     /// The branches as the remotes hold them, as of the last fetch. See
@@ -2328,48 +2319,6 @@ impl Repo for Binary {
         Ok(out)
     }
 
-    fn branch_history(&self, trunk: &str) -> Result<BranchHistory> {
-        // Git before 2.41 rejects this atom. Probe by doing the actual read.
-        let format = format!("--format=%(objectname) %(ahead-behind:{trunk})");
-        let refs = run_bytes(
-            &self.root,
-            &[
-                b"for-each-ref",
-                format.as_bytes(),
-                b"refs/heads",
-                b"refs/remotes",
-            ],
-        )?;
-        let mut behind = std::collections::HashMap::new();
-        for line in String::from_utf8_lossy(&refs).lines() {
-            let mut fields = line.split_whitespace();
-            if let (Some(oid), Some(count)) =
-                (fields.next(), fields.nth(1).and_then(|n| n.parse().ok()))
-            {
-                behind.insert(oid.to_owned(), count);
-            }
-        }
-        let exclude = format!("^{trunk}");
-        let format = format!("--format={LOG_FORMAT}");
-        let bytes = run_bytes(
-            &self.root,
-            &[
-                b"log",
-                b"--topo-order",
-                format.as_bytes(),
-                b"--branches",
-                b"--remotes",
-                b"--end-of-options",
-                exclude.as_bytes(),
-                b"--",
-            ],
-        )?;
-        Ok(BranchHistory {
-            commits: parse_log(&String::from_utf8_lossy(&bytes)),
-            behind,
-        })
-    }
-
     fn commit_message(&self, sha: &str) -> Result<String> {
         let bytes = run(
             &self.root,
@@ -2814,23 +2763,46 @@ impl Repo for Binary {
         Ok(pick.map(|(_, branch)| lossy(branch)))
     }
 
-    fn merged_refs(&self, base: &str) -> Result<Vec<String>> {
-        let bytes = run(
+    fn own(&self, base: &[u8], tip: &[u8]) -> Result<Own> {
+        let range = [base, b"...", tip].concat();
+        // `--cherry-pick` leaves out what `base` has under another id. A
+        // merge commit is never left out: it can hold a change of its own.
+        let raw = run_bytes(
             &self.root,
             &[
-                "for-each-ref",
-                "--merged",
-                base,
-                "--format=%(refname)",
-                "refs/heads",
-                "refs/remotes",
+                b"log",
+                b"--topo-order",
+                b"--right-only",
+                b"--cherry-pick",
+                b"--format=%h%x00%s",
+                b"--end-of-options",
+                &range,
+                b"--",
             ],
         )?;
-        Ok(String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(String::from)
-            .collect())
+        let mut own = Own::default();
+        for line in raw.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            if own.count < COMMITS_NAMED {
+                let mut parts = line.splitn(2, |&b| b == 0).map(lossy);
+                own.commits.push((
+                    parts.next().unwrap_or_default(),
+                    parts.next().unwrap_or_default(),
+                ));
+            }
+            own.count += 1;
+        }
+        // Several commits squashed into one match none of them, but merging
+        // them again changes nothing.
+        if own.count > 0 && self.adds_nothing(base, tip) {
+            own = Own::default();
+        }
+        if own.count > 0 {
+            let range = String::from_utf8_lossy(&range).into_owned();
+            (own.added, own.removed) = self.numstat(&[&range])?;
+        }
+        Ok(own)
     }
+
     fn remote_branches(&self) -> Result<Vec<RemoteBranch>> {
         // The other half of the same ref listing — see
         // [`Binary::ref_tables`] for the process and what shares it. Same
@@ -4053,6 +4025,34 @@ impl Repo for Binary {
 }
 
 impl Binary {
+    /// Whether merging `tip` into `base` leaves `base` as it is. False where
+    /// that cannot be told, a conflict included.
+    fn adds_nothing(&self, base: &[u8], tip: &[u8]) -> bool {
+        let tree = [base, b"^{tree}"].concat();
+        let merged = run_bytes(
+            &self.root,
+            &[
+                b"merge-tree",
+                b"--write-tree",
+                b"--no-messages",
+                b"--end-of-options",
+                base,
+                tip,
+            ],
+        );
+        let before = run_bytes(
+            &self.root,
+            &[b"rev-parse", b"--verify", b"--end-of-options", &tree],
+        );
+        match (merged, before) {
+            (Ok(merged), Ok(before)) => {
+                let (merged, before) = (trimmed(&merged), trimmed(&before));
+                !merged.is_empty() && merged == before
+            }
+            _ => false,
+        }
+    }
+
     /// The lines added and removed against `side`, over every tracked file.
     fn numstat(&self, side: &[&str]) -> Result<(usize, usize)> {
         let mut args = vec!["--no-optional-locks", "diff", "--numstat", "-z"];
@@ -15251,6 +15251,44 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn what_a_branch_holds_leaves_out_what_trunk_has_under_another_id() {
+        let repo = Scratch::new("own");
+        let commit = |file: &str, text: &str, subject: &str| {
+            repo.write(file, text.as_bytes());
+            repo.git(&["add", "."]);
+            repo.git(&["commit", "-q", "-m", subject]);
+        };
+        commit("a.txt", "one\n", "base");
+        for branch in ["picked", "squashed", "ahead"] {
+            repo.git(&["checkout", "-q", "-b", branch, "main"]);
+            commit(&format!("{branch}.txt"), "1\n", "first");
+            commit(&format!("{branch}.txt"), "1\n2\n", "second");
+        }
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["cherry-pick", "picked~1", "picked"]);
+        repo.git(&["merge", "-q", "--squash", "squashed"]);
+        repo.git(&["commit", "-q", "-m", "squashed"]);
+        repo.git(&["cherry-pick", "ahead~1"]);
+        commit("a.txt", "one\ntwo\n", "main moves on");
+
+        let git = repo.open();
+        let own = |tip: &[u8]| git.own(b"refs/heads/main", tip).unwrap();
+        assert_eq!(own(b"picked"), Own::default());
+        assert_eq!(own(b"squashed"), Own::default());
+        let ahead = own(b"ahead");
+        assert_eq!(ahead.count, 1);
+        assert_eq!(ahead.commits[0].1, "second");
+        assert!(!ahead.commits[0].0.is_empty());
+        assert_eq!((ahead.added, ahead.removed), (2, 0), "against the fork");
+
+        // A conflict with trunk is not a merge that changes nothing.
+        repo.git(&["checkout", "-q", "-b", "conflict", "main~1"]);
+        commit("a.txt", "one\n2\n", "conflict");
+        assert_eq!(own(b"conflict").count, 1);
+        assert!(git.own(b"refs/heads/gone", b"ahead").is_err());
     }
 
     #[test]

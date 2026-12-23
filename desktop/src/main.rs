@@ -1,7 +1,7 @@
 #![allow(dead_code)] // The design kit (tokens, ui) is ahead of the screens using it.
 //! gitten's desktop window, on Rune.
 //!
-//! `gitten-desktop [commits [REPO] [LIMIT]] [--screen changes|review|history|map|operations]`
+//! `gitten-desktop [commits [REPO] [LIMIT]] [--screen changes|review|history|branches|operations]`
 //!
 //! With the default `tooling` feature the binary also takes Rune's own
 //! flags, which is how every screen is checked without a window:
@@ -36,8 +36,7 @@ const SCENES: &[(&str, SceneFn)] = &[
     ("changes", |s| s.show(Screen::Changes)),
     ("review", |s| s.show(Screen::Review)),
     ("history", |s| s.show(Screen::History)),
-    ("map", |s| s.show(Screen::Map)),
-    ("worktrees", |s| s.show(Screen::Worktrees)),
+    ("branches", |s| s.show(Screen::Branches)),
     ("operations", |s| s.show(Screen::Operations)),
     ("settings", |s| {
         s.settings.prev = Screen::Changes;

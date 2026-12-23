@@ -21,7 +21,7 @@ fn hex(rgb: Rgb) -> Color {
 
 // ---------------------------------------------------------------- surfaces
 
-/// The window behind everything; the map's canvas sits on it too.
+/// The window behind everything.
 pub fn bg() -> Color {
     hex(palette().bg)
 }
@@ -248,7 +248,7 @@ pub fn ours() -> Color {
 pub fn theirs() -> Color {
     hex(palette().theirs)
 }
-/// The main branch and anything neutral on the map.
+/// The main branch and anything neutral beside a coloured one.
 pub fn neutral() -> Color {
     hex(palette().neutral)
 }
@@ -744,14 +744,14 @@ pub const PANEL_MAX_W: f32 = 640.0;
 /// (half over the rail, half over its neighbour), so it costs neither
 /// pane any width.
 pub const RAIL_GRIP_W: f32 = 6.0;
-/// The Map filters rail, and how far it can be dragged.
-pub const MAP_RAIL_LEFT_W: f32 = 220.0;
-pub const MAP_RAIL_LEFT_MIN_W: f32 = 165.0;
-pub const MAP_RAIL_LEFT_MAX_W: f32 = 440.0;
-/// The Map branch-detail rail, and how far it can be dragged.
-pub const MAP_RAIL_RIGHT_W: f32 = 300.0;
-pub const MAP_RAIL_RIGHT_MIN_W: f32 = 225.0;
-pub const MAP_RAIL_RIGHT_MAX_W: f32 = 600.0;
+/// The Branches page: a row of its table, the field that searches it, and
+/// the facts of one branch at its right.
+pub const BRANCH_ROW_H: f32 = 38.0;
+pub const BRANCH_SEARCH_W: f32 = 200.0;
+pub const BRANCH_WHEN_MIN_W: f32 = 100.0;
+/// Under this the table leaves its uncommitted column out.
+pub const BRANCH_TIGHT_W: f32 = 500.0;
+pub const BRANCH_PANEL_W: f32 = 330.0;
 /// The Operations detail rail, and how far it can be dragged.
 pub const OPERATIONS_RAIL_RIGHT_W: f32 = 360.0;
 pub const OPERATIONS_RAIL_RIGHT_MIN_W: f32 = 270.0;
@@ -911,7 +911,6 @@ pub fn msg_heading(level: u8) -> TextStyle {
 pub fn msg_code_bg() -> Color {
     well()
 }
-pub const MAP_COLUMNS: [f32; 6] = [24., 0., 128., 84., 76., 138.];
 
 #[cfg(test)]
 mod tests {

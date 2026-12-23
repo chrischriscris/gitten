@@ -12,7 +12,7 @@ use gitten_app::panes::files::{Entry, Section};
 use gitten_core::status::PathBytes;
 use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text_input};
 
-use crate::screens::{changes, history, map, settings};
+use crate::screens::{branches, changes, history, settings};
 use crate::state::{Popover, Screen, State};
 use crate::tokens as t;
 use crate::ui;
@@ -113,8 +113,7 @@ fn fill(s: &mut State) {
         (Screen::Changes, "Changes"),
         (Screen::Review, "Review"),
         (Screen::History, "History"),
-        (Screen::Worktrees, "Worktrees"),
-        (Screen::Map, "Map"),
+        (Screen::Branches, "Branches"),
         (Screen::Operations, "Operations"),
         (Screen::Settings, "Settings"),
     ] {
@@ -242,9 +241,9 @@ fn go(s: &mut State, at: usize, tx: &mut Tx) {
             tx.focus_when_shown(changes::row_key(section, &path.to_string_lossy()), false);
         }
         Go::Branch(name) => {
-            s.show(Screen::Map);
-            tx.focus(format!("branch-{name}"), false);
-            map::select(s, name);
+            branches::select(s, &name);
+            // A row of a long list is built once it is scrolled to.
+            tx.focus_when_shown(format!("branch-{name}"), false);
         }
         Go::Commit(sha) => {
             s.show(Screen::History);

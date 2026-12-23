@@ -13,8 +13,8 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project.is_none() {
         return crate::repos::start_key(s, ev, tx);
     }
-    if s.screen == crate::state::Screen::Map && ev.is_command('f') {
-        return crate::screens::map::search_key(s, ev, tx);
+    if s.screen == crate::state::Screen::Branches && ev.is_command('f') {
+        return crate::screens::branches::search_key(s, ev, tx);
     }
     if ev.is_command('k')
         || crate::keys::command(s, gitten_core::command::GLOBAL, ev) == Some("commands.palette")
@@ -72,7 +72,8 @@ pub fn command_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         command(s, name, tx);
         return true;
     }
-    false
+    // A checkbox pressed leaves nothing focused, and the page still has keys.
+    s.screen == crate::state::Screen::Branches && crate::screens::branches::page_key(s, ev, tx)
 }
 
 /// Runs a command by name, for a button, a key or a list. The window's own are
@@ -123,15 +124,14 @@ fn ask_abort(s: &mut State) {
 
 /// The showing screen's side panes, when it has any.
 pub fn panes_of(s: &State) -> Option<crate::ui::PanesOf> {
-    use crate::screens::{changes, history, map, operations, review};
+    use crate::screens::{changes, history, operations, review};
     use crate::state::Screen;
     Some(match s.screen {
         Screen::Changes => changes::panes_of,
         Screen::Review => review::panes_of,
         Screen::History => history::panes_of,
-        Screen::Map => map::panes_of,
         Screen::Operations => operations::panes_of,
-        Screen::Settings | Screen::Repositories | Screen::Worktrees => return None,
+        Screen::Settings | Screen::Repositories | Screen::Branches => return None,
     })
 }
 

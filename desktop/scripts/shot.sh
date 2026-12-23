@@ -6,7 +6,7 @@
 # Builds, then writes shots/NAME.png (the screen at 1440×900, 2x) and
 # shots/NAME.json (the element tree: every keyed element's rect, fill and
 # text — what to assert on). NAME is also the scene: changes, review,
-# history, map, operations; any other NAME opens on Changes.
+# history, branches, operations; any other NAME opens on Changes.
 set -e
 cd "$(dirname "$0")/.."
 name=$1
@@ -20,7 +20,7 @@ export GITTEN_HOLD_LOADING=1
 # opening it.
 export GITTEN_PROJECTS="${GITTEN_PROJECTS:-shots/.projects}"
 case "$name" in
-  changes|review|history|map|operations) scene="--scene $name" ;;
+  changes|review|history|branches|operations) scene="--scene $name" ;;
   settings|settings-*) scene="--scene settings" ;;
   *) scene="" ;;
 esac

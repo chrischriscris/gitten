@@ -22,12 +22,18 @@ const OFFERED_S: f64 = 10.0;
 /// What the shared verbs end a question with.
 const PRESS_AGAIN: &str = "press again to confirm";
 
+/// What a notice's way back does.
+type Undo = fn(&mut State);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A write finished.
     Done,
     /// The draft was committed, which can be taken back while this shows.
     Committed,
+    /// Branches are gone, and can be made again while this shows. `undo` is
+    /// what its button says.
+    Deleted { undo: &'static str },
     /// A verb said why it did nothing.
     Said,
     /// A read or a write failed.
@@ -197,7 +203,7 @@ pub fn run(s: &mut State, command: &str) {
     s.drop_question();
     let mine = crate::screens::changes::hunk_verb(s, command)
         || crate::screens::facts::verb(s, command)
-        || crate::screens::worktrees::verb(s, command);
+        || crate::screens::branches::verb(s, command);
     if !mine
         && gitten_app::dispatch::dispatch(s, command) == gitten_app::dispatch::Dispatched::NotMine
     {
@@ -237,7 +243,7 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
     match notice.until {
         None => {
             let shown = match notice.kind {
-                Kind::Committed => OFFERED_S,
+                Kind::Committed | Kind::Deleted { .. } => OFFERED_S,
                 _ => SHOWN_S,
             };
             notice.until = Some(now + shown);
@@ -258,7 +264,7 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
 
 pub fn view(notice: &Notice) -> El {
     let mark = match notice.kind {
-        Kind::Done | Kind::Committed => Some(t::good()),
+        Kind::Done | Kind::Committed | Kind::Deleted { .. } => Some(t::good()),
         Kind::Failed => Some(t::bad()),
         Kind::Question { .. } => Some(t::warn()),
         Kind::Said => None,
@@ -275,15 +281,20 @@ pub fn view(notice: &Notice) -> El {
                 .max_w(620.0)
                 .wrap_anywhere(),
         );
-    if notice.kind == Kind::Committed {
+    let undo: Option<(&str, Undo)> = match notice.kind {
+        Kind::Committed => Some(("Undo", undo_commit)),
+        Kind::Deleted { undo } => Some((undo, crate::screens::branches::restore)),
+        _ => None,
+    };
+    if let Some((label, undo)) = undo {
         line = line.child(
-            Button::new("notice-undo", "Undo")
+            Button::new("notice-undo", label)
                 .small()
                 .build()
                 .ml(8.0)
-                .on_press(|s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.animated();
-                    undo_commit(s);
+                    undo(s);
                 }),
         );
     }

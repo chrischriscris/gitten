@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gitten_core::branchlist::{Branch, Own};
 use gitten_core::checkouts::{arrange, list, Checkout};
 use gitten_core::operation::Kind;
 use gitten_core::{par, refs};
@@ -25,10 +26,14 @@ pub enum Depth {
     Active,
 }
 
-/// A repository's checkouts, and when it last heard from its remotes.
+/// A repository's checkouts and branches, and when it last heard from its
+/// remotes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
     pub checkouts: Vec<Checkout>,
+    pub branches: Vec<Branch>,
+    /// The branch the others are measured against.
+    pub trunk: Option<String>,
     pub fetched: Option<i64>,
 }
 
@@ -75,9 +80,36 @@ pub fn read(root: &Path, known: &[Checkout], depth: Depth, now: i64) -> Option<P
         row
     });
     arrange(&mut checkouts);
+    let branches = local.iter().map(|b| {
+        let activity = activity.iter().find(|a| a.name == b.name.as_bytes());
+        Branch {
+            name: b.name.clone(),
+            tip: b.commit.clone(),
+            upstream: b
+                .upstream
+                .as_ref()
+                .map(|up| (up.remote.clone(), up.branch.clone())),
+            ahead: activity.map(|a| a.ahead),
+            behind: activity.map(|a| a.behind),
+            when: activity.map(|a| a.when),
+        }
+    });
     Some(Project {
+        branches: branches.collect(),
+        trunk,
         checkouts,
         fetched: gitten_git::fetched_at(root),
+    })
+}
+
+/// What each of `tips` holds that `trunk` does not, in their order. `None`
+/// where git could not say. The answer is about commits, so it stays true of
+/// a tip while trunk is where it was.
+pub fn own(root: &Path, trunk: &str, tips: &[String]) -> Vec<Option<Own>> {
+    let repo = GitOpener.open(root);
+    let base = format!("refs/heads/{trunk}");
+    par::map(tips, AT_ONCE, |tip| {
+        repo.own(base.as_bytes(), tip.as_bytes()).ok()
     })
 }
 
@@ -128,7 +160,14 @@ mod tests {
 
         let now = crate::clock::now();
         let read = |known: &[Checkout], depth, now| read(&main, known, depth, now).unwrap();
-        let first = read(&[], Depth::Everything, now).checkouts;
+        let project = read(&[], Depth::Everything, now);
+        assert_eq!(project.trunk.as_deref(), Some("main"));
+        let ahead: Vec<_> = project.branches.iter().map(|b| b.ahead).collect();
+        assert_eq!(ahead.iter().flatten().sum::<u32>(), 1, "{ahead:?}");
+        let tips: Vec<_> = project.branches.iter().map(|b| b.tip.clone()).collect();
+        let held = own(&main, "main", &tips);
+        assert_eq!(held.iter().flatten().map(|o| o.count).sum::<usize>(), 1);
+        let first = project.checkouts;
         let names: Vec<_> = first.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["main", "fix", "t3/topics"]);
         assert_eq!(first[0].state(), State::Calm);

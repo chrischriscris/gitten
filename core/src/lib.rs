@@ -14,7 +14,7 @@ pub mod agent;
 pub mod align;
 pub mod bisect;
 pub mod blob;
-pub mod branchmap;
+pub mod branchlist;
 pub mod checkouts;
 pub mod clipboard;
 pub mod command;

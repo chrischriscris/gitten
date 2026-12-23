@@ -51,6 +51,8 @@ pub struct Model {
 #[derive(Default)]
 struct Tree {
     project: checkouts::Project,
+    /// Goes up whenever `project` changes.
+    version: u64,
     /// They have been read, and not only listed.
     read: bool,
     rx: Option<Receiver<(Option<checkouts::Project>, Duration)>>,
@@ -131,8 +133,8 @@ fn ask(s: &mut State, root: &Path, depth: Depth, now: f64) {
 /// showing.
 fn watched(s: &State) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = s.sidebar.unfolded.iter().cloned().collect();
-    if s.screen == Screen::Worktrees
-        && let Some(root) = crate::screens::worktrees::root_of(s)
+    if s.screen == Screen::Branches
+        && let Some(root) = crate::screens::branches::root_of(s)
         && !all.contains(&root)
     {
         all.push(root);
@@ -157,6 +159,13 @@ pub fn checkouts<'a>(s: &'a State, root: &Path) -> (Cow<'a, [Checkout]>, bool) {
         ),
         None => (Cow::Borrowed(&[]), false),
     }
+}
+
+/// What was last read of `root`, once it was, and a number that changes with
+/// it.
+pub fn read_of<'a>(s: &'a State, root: &Path) -> Option<(&'a checkouts::Project, u64)> {
+    let tree = s.sidebar.trees.get(root).filter(|tree| tree.read)?;
+    Some((&tree.project, tree.version))
 }
 
 /// Every poll. True when something it shows changed.
@@ -195,6 +204,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             && tree.project != project
         {
             tree.project = project;
+            tree.version += 1;
             changed = true;
         }
         landed.push((root.clone(), tree.again.take()));
@@ -387,8 +397,8 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
         n => n,
     };
     let fold_root = line.root.to_path_buf();
-    let shown = s.screen == Screen::Worktrees
-        && crate::screens::worktrees::root_of(s).as_deref() == Some(line.root);
+    let shown = s.screen == Screen::Branches
+        && crate::screens::branches::root_of(s).as_deref() == Some(line.root);
     let mut head = row()
         .key(format!("project:{}", line.root.display()))
         .w_full()
@@ -433,7 +443,7 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
         .child(ui::words(count.to_string(), t::caption(), t::muted()).shrink_by(0.0))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.color_motion(t::motion::EASE);
-            crate::screens::worktrees::open(s, &root);
+            crate::screens::branches::open(s, &root);
             tx.request_poll();
         });
     let mut out = out.child(head);
@@ -726,7 +736,14 @@ fn foot(s: &State) -> El {
         .gap(2.0)
         .items_center()
         .child(settings(s))
-        .child(to("open-map", &ui::ICON_MAP, Screen::Map, "Branch map"))
+        .children(s.project.as_ref().map(|p| {
+            let root = p.root.clone();
+            let on = s.screen == Screen::Branches;
+            ui::icon_button("open-branches", &ui::ICON_BRANCH, on)
+                .help("Branches")
+                .label("Branches")
+                .on_press(move |s: &mut State, _: &mut Tx| crate::screens::branches::open(s, &root))
+        }))
         .child(to(
             "open-operations",
             &ui::ICON_OPERATIONS,

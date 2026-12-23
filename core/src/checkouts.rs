@@ -5,7 +5,7 @@
 //! client draws the answer. The order never depends on the state, so a row
 //! stays where it was while an agent works in it.
 
-use crate::branchmap::is_agent_branch;
+use crate::branchlist::is_agent_branch;
 use crate::operation::Operation;
 use crate::worktrees::Worktree;
 
@@ -106,11 +106,6 @@ impl Checkout {
                 .is_some_and(|when| now - when >= IDLE_AFTER_DAYS * DAY_SECS)
     }
 
-    /// On no branch, so its commits have nothing else to be found by.
-    pub fn detached(&self) -> bool {
-        self.operation.is_none() && self.name == crate::short_sha(&self.head)
-    }
-
     /// Changed files in it that no commit holds, as last read.
     pub fn uncommitted_files(&self) -> usize {
         self.uncommitted.map_or(0, |u| u.files)
@@ -135,43 +130,6 @@ impl Checkout {
         match self.name.rfind('/') {
             Some(at) if at + 1 < self.name.len() => self.name.split_at(at + 1),
             _ => ("", &self.name),
-        }
-    }
-}
-
-/// Which checkouts of a list to show.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Filter {
-    #[default]
-    All,
-    /// Holding something no commit does.
-    Uncommitted,
-    /// Holding commits trunk does not.
-    Ahead,
-    /// Holding neither, so removing one loses nothing.
-    Clean,
-}
-
-impl Filter {
-    pub const ALL: [Filter; 4] = [
-        Filter::All,
-        Filter::Uncommitted,
-        Filter::Ahead,
-        Filter::Clean,
-    ];
-
-    pub fn takes(self, c: &Checkout) -> bool {
-        let ahead = !c.trunk && c.ahead.is_some_and(|n| n > 0);
-        match self {
-            Filter::All => true,
-            Filter::Uncommitted => c.uncommitted_files() > 0,
-            Filter::Ahead => ahead,
-            // Nothing is clean before it has been read.
-            Filter::Clean => {
-                c.uncommitted.is_some_and(|u| u.files == 0)
-                    && (c.trunk || c.ahead == Some(0))
-                    && c.operation.is_none()
-            }
         }
     }
 }
@@ -318,31 +276,10 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_calls_nothing_clean_before_it_is_read() {
-        let takes = |c: &Checkout| Filter::ALL.map(|f| f.takes(c));
-        let mut c = checkout("fix");
-        assert_eq!(takes(&c), [true, false, false, false]);
-        c.uncommitted = Some(Uncommitted::default());
-        assert_eq!(takes(&c), [true, false, false, false], "ahead is not known");
-        c.ahead = Some(0);
-        assert_eq!(takes(&c), [true, false, false, true]);
-        c.ahead = Some(2);
-        assert_eq!(takes(&c), [true, false, true, false]);
-        c.uncommitted = Some(Uncommitted {
-            files: 1,
-            ..Uncommitted::default()
-        });
-        assert_eq!(takes(&c), [true, true, true, false]);
-    }
-
-    #[test]
     fn the_main_checkout_and_the_open_one_are_kept() {
-        let mut c = checkout("fix");
+        let c = checkout("fix");
         assert_eq!(c.kept(b"/main", b"/other"), None);
         assert!(c.kept(b"/w", b"/other").is_some());
         assert!(c.kept(b"/main", b"/w").is_some());
-        assert!(!c.detached());
-        c.name = crate::short_sha(&c.head).to_string();
-        assert!(c.detached());
     }
 }

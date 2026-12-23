@@ -508,8 +508,8 @@ pub fn behind_text(n: u32) -> String {
 }
 
 /// `↑a ↓b` with a zero side left out, or `None` when the two are even. The
-/// one spelling of how far apart two refs are, so a desk, a branch row and
-/// the map say it the same way.
+/// one spelling of how far apart two refs are, so a desk and a branch row
+/// say it the same way.
 pub fn drift(ahead: u32, behind: u32) -> Option<String> {
     match (ahead, behind) {
         (0, 0) => None,
@@ -524,7 +524,7 @@ pub fn drift(ahead: u32, behind: u32) -> Option<String> {
 /// local copy, so a caller can still compare against `origin/<name>`.
 /// `None` when nothing says.
 ///
-/// The map and desks use this directly. Review considers it first among
+/// The branch list and desks use this directly. Review considers it first among
 /// its candidate bases.
 pub fn trunk(local: &[Branch], remote_head: Option<&str>) -> Option<String> {
     let has = |name: &str| local.iter().any(|b| b.name.as_bytes() == name.as_bytes());

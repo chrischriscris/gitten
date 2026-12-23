@@ -7,15 +7,14 @@ use rune::{El, Tx};
 
 use crate::state::{Screen, State};
 
+pub mod branches;
 pub mod changes;
 pub mod facts;
 pub mod history;
-pub mod map;
 pub mod operations;
 pub mod preview;
 pub mod review;
 pub mod settings;
-pub mod worktrees;
 
 /// Every frame, each screen folds in its own background answers. True when
 /// one of them changed what it shows.
@@ -25,7 +24,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let a = history::poll(s, tx);
     let b = review::poll(s, tx);
-    let c = map::poll(s, tx);
+    let c = branches::poll(s, tx);
     let d = operations::poll(s);
     let e = preview::poll(s);
     let f = settings::poll(s);
@@ -39,11 +38,9 @@ pub fn strip(s: &State) -> El {
         Screen::Changes => changes::strip(s),
         Screen::Review => review::strip(s),
         Screen::History => history::strip(s),
-        Screen::Map
-        | Screen::Operations
-        | Screen::Settings
-        | Screen::Repositories
-        | Screen::Worktrees => crate::shell::strip(s),
+        Screen::Branches | Screen::Operations | Screen::Settings | Screen::Repositories => {
+            crate::shell::strip(s)
+        }
     }
 }
 
@@ -52,10 +49,9 @@ pub fn body(s: &State) -> El {
         Screen::Changes => changes::body(s),
         Screen::Review => review::body(s),
         Screen::History => history::body(s),
-        Screen::Map => map::body(s),
+        Screen::Branches => branches::body(s),
         Screen::Operations => operations::body(s),
         Screen::Settings => settings::body(s),
         Screen::Repositories => crate::repos::body(s),
-        Screen::Worktrees => worktrees::body(s),
     }
 }

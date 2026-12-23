@@ -40,23 +40,22 @@ use crate::screens::history::Graph;
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(120);
 
 /// The screens of the design. Changes, Review and History are views of the
-/// current desk (the segmented control in the strip); Map and Operations
+/// current desk (the segmented control in the strip); Branches and Operations
 /// span every desk (the icon buttons in the title bar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Changes,
     Review,
     History,
-    Map,
+    /// A repository's page: its branches and worktrees in one table.
+    Branches,
     Operations,
-    /// Window-level, like Map and Operations: spans every desk, and the
+    /// Window-level, like Operations: spans every desk, and the
     /// way back is the screen it was opened from, kept by its own Model.
     Settings,
     /// No repository is open: the recent ones, to pick from. The only
     /// screen but Settings a window without one shows.
     Repositories,
-    /// A repository's page: its worktrees in one table.
-    Worktrees,
 }
 
 impl Screen {
@@ -66,10 +65,9 @@ impl Screen {
             "changes" => Screen::Changes,
             "review" => Screen::Review,
             "history" => Screen::History,
-            "map" => Screen::Map,
+            "branches" => Screen::Branches,
             "operations" | "ops" => Screen::Operations,
             "settings" => Screen::Settings,
-            "worktrees" => Screen::Worktrees,
             _ => return None,
         })
     }
@@ -82,7 +80,7 @@ impl Screen {
     }
 
     /// The per-desk view this screen is, for the desk section memory:
-    /// Map, Operations and Settings are the window's, not a desk's, so
+    /// Branches, Operations and Settings are the window's, not a desk's, so
     /// they have no desk view and are never remembered onto a desk —
     /// leaving Settings by clicking a worktree lands on that desk's own
     /// remembered view, never on Settings.
@@ -91,11 +89,7 @@ impl Screen {
             Screen::Changes => Some(DeskView::Changes),
             Screen::Review => Some(DeskView::Review),
             Screen::History => Some(DeskView::History),
-            Screen::Map
-            | Screen::Operations
-            | Screen::Settings
-            | Screen::Repositories
-            | Screen::Worktrees => None,
+            Screen::Branches | Screen::Operations | Screen::Settings | Screen::Repositories => None,
         }
     }
 }
@@ -249,7 +243,7 @@ pub struct State {
     pub limit: String,
 
     pub screen: Screen,
-    /// Every non-bare worktree of the repository, as the map reads them.
+    /// Every non-bare worktree of the repository, as the desks read them.
     pub desks: Vec<Desk>,
     /// The raw worktree listing, for the sidebar and the survey.
     pub worktrees: Vec<Worktree>,
@@ -284,7 +278,7 @@ pub struct State {
     /// Every segmented control's pill in flight.
     pub pills: crate::pill::Pills,
     /// The repository's page.
-    pub worktrees_page: crate::screens::worktrees::Model,
+    pub branches_page: crate::screens::branches::Model,
     desk_survey_rx: Option<Receiver<(u64, Vec<Entry>)>>,
     desk_survey_id: u64,
     desk_survey_pending: bool,
@@ -306,8 +300,8 @@ pub struct State {
     /// request rows are made of these.
     pub remote_branches: Vec<RemoteBranch>,
     pub remotes: Vec<Remote>,
-    /// Which branch is trunk, per `gitten_core::refs::trunk`: the map's
-    /// spine and the desk drawn as trunk.
+    /// Which branch is trunk, per `gitten_core::refs::trunk`: what
+    /// branches are compared with, and the desk drawn as trunk.
     pub trunk: Option<String>,
     pub stashes: Vec<Stash>,
 
@@ -324,7 +318,6 @@ pub struct State {
     /// needs to its `Model`, never a field here.
     pub history: crate::screens::history::Model,
     pub review: crate::screens::review::Model,
-    pub map: crate::screens::map::Model,
     pub operations: crate::screens::operations::Model,
     pub preview: crate::screens::preview::Model,
     pub settings: crate::screens::settings::Model,
@@ -439,7 +432,7 @@ impl State {
             .theme("studio")
             .blurb("the desktop window")
             .extra(
-                "  --screen NAME   open on changes, review, history, map, worktrees, operations\n\
+                "  --screen NAME   open on changes, review, history, branches, operations\n\
                  \x20                 or settings\n\
                  \x20 Rune's own flags (--snap, --scene, --script…) go after the rest.",
             )
@@ -548,7 +541,7 @@ impl State {
             pending_desk_action: None,
             pending_open_path: None,
             pills: Default::default(),
-            worktrees_page: Default::default(),
+            branches_page: Default::default(),
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
@@ -572,7 +565,6 @@ impl State {
             palette: Default::default(),
             history: Default::default(),
             review: Default::default(),
-            map: Default::default(),
             operations: Default::default(),
             preview: Default::default(),
             settings: Default::default(),
@@ -967,7 +959,6 @@ impl State {
         self.take_draft();
         self.history = Default::default();
         self.review = Default::default();
-        self.map = Default::default();
         self.operations = Default::default();
         self.changes = Default::default();
         self.changes.switch = held;
@@ -1660,7 +1651,7 @@ fn desks(worktrees: &[Worktree], here: &[u8], trunk: Option<&str>) -> Vec<Desk> 
 pub fn desk_kind(name: &str, trunk: Option<&str>) -> DeskKind {
     if trunk == Some(name) {
         DeskKind::Trunk
-    } else if gitten_core::branchmap::is_agent_branch(name) {
+    } else if gitten_core::branchlist::is_agent_branch(name) {
         DeskKind::Agent
     } else {
         DeskKind::Mine
@@ -1721,9 +1712,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 _ => None,
             };
             let landed_ok = outcome.is_ok();
-            if name == "worktree remove" {
-                crate::screens::worktrees::removed(s, tx);
-            }
+            crate::screens::branches::finished(s, &name, tx);
             match outcome {
                 Ok(()) => {
                     let committed = (name == "commit")
@@ -1746,7 +1735,11 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                         s.drafts.remove(&desk);
                         s.say_done("Committed");
                     } else if !name.starts_with("stage ") && !name.starts_with("unstage ") {
-                        s.say_done(&done.unwrap_or_else(|| format!("{name} done")));
+                        let text = done.unwrap_or_else(|| format!("{name} done"));
+                        s.notice = Some(
+                            crate::screens::branches::deleted_notice(s, &name, &text)
+                                .unwrap_or_else(|| Notice::new(&text, Kind::Done)),
+                        );
                     }
                 }
                 Err(error) => s.say_failed(&error),
@@ -1861,7 +1854,7 @@ mod tests {
             assert_eq!(screen.desk_view(), Some(view));
             assert_eq!(screen_of(view), screen);
         }
-        assert_eq!(Screen::Map.desk_view(), None);
+        assert_eq!(Screen::Branches.desk_view(), None);
         assert_eq!(Screen::Operations.desk_view(), None);
         assert_eq!(Screen::Settings.desk_view(), None);
         assert_eq!(Screen::VIEWS.len(), 3);

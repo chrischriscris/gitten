@@ -76,7 +76,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(frame.child(page));
     if let Some(notice) = &s.notice
         && !Screen::VIEWS.contains(&s.screen)
-        && s.screen != Screen::Worktrees
+        && s.screen != Screen::Branches
     {
         root = root.child(crate::notice::placed(notice));
     }
@@ -177,7 +177,7 @@ pub fn strip(s: &State) -> El {
             .child(crate::sidebar::toggle(s));
     }
     let strip = strip.child(place(s));
-    if s.screen == Screen::Worktrees {
+    if s.screen == Screen::Branches {
         return strip;
     }
     let strip = strip.child(view_switch(s));
@@ -224,7 +224,7 @@ fn push(s: &State) -> El {
 /// The repository, which leads to its page, and the branch checked out here.
 fn place(s: &State) -> El {
     let (project, branch) = match s.screen {
-        Screen::Worktrees => screens::worktrees::heading(s),
+        Screen::Branches => screens::branches::heading(s),
         _ => (
             s.project.as_ref().map_or(String::new(), |p| p.name.clone()),
             crate::sidebar::here_name(s).to_string(),
@@ -234,7 +234,7 @@ fn place(s: &State) -> El {
         .key("place-project")
         .shrink_by(0.0);
     let project = match &s.project {
-        Some(p) if s.screen != Screen::Worktrees => {
+        Some(p) if s.screen != Screen::Branches => {
             let root = p.root.clone();
             project
                 .px(4.0)
@@ -242,8 +242,8 @@ fn place(s: &State) -> El {
                 .hover_fill(t::row_on())
                 .focusable(true)
                 .focus_ring(2.0, 2.0, t::accent())
-                .help("Worktrees")
-                .on_press(move |s: &mut State, _: &mut Tx| screens::worktrees::open(s, &root))
+                .help("Branches")
+                .on_press(move |s: &mut State, _: &mut Tx| screens::branches::open(s, &root))
         }
         _ => project.px(4.0),
     };

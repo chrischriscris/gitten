@@ -43,7 +43,7 @@ back.
 | **Sidebar** | Your repositories and every worktree in them, yours and your agents': what each has changed, which is stopped on a conflict, and the idle ones folded away. |
 | **Review** | A branch against the base it is nearest, grouped by kind, file, commit or topic. Mark each hunk reviewed and the next one rises into its place; comment as you go. |
 | **History** | The commit graph in topo order, one colour per branch, with the cursor commit's files and diff beside it. |
-| **Map** | Every branch as a line leaving trunk where it forked: yours, your agents', your teammates', the stacked and the stale. Drag a branch onto another to rebase it, ⌥-drag to merge. |
+| **Branches** | Every branch and worktree, by what trunk does not have yet: unmerged commits, uncommitted files, or nothing at all, squash merges included. Review, merge or rebase one; delete the finished ones together, with Undo. |
 | **Operations** | Every change to HEAD, from the reflog, so you can see what just happened and where you were before it. |
 
 <p align="center">

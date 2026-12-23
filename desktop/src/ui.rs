@@ -1324,12 +1324,6 @@ pub fn command(key: &str, cmd: &str) -> El {
 
 // ------------------------------------------------------------------- icons
 
-/// The branch-map glyph.
-pub static ICON_MAP: Icon = Icon::svg(
-    "gitten-map",
-    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="3.5" cy="8" r="1.6"/><circle cx="12.5" cy="3.5" r="1.6"/><circle cx="12.5" cy="12.5" r="1.6"/><path d="M5 8h3c2 0 2-4.5 3-4.5M8 8c2 0 2 4.5 3 4.5"/></svg>"#,
-);
-
 /// What an AI writes, or wrote.
 pub static ICON_SPARK: Icon = Icon::svg(
     "gitten-spark",
@@ -1524,27 +1518,4 @@ pub fn document_switch(
     Segmented::new(key, segments, Some(usize::from(rendered)))
         .enabled(enabled)
         .build(pills, move |s, i, _| pick(s, i == 1))
-}
-
-pub fn map_field(field: El) -> El {
-    row()
-        .w_full()
-        .h(32.)
-        .px(8.)
-        .mb(12.)
-        .items_center()
-        .fill(t::control())
-        .radius(t::RADIUS_ROW)
-        .border(1., t::line_control())
-        .child(field)
-}
-pub fn map_row(selected: bool) -> El {
-    let r = row()
-        .h(32.)
-        .w_full()
-        .px(12.)
-        .gap(8.)
-        .items_center()
-        .hover_fill(t::row_on());
-    if selected { r.fill(t::on()) } else { r }
 }

@@ -13,7 +13,7 @@
 //! mode owns the keys — j/k move, enter/space and ←/→ change the selected
 //! row, esc and `,` go back to the screen it was opened from. That screen
 //! is remembered here (`Model.prev`), because Settings is a window-level
-//! screen like Map, and leaving it to Changes would lose the reader's
+//! screen like Branches, and leaving it to Changes would lose the reader's
 //! place on the desk they came from.
 
 use std::collections::HashMap;

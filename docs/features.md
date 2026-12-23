@@ -150,7 +150,7 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `commits.mark-base` | `commits: B` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | mark this commit as the base a rebase counts from |
 | `commits.move-up` | `commits: alt-up` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move this commit one closer to HEAD |
 | `commits.move-down` | `commits: alt-down` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move this commit one further from HEAD |
-| `commits.rebase-onto` | `branches: r` | yes | [screens/map.rs](../desktop/src/screens/map.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move the current branch onto the selected branch, asked twice |
+| `commits.rebase-onto` | `branches: r` | yes | [screens/branches.rs](../desktop/src/screens/branches.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | move the current branch onto the selected branch, asked twice |
 | `commits.cherry-pick` | `commits: Y` | yes | [screens/history.rs](../desktop/src/screens/history.rs) | [dispatch.rs](../app/src/dispatch.rs) | [lib.rs](../web/src/lib.rs) | apply this commit onto the current branch as a new commit |
 | `commits.copy` | `commits: c` |  | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | copy this commit — or the marked range — onto the cherry-pick clipboard |
 | `commits.paste` | `commits: V` | yes | [dispatch.rs](../app/src/dispatch.rs) | [dispatch.rs](../app/src/dispatch.rs) | — | cherry-pick every copied commit, in the order copied |
@@ -241,9 +241,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `branches.checkout` | `branches: space` | yes | — | [main.rs](../tui/src/main.rs) | — | check out the selected branch |
 | `branches.new` | `branches: n` | yes | — | [main.rs](../tui/src/main.rs) | — | create a branch |
 | `branches.rename` | `branches: R` | yes | — | [main.rs](../tui/src/main.rs) | — | rename the selected branch |
-| `branches.delete` | `branches: d` | yes | [screens/map.rs](../desktop/src/screens/map.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
+| `branches.delete` | `branches: d` | yes | [screens/branches.rs](../desktop/src/screens/branches.rs) | [main.rs](../tui/src/main.rs) | — | delete the selected branch, asked twice |
 | `branches.new-tag` | `branches: T` | yes | — | [main.rs](../tui/src/main.rs) | — | name the selected branch's commit with a new tag |
-| `branches.merge` | `branches: m` | yes | [screens/map.rs](../desktop/src/screens/map.rs) | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
+| `branches.merge` | `branches: m` | yes | [screens/branches.rs](../desktop/src/screens/branches.rs) | [main.rs](../tui/src/main.rs) | — | merge the selected branch into the branch you are on |
 | `branches.merge-squash` | `branches: M` | yes | [dispatch.rs](../app/src/dispatch.rs) | [main.rs](../tui/src/main.rs) | — | squash the selected branch into the branch you are on, staged and uncommitted |
 | `branches.search` | `branches: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the branches |
 | `branches.checkout-name` | `branches: c` | yes | — | [main.rs](../tui/src/main.rs) | — | check out a branch by typing its name |

@@ -41,9 +41,6 @@
 //! borrowed from.
 
 use crate::cli::{Source, View};
-use gitten_core::branchmap::{
-    assemble_map, kind_for, CommitView, Kind, LocalSnap, MapData, RawBranch,
-};
 use gitten_core::conflict::ConflictFile;
 use gitten_core::differ::{Differs, Overrides};
 use gitten_core::host::Host;
@@ -53,7 +50,7 @@ use gitten_core::status::{PathBytes, Status};
 use gitten_core::worktrees::Worktree;
 use gitten_core::{Commit, FileDiff};
 use gitten_git::{Repo, UnmergedStage};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Where the fixtures live, for a client that wants to say so in an error.
@@ -641,209 +638,6 @@ pub fn review_bases(repo: &dyn Repo, extra: &[String]) -> Vec<(String, u32)> {
     .collect()
 }
 
-/// Commits read per branch for the map's lanes and detail rail.
-const MAX_BRANCH_COMMITS: usize = 30;
-
-/// Reads every branch's relationship to trunk and to the other branches, in
-/// one pure result: ahead and behind counts, fork points, stacking, staleness,
-/// age and ownership.
-///
-/// Share one history walk across all tips, including hidden tips needed
-/// for stacking. Older Git and other backends use at most eight workers.
-pub fn branch_map(
-    repo: &dyn Repo,
-    locals: Vec<LocalSnap>,
-    trunk_name: &str,
-    now: i64,
-    bases: &[String],
-) -> MapData {
-    let names: HashSet<&str> = locals.iter().map(|l| l.name.as_str()).collect();
-
-    let trunk_raw = repo.log_at(trunk_name.as_bytes(), 40).unwrap_or_default();
-    let trunk_commits: Vec<CommitView> = trunk_raw.iter().map(CommitView::from).collect();
-    let trunk_upstream = locals
-        .iter()
-        .find(|l| l.name == trunk_name)
-        .and_then(|l| l.upstream.clone());
-
-    let trunk_pos: HashMap<String, u32> = trunk_commits
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.sha.clone(), i as u32))
-        .collect();
-    let trunk_shas: HashSet<&str> = trunk_commits.iter().map(|c| c.sha.as_str()).collect();
-    let mut jobs: Vec<(String, String, Kind, String)> = Vec::new();
-    for l in locals.iter().filter(|l| l.name != trunk_name) {
-        // A tip already on the visible trunk has no commits of its own to draw.
-        if trunk_shas.contains(l.commit.as_str()) {
-            continue;
-        }
-        jobs.push((
-            l.name.clone(),
-            format!("refs/heads/{}", l.name),
-            kind_for(&l.name, true, None),
-            l.commit.clone(),
-        ));
-    }
-    let mut tracking = HashMap::new();
-    if let Ok(remotes) = repo.remote_branches() {
-        for r in remotes {
-            let remote = r.remote.to_string_lossy().into_owned();
-            let branch = r.branch.to_string_lossy().into_owned();
-            if branch == "HEAD" {
-                continue;
-            }
-            // Prefer origin over the first tracking ref, even for duplicate tips.
-            if remote == "origin" || !tracking.contains_key(&branch) {
-                tracking.insert(branch.clone(), format!("refs/remotes/{remote}/{branch}"));
-            }
-            if locals
-                .iter()
-                .any(|l| l.name == branch && l.commit == r.commit)
-            {
-                continue;
-            }
-            let display = format!("{remote}/{branch}");
-            let refname = format!("refs/remotes/{remote}/{branch}");
-            jobs.push((
-                display,
-                refname,
-                kind_for(&branch, false, Some(&remote)),
-                r.commit,
-            ));
-        }
-    }
-
-    let mut merged = HashSet::new();
-    for base in std::iter::once(format!("refs/heads/{trunk_name}"))
-        .chain(bases.iter().filter_map(|b| {
-            if let Some(remote) = tracking.get(b) {
-                Some(remote.clone())
-            } else if names.contains(b.as_str()) {
-                Some(format!("refs/heads/{b}"))
-            } else {
-                None
-            }
-        }))
-        .collect::<HashSet<_>>()
-    {
-        for r in repo.merged_refs(&base).unwrap_or_default() {
-            // The local spelling of a tracking base is also a base.
-            let same_base = r
-                .strip_prefix("refs/heads/")
-                .and_then(|name| tracking.get(name))
-                == Some(&base);
-            if r != base && !same_base {
-                merged.insert(r);
-            }
-        }
-    }
-    // A long-lived branch is what others merge into, never merged itself:
-    // local staging sits inside origin/develop and would vanish under the
-    // filter, taking the user's own checkout with it.
-    let long_lived = |display: &str| {
-        let name = display.split_once('/').map_or(display, |(_, n)| n);
-        name == trunk_name || bases.iter().any(|b| b == name || b == display)
-    };
-    let merged: HashSet<_> = jobs
-        .iter()
-        .filter(|j| merged.contains(&j.1) && !long_lived(&j.0))
-        .map(|j| j.0.clone())
-        .collect();
-    let raw = if let Ok(history) = repo.branch_history(trunk_name) {
-        let index = gitten_core::branchmap::History::new(&history.commits);
-        jobs.into_iter()
-            .filter_map(|(name, _, kind, tip)| {
-                let log = index.branch(&tip, MAX_BRANCH_COMMITS);
-                let fork = log.last()?.parents.first().cloned();
-                Some(RawBranch {
-                    name,
-                    kind,
-                    fork,
-                    behind: history.behind.get(&tip).copied().unwrap_or_default(),
-                    commits: log.into_iter().map(CommitView::from).collect(),
-                })
-            })
-            .collect()
-    } else {
-        std::thread::scope(|scope| {
-            let positions = &trunk_pos;
-            let chunk = jobs.len().div_ceil(8).max(1);
-            let handles: Vec<_> = jobs
-                .chunks(chunk)
-                .map(|batch| {
-                    scope.spawn(move || {
-                        batch
-                            .iter()
-                            .filter_map(|(name, reference, kind, _)| {
-                                read_branch(
-                                    repo,
-                                    trunk_name,
-                                    positions,
-                                    name.clone(),
-                                    reference.clone(),
-                                    kind.clone(),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles.into_iter().flat_map(joined).collect()
-        })
-    };
-
-    let mut map = assemble_map(trunk_name, trunk_commits, trunk_upstream, raw, now);
-    for b in &mut map.branches {
-        b.merged = merged.contains(&b.name);
-        if let Some((remote, n)) = b.name.split_once('/') {
-            if remote == "origin" && names.contains(n) {
-                b.label = gitten_core::branchmap::short_label(&b.name, true);
-            }
-            if !names.contains(b.name.as_str()) {
-                b.ticket = gitten_core::branchmap::ticket(n).into();
-            }
-        }
-    }
-    map
-}
-
-fn read_branch(
-    repo: &dyn Repo,
-    trunk: &str,
-    trunk_pos: &HashMap<String, u32>,
-    name: String,
-    refname: String,
-    kind: Kind,
-) -> Option<RawBranch> {
-    let revspec = format!("{trunk}..{refname}");
-    let log = repo.log_at(revspec.as_bytes(), MAX_BRANCH_COMMITS).ok()?;
-    if log.is_empty() {
-        return None;
-    }
-    let commits: Vec<CommitView> = log.iter().map(CommitView::from).collect();
-    let fork = log
-        .last()
-        .and_then(|c| c.parents.first().cloned())
-        .filter(|sha| !sha.is_empty());
-    // Exact, however long ago the branch forked; the trunk window's
-    // position is only the fallback for a backend that cannot count.
-    let behind = match repo.ahead_behind(trunk.as_bytes(), refname.as_bytes()) {
-        Ok((_, behind)) => behind,
-        Err(_) => fork
-            .as_deref()
-            .and_then(|s| trunk_pos.get(s).copied())
-            .unwrap_or(0),
-    };
-    Some(RawBranch {
-        name,
-        kind,
-        commits,
-        fork,
-        behind,
-    })
-}
-
 /// What the remotes pane loaded: the named remotes and their URLs, and the
 /// description.
 #[derive(Debug)]
@@ -1030,52 +824,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn map_shares_history_without_mixing_lanes() {
-        let locals = ["merge", "other", "merged"].map(|name| LocalSnap {
-            name: name.into(),
-            commit: name.into(),
-            upstream: None,
-        });
-        let map = branch_map(&Fake::default(), locals.into(), "main", 0, &[]);
-        assert!(map.branch("merge").unwrap().1.merged);
-        assert_eq!(map.branches.len(), 2);
-        let (_, branch) = map.branch("merge").unwrap();
-        assert_eq!(branch.behind, 42);
-        assert_eq!(branch.fork.as_deref(), Some("base"));
-        assert_eq!(
-            branch
-                .commits
-                .iter()
-                .map(|c| c.sha.as_str())
-                .collect::<Vec<_>>(),
-            ["merge", "left", "right", "shared"]
-        );
-        assert_eq!(map.branch("other").unwrap().1.commits.len(), 1);
-    }
-
     impl Repo for Fake {
-        fn merged_refs(&self, _: &str) -> gitten_git::Result<Vec<String>> {
-            Ok(vec!["refs/heads/merge".into()])
-        }
-        fn branch_history(&self, _: &str) -> gitten_git::Result<gitten_git::BranchHistory> {
-            let commits = [
-                ("merge", "left right"),
-                ("left", "shared"),
-                ("other", "base"),
-                ("right", "shared"),
-                ("shared", "base"),
-            ]
-            .map(|(sha, parents)| Commit {
-                parents: parents.split_whitespace().map(String::from).collect(),
-                ..commit(sha)
-            });
-            Ok(gitten_git::BranchHistory {
-                commits: commits.into(),
-                behind: HashMap::from([("merge".into(), 42)]),
-            })
-        }
-
         fn log(&self, limit: usize) -> gitten_git::Result<Vec<Commit>> {
             // Honours the limit, so a caller's argument is observable.
             Ok((0..limit.min(2))
