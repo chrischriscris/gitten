@@ -43,8 +43,12 @@ const REBASE_HEAD: &str = "commits.rebase-onto";
 /// The jobs whose end the page waits for, by name.
 const JOBS: [&str; 3] = ["worktree remove", "branches delete", "branches restore"];
 
-/// What was read of some tips: the trunk's own tip then, and each answer.
-type Held = (String, Vec<(String, Option<Own>)>);
+/// What was read of some tips: each, the commit it was compared with, and the
+/// answer.
+type Held = Vec<(String, String, Option<Own>)>;
+
+/// How many tips are compared before what they hold is shown.
+const COMPARED_AT_ONCE: usize = 16;
 
 /// The ignored files only a worktree has, by its path. `None` is one git
 /// could not say it of.
@@ -69,8 +73,8 @@ pub struct Model {
     reveal: bool,
     /// What is being done right now, said in the box.
     doing: Option<String>,
-    /// What each tip holds, and where trunk was when that was read. One read
-    /// against an older trunk is shown until its new answer is in.
+    /// What each tip holds, and the commit it was compared with. An answer
+    /// from before its base moved is shown until the new one is in.
     own: HashMap<String, (String, Option<Own>)>,
     rx: Option<Receiver<Held>>,
     /// Read once while the page is up: going through every directory of a
@@ -182,7 +186,12 @@ fn at_home(s: &State) -> bool {
 /// The name of its trunk, or a word for it.
 fn trunk(s: &State) -> String {
     root_of(s)
-        .and_then(|root| crate::sidebar::read_of(s, &root)?.0.trunk.clone())
+        .and_then(|root| {
+            crate::sidebar::read_of(s, &root)?
+                .0
+                .trunk()
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "trunk".into())
 }
 
@@ -206,14 +215,11 @@ pub fn heading(s: &State) -> (String, String) {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     match s.branches_page.rx.as_ref().map(Receiver::try_recv) {
-        Some(Ok((trunk, held))) => {
+        Some(Ok(held)) => {
             let m = &mut s.branches_page;
             m.rx = None;
-            m.hold = None;
             m.made_from = None;
-            let held = held
-                .into_iter()
-                .map(|(tip, own)| (tip, (trunk.clone(), own)));
+            let held = held.into_iter().map(|(tip, base, own)| (tip, (base, own)));
             m.own.extend(held);
         }
         Some(Err(TryRecvError::Disconnected)) => {
@@ -245,14 +251,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let rows = branchlist::rows(
             &project.branches,
             &project.checkouts,
-            project.trunk.as_deref(),
+            &project.bases,
             own,
             |path| s.branches_page.ignored.get(path)?.clone(),
         );
-        let base = project.trunk.as_ref().and_then(|trunk| {
-            let of = |r: &&Row| r.branch.is_some() && r.trunk;
-            Some((trunk.clone(), rows.iter().find(of)?.tip.clone()))
-        });
         let m = &mut s.branches_page;
         let first = m.rows.is_empty();
         m.rows = rows;
@@ -261,9 +263,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             m.open = None;
         }
         m.relist();
-        if let Some((trunk, base)) = base {
-            let asked = read_own(s, root, trunk, base);
-            s.branches_page.hold = (first && asked).then(|| tx.clock() + HOLD_S);
+        if !read_own(s, root) {
+            s.branches_page.hold = None;
+        } else if first {
+            s.branches_page.hold = Some(tx.clock() + HOLD_S);
         }
         read_ignored(s);
         changed = true;
@@ -332,26 +335,27 @@ fn look(s: &State, root: &Path) -> Look {
     }
 }
 
-/// Asks what the tips not compared with trunk where it is now hold. False
-/// when there are none.
-fn read_own(s: &mut State, root: PathBuf, trunk: String, base: String) -> bool {
+/// Asks what the next tips hold, of those not compared with their base where
+/// it is now, the newest first. False when there are none.
+fn read_own(s: &mut State, root: PathBuf) -> bool {
     let m = &s.branches_page;
     if m.rx.is_some() {
         return true;
     }
-    let tips: Vec<String> = m
-        .rows
-        .iter()
-        .filter(|r| !r.trunk && r.branch.as_ref().and_then(|b| b.ahead) != Some(0))
-        .filter(|r| m.own.get(&r.tip).is_none_or(|(at, _)| *at != base))
-        .map(|r| r.tip.clone())
-        .collect();
-    if tips.is_empty() {
+    let pairs = m.rows.iter().filter_map(|r| {
+        let base = &r.base.as_ref().filter(|_| !r.lasting)?.commit;
+        let level = r.branch.as_ref().and_then(|b| b.ahead) == Some(0);
+        let known = m.own.get(&r.tip).is_some_and(|(at, _)| at == base);
+        (!level && !known).then(|| (base.clone(), r.tip.clone()))
+    });
+    let pairs: Vec<(String, String)> = pairs.take(COMPARED_AT_ONCE).collect();
+    if pairs.is_empty() {
         return false;
     }
     let rx = s.spawn_read(move |_| {
-        let own = checkouts::own(&root, &trunk, &tips);
-        (base, tips.into_iter().zip(own).collect())
+        let own = checkouts::own(&root, &pairs);
+        let held = pairs.into_iter().zip(own);
+        held.map(|((base, tip), own)| (tip, base, own)).collect()
     });
     s.branches_page.rx = Some(rx);
     true
@@ -430,13 +434,18 @@ fn run_remove(s: &mut State) {
     }
 }
 
-/// Replays the open row's branch onto trunk, in its own worktree.
+/// Replays the open row's branch onto its base, in its own worktree.
 fn run_rebase(s: &mut State) {
-    let trunk = trunk(s);
-    let at = s.branches_page.opened().and_then(|r| r.checkout.as_ref());
-    if let Some(at) = at.map(checkouts::path_of) {
+    let row = s.branches_page.opened();
+    let of = |r: &Row| {
+        Some((
+            checkouts::path_of(r.checkout.as_ref()?),
+            r.base.clone()?.rev,
+        ))
+    };
+    if let Some((at, onto)) = row.and_then(of) {
         let repo = GitOpener.open(&at);
-        s.submit(Box::new(Write::rebase_onto(&repo, trunk.into_bytes())));
+        s.submit(Box::new(Write::rebase_onto(&repo, onto.into_bytes())));
     }
 }
 
@@ -501,6 +510,13 @@ fn lost(going: &Going, trunk: &str) -> Vec<String> {
             "{} not in {trunk}",
             ui::count(going.commits, "commit")
         ));
+    }
+    if let Some(name) = &going.aside_in {
+        let branches = match going.aside {
+            1 => "1 branch".into(),
+            n => format!("{n} branches"),
+        };
+        lost.push(format!("{branches} in {name} and not in {trunk}"));
     }
     if going.unknown > 0 {
         lost.push(format!("{} not compared with {trunk}", going.unknown));
@@ -947,12 +963,17 @@ fn holds(row: &Row, trunk: &str) -> Vec<El> {
             .into_iter()
             .collect();
     }
+    let quiet = |text: String| ui::words(text, t::ui(), t::muted()).truncate();
+    // What it is nearest to, where that is not the one the heading names.
+    let aside = row.base.as_ref().filter(|_| row.aside);
+    let base = aside.map_or(trunk, |b| &b.name);
     match row.unmerged() {
         None => Vec::new(),
-        Some(0) if row.same_change() => {
-            vec![ui::words(format!("Same change in {trunk}"), t::ui(), t::muted()).truncate()]
-        }
-        Some(0) => Vec::new(),
+        Some(0) if row.same_change() => vec![quiet(format!("Same change in {base}"))],
+        Some(0) => aside
+            .map(|b| quiet(format!("In {}", b.name)))
+            .into_iter()
+            .collect(),
         Some(n) => {
             let own = row.own.as_ref();
             let (added, removed) = own.map_or((0, 0), |own| (own.added, own.removed));
@@ -1172,7 +1193,8 @@ fn detail(s: &State, r: &Row) -> El {
             (Some(n), 0) => Some(format!("{n} ahead")),
             (Some(n), behind) => Some(format!("{n} ahead, {behind} behind")),
         };
-        facts.extend(standing.map(|text| (trunk.as_str(), said(text))));
+        let base = r.base.as_ref().map_or(trunk.as_str(), |b| &b.rev);
+        facts.extend(standing.map(|text| (base, said(text))));
     }
     if let Some((remote, name)) = r.branch.as_ref().and_then(|b| b.upstream.as_ref()) {
         let upstream = format!("{}/{}", remote.to_string_lossy(), name.to_string_lossy());
@@ -1263,9 +1285,10 @@ fn actions(s: &State, r: &Row, trunk: &str) -> El {
     let mut all = col().w_full().pt(20.0).gap(7.0);
     let home = at_home(s);
     let unmerged = r.branch.is_some() && !r.trunk && r.group() == Group::Unmerged;
+    let ahead = unmerged && r.unmerged() != Some(0);
     let here = r.checkout.as_ref().is_some_and(|c| c.path == s.here_bytes);
     if let Some(checkout) = &r.checkout {
-        if unmerged && home {
+        if ahead && home {
             let path = checkout.path.clone();
             all = all.child(
                 Button::new("branch-review", "Review")
@@ -1284,11 +1307,7 @@ fn actions(s: &State, r: &Row, trunk: &str) -> El {
             let root = root_of(s).unwrap_or_default();
             let path = checkout.path.clone();
             let open = Button::new("branch-open", "Open worktree");
-            let open = if unmerged && home {
-                open
-            } else {
-                open.primary()
-            };
+            let open = if ahead && home { open } else { open.primary() };
             all = all.child(
                 open.build()
                     .w_full()
@@ -1351,8 +1370,9 @@ fn actions(s: &State, r: &Row, trunk: &str) -> El {
         }
     }
     let behind = r.branch.as_ref().and_then(|b| b.behind).unwrap_or(0);
-    if let Some(checkout) = r.checkout.as_ref().filter(|_| unmerged && behind > 0) {
-        let rebase = Button::new("branch-rebase", format!("Rebase onto {trunk}"));
+    if let Some(checkout) = r.checkout.as_ref().filter(|_| ahead && behind > 0) {
+        let onto = r.base.as_ref().map_or(trunk, |b| &b.rev);
+        let rebase = Button::new("branch-rebase", format!("Rebase onto {onto}"));
         let why = if checkout.operation.is_some() {
             Some("Unfinished operation")
         } else if checkout.uncommitted_files() > 0 {
@@ -1360,7 +1380,7 @@ fn actions(s: &State, r: &Row, trunk: &str) -> El {
         } else {
             None
         };
-        let question = format!("Rebase {} onto {trunk}?", r.name);
+        let question = format!("Rebase {} onto {onto}?", r.name);
         all = all.child(
             match why {
                 Some(why) => rebase.unavailable(why).build(),

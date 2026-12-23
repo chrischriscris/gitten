@@ -91,7 +91,7 @@ pub fn survey(
     here: &[u8],
 ) -> Vec<Entry> {
     let activity = match trunk {
-        Some(base) => repo.branch_activity(base.as_bytes()).unwrap_or_default(),
+        Some(base) => repo.branch_activity(&[base.as_bytes()]).unwrap_or_default(),
         None => Vec::new(),
     };
     let fresh: HashSet<Vec<u8>> = opened
@@ -107,7 +107,7 @@ pub fn survey(
             .branch
             .as_ref()
             .and_then(|b| activity.iter().find(|a| a.name == *b));
-        let ahead = found.map(|a| a.ahead);
+        let ahead = found.and_then(|a| Some(a.counts.first()?.0));
         let when = found.map(|a| a.when);
         // Trunk is never "in trunk": it is the line the others are
         // measured against, so it sorts by age like any other row.

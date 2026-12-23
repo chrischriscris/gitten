@@ -119,9 +119,10 @@ fn ask(s: &mut State, root: &Path, depth: Depth, now: f64) {
         .cloned()
         .collect();
     let at = root.to_path_buf();
+    let lasting = s.host.review_bases.clone();
     let rx = s.spawn_read(move |_| {
         let began = Instant::now();
-        let project = checkouts::read(&at, &known, depth, clock::now());
+        let project = checkouts::read(&at, &lasting, &known, depth, clock::now());
         (project, began.elapsed())
     });
     if let Some(tree) = s.sidebar.trees.get_mut(root) {

@@ -538,6 +538,69 @@ pub fn trunk(local: &[Branch], remote_head: Option<&str>) -> Option<String> {
         .or_else(|| remote_head.map(str::to_string))
 }
 
+/// A long-lived branch the others are measured against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    /// Its own name, `master`.
+    pub name: String,
+    /// What to compare with: `origin/master`, or the local branch while that
+    /// one holds commits the remote does not.
+    pub rev: String,
+    pub commit: String,
+}
+
+/// The branches others are measured against: trunk first, then those of
+/// `extra` that exist. Empty without a trunk.
+///
+/// A local copy of one is only as fresh as its last pull, and everything
+/// merged since would read as work it lacks. So the remote's is the one
+/// compared with, unless that would leave out something unpushed.
+pub fn bases(
+    trunk: Option<&str>,
+    extra: &[String],
+    local: &[Branch],
+    remotes: &[RemoteBranch],
+) -> Vec<Base> {
+    let find = |name: &str| {
+        let here = local.iter().find(|b| b.name.as_bytes() == name.as_bytes());
+        let there = remotes
+            .iter()
+            .filter(|b| b.branch.as_bytes() == name.as_bytes())
+            .min_by_key(|b| b.remote.as_bytes() != b"origin");
+        let pushed = |b: &Branch, there: &RemoteBranch| {
+            b.commit == there.commit
+                || b.upstream.as_ref().is_some_and(|up| {
+                    (&up.remote, &up.branch) == (&there.remote, &there.branch)
+                        && up.ahead == Some(0)
+                })
+        };
+        let (rev, commit) = match (here, there) {
+            (Some(b), Some(there)) if !pushed(b, there) => (name.to_string(), &b.commit),
+            (_, Some(there)) => (
+                format!("{}/{name}", there.remote.to_string_lossy()),
+                &there.commit,
+            ),
+            (Some(b), None) => (name.to_string(), &b.commit),
+            (None, None) => return None,
+        };
+        Some(Base {
+            name: name.to_string(),
+            rev,
+            commit: commit.clone(),
+        })
+    };
+    let Some(first) = trunk.and_then(find) else {
+        return Vec::new();
+    };
+    let mut out = vec![first];
+    for name in extra {
+        if !out.iter().any(|b| b.name == *name) {
+            out.extend(find(name));
+        }
+    }
+    out
+}
+
 /// Existing long-lived branches in preference order, excluding HEAD.
 pub fn review_candidates(
     trunk: Option<&str>,
@@ -628,6 +691,56 @@ mod tests {
         bases[0].1 = 124;
         assert_eq!(pick_base(&bases), Some("origin/master"));
         assert_eq!(pick_base(&[]), None);
+    }
+
+    #[test]
+    fn a_base_is_the_remotes_unless_the_local_one_has_more() {
+        let local = |name: &str, commit: &str, ahead: Option<u32>| Branch {
+            name: RefName::from_bytes(name.as_bytes()),
+            commit: commit.into(),
+            upstream: Some(Upstream {
+                remote: RefName::from_bytes(b"origin"),
+                branch: RefName::from_bytes(name.as_bytes()),
+                ahead,
+                behind: Some(3),
+            }),
+            head: false,
+        };
+        let remote = |remote: &str, name: &str| RemoteBranch {
+            remote: RefName::from_bytes(remote.as_bytes()),
+            branch: RefName::from_bytes(name.as_bytes()),
+            commit: format!("{remote}-{name}"),
+        };
+        let extra = ["staging", "develop", "main", "gone"].map(String::from);
+        let revs = |local: &[Branch], remotes: &[RemoteBranch]| {
+            let bases = bases(Some("main"), &extra, local, remotes);
+            bases
+                .into_iter()
+                .map(|b| (b.rev, b.commit))
+                .collect::<Vec<_>>()
+        };
+        let pair = |rev: &str, commit: &str| (rev.to_string(), commit.to_string());
+        let remotes = [
+            remote("fork", "main"),
+            remote("origin", "main"),
+            remote("origin", "develop"),
+        ];
+        assert_eq!(
+            revs(
+                &[local("main", "old", Some(0)), local("staging", "s", None)],
+                &remotes
+            ),
+            [
+                pair("origin/main", "origin-main"),
+                pair("staging", "s"),
+                pair("origin/develop", "origin-develop")
+            ]
+        );
+        assert_eq!(
+            revs(&[local("main", "new", Some(1))], &remotes)[0],
+            pair("main", "new")
+        );
+        assert!(revs(&[local("staging", "s", None)], &[]).is_empty());
     }
 
     #[test]

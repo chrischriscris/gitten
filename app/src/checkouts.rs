@@ -10,7 +10,9 @@ use gitten_core::branchlist::{Branch, Own};
 use gitten_core::checkouts::{arrange, list, Checkout};
 use gitten_core::ignored::remade;
 use gitten_core::operation::Kind;
-use gitten_core::{par, refs};
+use gitten_core::par;
+use gitten_core::refs::{self, Base};
+use gitten_git::BranchActivity;
 
 use crate::{GitOpener, Opener};
 
@@ -33,22 +35,46 @@ pub enum Depth {
 pub struct Project {
     pub checkouts: Vec<Checkout>,
     pub branches: Vec<Branch>,
-    /// The branch the others are measured against.
-    pub trunk: Option<String>,
+    /// The branches the others are measured against, trunk first.
+    pub bases: Vec<Base>,
     pub fetched: Option<i64>,
 }
 
-/// Reads the repository at `root`. `known` is the last answer; `now` decides
-/// what is idle. `None` when `root` cannot be read.
-pub fn read(root: &Path, known: &[Checkout], depth: Depth, now: i64) -> Option<Project> {
+impl Project {
+    pub fn trunk(&self) -> Option<&str> {
+        Some(self.bases.first()?.name.as_str())
+    }
+}
+
+/// Reads the repository at `root`. `lasting` names the long-lived branches
+/// beside trunk, `known` is the last answer and `now` decides what is idle. `None` when `root` cannot be read.
+pub fn read(
+    root: &Path,
+    lasting: &[String],
+    known: &[Checkout],
+    depth: Depth,
+    now: i64,
+) -> Option<Project> {
     let repo = GitOpener.open(root);
     let worktrees = repo.worktrees().ok()?;
     let local = repo.branches().unwrap_or_default();
     let trunk = refs::trunk(&local, repo.remote_head().ok().flatten().as_deref());
-    let activity = trunk
-        .as_ref()
-        .and_then(|base| repo.branch_activity(base.as_bytes()).ok())
-        .unwrap_or_default();
+    let remotes = repo.remote_branches().unwrap_or_default();
+    let bases = refs::bases(trunk.as_deref(), lasting, &local, &remotes);
+    let commits: Vec<&[u8]> = bases.iter().map(|b| b.commit.as_bytes()).collect();
+    let activity = match commits.is_empty() {
+        true => Vec::new(),
+        false => repo.branch_activity(&commits).unwrap_or_default(),
+    };
+    // The base each is nearest to, as Review picks one, and how far. One of
+    // them is measured against the others.
+    let nearest = |a: &BranchActivity| {
+        let others = a.counts.iter().enumerate();
+        others
+            .filter(|(i, _)| bases[*i].name.as_bytes() != a.name)
+            .min_by_key(|(_, (ahead, _))| *ahead)
+            .map(|(i, counts)| (i, *counts))
+    };
     let rows = list(&worktrees, trunk.as_deref(), known);
     let mut checkouts = par::map(&rows, AT_ONCE, |row| {
         let mut row = row.clone();
@@ -59,9 +85,12 @@ pub fn read(root: &Path, known: &[Checkout], depth: Depth, now: i64) -> Option<P
                 .find(|b| b.name.as_bytes() == row.name.as_bytes())
                 .and_then(|b| b.upstream.as_ref()?.ahead)
         } else {
-            branch.map(|b| b.ahead)
+            branch.and_then(nearest).map(|(_, (ahead, _))| ahead)
         };
-        row.behind = branch.filter(|_| !row.trunk).map(|b| b.behind);
+        row.behind = branch
+            .filter(|_| !row.trunk)
+            .and_then(nearest)
+            .map(|(_, (_, behind))| behind);
         let still = known
             .iter()
             .any(|k| k.path == row.path && k.head == row.head && k.name == row.name);
@@ -83,6 +112,7 @@ pub fn read(root: &Path, known: &[Checkout], depth: Depth, now: i64) -> Option<P
     arrange(&mut checkouts);
     let branches = local.iter().map(|b| {
         let activity = activity.iter().find(|a| a.name == b.name.as_bytes());
+        let near = activity.and_then(nearest);
         Branch {
             name: b.name.clone(),
             tip: b.commit.clone(),
@@ -90,26 +120,26 @@ pub fn read(root: &Path, known: &[Checkout], depth: Depth, now: i64) -> Option<P
                 .upstream
                 .as_ref()
                 .map(|up| (up.remote.clone(), up.branch.clone())),
-            ahead: activity.map(|a| a.ahead),
-            behind: activity.map(|a| a.behind),
+            base: near.map(|(i, _)| i),
+            ahead: near.map(|(_, (ahead, _))| ahead),
+            behind: near.map(|(_, (_, behind))| behind),
             when: activity.map(|a| a.when),
         }
     });
     Some(Project {
         branches: branches.collect(),
-        trunk,
+        bases,
         checkouts,
         fetched: gitten_git::fetched_at(root),
     })
 }
 
-/// What each of `tips` holds that `trunk` does not, in their order. `None`
-/// where git could not say. The answer is about commits, so it stays true of
-/// a tip while trunk is where it was.
-pub fn own(root: &Path, trunk: &str, tips: &[String]) -> Vec<Option<Own>> {
+/// What each second commit holds that the first beside it does not, in their
+/// order. `None` where git could not say. The answer is about commits, so it
+/// stays true of them.
+pub fn own(root: &Path, pairs: &[(String, String)]) -> Vec<Option<Own>> {
     let repo = GitOpener.open(root);
-    let base = format!("refs/heads/{trunk}");
-    par::map(tips, AT_ONCE, |tip| {
+    par::map(pairs, AT_ONCE, |(base, tip)| {
         repo.own(base.as_bytes(), tip.as_bytes()).ok()
     })
 }
@@ -214,13 +244,15 @@ mod tests {
         git(&topics, DAY, &["commit", "-qm", "two"]);
 
         let now = crate::clock::now();
-        let read = |known: &[Checkout], depth, now| read(&main, known, depth, now).unwrap();
+        let read = |known: &[Checkout], depth, now| read(&main, &[], known, depth, now).unwrap();
         let project = read(&[], Depth::Everything, now);
-        assert_eq!(project.trunk.as_deref(), Some("main"));
+        assert_eq!(project.trunk(), Some("main"));
         let ahead: Vec<_> = project.branches.iter().map(|b| b.ahead).collect();
         assert_eq!(ahead.iter().flatten().sum::<u32>(), 1, "{ahead:?}");
-        let tips: Vec<_> = project.branches.iter().map(|b| b.tip.clone()).collect();
-        let held = own(&main, "main", &tips);
+        let base = &project.bases[0].commit;
+        let pair = |b: &Branch| (base.clone(), b.tip.clone());
+        let pairs: Vec<_> = project.branches.iter().map(pair).collect();
+        let held = own(&main, &pairs);
         assert_eq!(held.iter().flatten().map(|o| o.count).sum::<usize>(), 1);
         let first = project.checkouts;
         let names: Vec<_> = first.iter().map(|c| c.name.as_str()).collect();

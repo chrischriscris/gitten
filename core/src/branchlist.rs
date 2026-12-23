@@ -6,7 +6,7 @@
 //! not known yet counts as something to lose.
 
 use crate::checkouts::Checkout;
-use crate::refs::RefName;
+use crate::refs::{Base, RefName};
 
 /// Branch prefixes the agents this crate knows of name their work with.
 const AGENT_PREFIXES: &[&str] = &["agent/", "claude/", "codex/", "cursor/", "t3/"];
@@ -27,7 +27,10 @@ pub struct Branch {
     pub tip: String,
     /// The remote and the branch there it is pushed to.
     pub upstream: Option<(RefName, RefName)>,
-    /// Commits it has that trunk does not, and the other way round. `None`
+    /// Which of the long-lived branches it is nearest to, by its place among
+    /// them; trunk is the first.
+    pub base: Option<usize>,
+    /// Commits it has that its base does not, and the other way round. `None`
     /// where there is no trunk, or git is too old to count them.
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
@@ -35,8 +38,8 @@ pub struct Branch {
     pub when: Option<i64>,
 }
 
-/// What a tip holds that trunk does not have in any form. Commits whose
-/// change trunk has under another id are not in it, and nothing is where
+/// What a tip holds that its base does not have in any form. Commits whose
+/// change the base has under another id are not in it, and nothing is where
 /// merging the tip would change nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Own {
@@ -57,6 +60,12 @@ pub struct Row {
     pub branch: Option<Branch>,
     pub tip: String,
     pub trunk: bool,
+    /// What it is measured against. `None` is trunk itself, or no trunk.
+    pub base: Option<Base>,
+    /// That base is not trunk, so what it has trunk may still lack.
+    pub aside: bool,
+    /// Other branches are measured against this one.
+    pub lasting: bool,
     /// `None` until read.
     pub own: Option<Own>,
     /// The worktree it is checked out in.
@@ -82,7 +91,7 @@ impl Group {
 }
 
 impl Row {
-    /// How many commits of it trunk does not have. `None` while that is not
+    /// How many commits of it its base does not have. `None` while that is not
     /// known at all.
     pub fn unmerged(&self) -> Option<usize> {
         match (&self.own, self.branch.as_ref().and_then(|b| b.ahead)) {
@@ -91,7 +100,7 @@ impl Row {
         }
     }
 
-    /// It has commits of its own and trunk has every change in them.
+    /// It has commits of its own and its base has every change in them.
     pub fn same_change(&self) -> bool {
         self.unmerged() == Some(0)
             && self
@@ -102,7 +111,7 @@ impl Row {
 
     /// Whether what it holds is still to be read.
     pub fn unread(&self) -> bool {
-        !self.trunk && self.own.is_none() && self.unmerged() != Some(0)
+        !self.lasting && self.own.is_none() && self.unmerged() != Some(0)
     }
 
     pub fn uncommitted_files(&self) -> usize {
@@ -117,6 +126,8 @@ impl Row {
             .as_ref()
             .is_none_or(|c| c.operation.is_none() && c.uncommitted.is_some_and(|u| u.files == 0));
         match self.unmerged() {
+            // In `develop` and not in `master` is not finished.
+            Some(0) if self.aside => Group::Unmerged,
             Some(0) if clean => Group::Merged,
             Some(0) => Group::Uncommitted,
             _ => Group::Unmerged,
@@ -128,6 +139,9 @@ impl Row {
     pub fn kept(&self, main: &[u8], here: &[u8]) -> Option<&'static str> {
         if self.trunk {
             return Some("The default branch");
+        }
+        if self.lasting {
+            return Some("Others are compared with it");
         }
         self.checkout.as_ref().and_then(|c| c.kept(main, here))
     }
@@ -175,10 +189,11 @@ impl Filter {
 pub fn rows(
     branches: &[Branch],
     checkouts: &[Checkout],
-    trunk: Option<&str>,
+    bases: &[Base],
     own: impl Fn(&str) -> Option<Own>,
     ignored: impl Fn(&[u8]) -> Option<Vec<String>>,
 ) -> Vec<Row> {
+    let trunk = bases.first();
     let mut placed = vec![false; checkouts.len()];
     let mut out: Vec<Row> = branches
         .iter()
@@ -190,7 +205,10 @@ pub fn rows(
             }
             Row {
                 key: format!("branch-{name}"),
-                trunk: trunk == Some(name.as_str()),
+                trunk: trunk.is_some_and(|t| t.name == name),
+                base: b.base.and_then(|at| bases.get(at)).cloned(),
+                aside: b.base.is_some_and(|at| at > 0),
+                lasting: bases.iter().any(|b| b.name == name),
                 tip: b.tip.clone(),
                 // Git's own count is the newer answer: a branch just merged
                 // was last read when it was not.
@@ -212,6 +230,9 @@ pub fn rows(
         branch: None,
         tip: c.head.clone(),
         trunk: false,
+        base: trunk.cloned(),
+        aside: false,
+        lasting: false,
         own: own(&c.head),
         ignored: ignored(&c.path),
         checkout: Some(c.clone()),
@@ -265,8 +286,12 @@ pub fn lines(rows: &[Row], filter: Filter, query: &str) -> Vec<Line> {
 pub struct Going {
     pub branches: usize,
     pub worktrees: usize,
-    /// Commits trunk does not have.
+    /// Commits their bases do not have.
     pub commits: usize,
+    /// Branches that are all in a long-lived one other than trunk, and the
+    /// first such.
+    pub aside: usize,
+    pub aside_in: Option<String>,
     /// How many of the rows nothing is known of yet.
     pub unknown: usize,
     pub files: usize,
@@ -288,6 +313,11 @@ impl Going {
             going.branches += usize::from(row.branch.is_some());
             going.worktrees += usize::from(row.checkout.is_some());
             going.commits += row.unmerged().unwrap_or(0);
+            if row.aside && row.unmerged() == Some(0) {
+                going.aside += 1;
+                let name = row.base.as_ref().map(|b| b.name.clone());
+                going.aside_in = going.aside_in.or(name);
+            }
             going.unknown += usize::from(row.unmerged().is_none());
             going.files += row.uncommitted_files();
             going.unseen += usize::from(row.ignored.is_none());
@@ -316,6 +346,7 @@ mod tests {
             name: name.into(),
             tip: format!("tip-of-{name}"),
             upstream: None,
+            base: Some(0),
             ahead: Some(ahead),
             behind: Some(0),
             when: Some(when),
@@ -340,6 +371,16 @@ mod tests {
         }
     }
 
+    fn bases() -> Vec<Base> {
+        ["main", "develop"]
+            .map(|name| Base {
+                name: name.into(),
+                rev: format!("origin/{name}"),
+                commit: name.into(),
+            })
+            .to_vec()
+    }
+
     fn some(count: usize) -> Option<Own> {
         Some(Own {
             count,
@@ -351,10 +392,7 @@ mod tests {
     fn a_branch_is_merged_only_once_that_is_known() {
         let list = |own: Option<Own>, checkouts: &[Checkout]| {
             let own = |_: &str| own.clone();
-            rows(&[branch("fix", 2, 0)], checkouts, Some("main"), own, |_| {
-                None
-            })
-            .remove(0)
+            rows(&[branch("fix", 2, 0)], checkouts, &bases(), own, |_| None).remove(0)
         };
         let unread = list(None, &[]);
         assert_eq!(unread.group(), Group::Unmerged);
@@ -381,16 +419,32 @@ mod tests {
             ..Own::default()
         };
         let own = |_: &str| Some(two.clone());
-        let row = &rows(&[branch("fix", 0, 1)], &[], Some("main"), own, |_| None)[0];
+        let row = &rows(&[branch("fix", 0, 1)], &[], &bases(), own, |_| None)[0];
         assert_eq!((row.unmerged(), row.group()), (Some(0), Group::Merged));
         assert!(!row.same_change());
     }
 
     #[test]
+    fn in_another_long_lived_branch_is_not_merged() {
+        let aside = |name: &str, ahead| Branch {
+            base: Some(1),
+            ..branch(name, ahead, 1)
+        };
+        let branches = [aside("in", 0), aside("on", 2), branch("develop", 9, 0)];
+        let list = rows(&branches, &[], &bases(), |_| None, |_| None);
+        assert!(list.iter().all(|r| r.group() == Group::Unmerged));
+        assert_eq!(list[0].base.as_ref().unwrap().name, "develop");
+        let going = Going::of(&list[..2]);
+        assert_eq!((going.commits, going.aside), (2, 1));
+        assert_eq!(going.aside_in.as_deref(), Some("develop"));
+        assert!(list[2].kept(b"/w", b"/w").is_some() && list[0].kept(b"/w", b"/w").is_none());
+    }
+
+    #[test]
     fn without_a_trunk_nothing_is_merged() {
         let mut b = branch("fix", 0, 0);
-        (b.ahead, b.behind) = (None, None);
-        let row = rows(&[b], &[], None, |_| None, |_| None).remove(0);
+        (b.base, b.ahead, b.behind) = (None, None, None);
+        let row = rows(&[b], &[], &[], |_| None, |_| None).remove(0);
         assert_eq!((row.unmerged(), row.group()), (None, Group::Unmerged));
         assert_eq!(Going::of([&row]).unknown, 1);
     }
@@ -403,7 +457,7 @@ mod tests {
             branch("t3/new", 1, 3),
         ];
         let checkouts = [checkout(Some("main"), 0), checkout(None, 1)];
-        let list = rows(&branches, &checkouts, Some("main"), |_| None, |_| None);
+        let list = rows(&branches, &checkouts, &bases(), |_| None, |_| None);
         let names: Vec<_> = list.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["main", "t3/new", "old", "0123456"]);
         assert!(list[0].trunk && list[0].checkout.is_some());
@@ -427,7 +481,7 @@ mod tests {
             let all = [".env", "web/.env", "me.key"].map(String::from);
             (path != b"/w/loose").then(|| all.to_vec())
         };
-        let list = rows(&branches, &checkouts, Some("main"), |_| None, secret);
+        let list = rows(&branches, &checkouts, &bases(), |_| None, secret);
         assert_eq!(
             lines(&list, Filter::All, ""),
             [
@@ -453,6 +507,8 @@ mod tests {
                 branches: 3,
                 worktrees: 2,
                 commits: 1,
+                aside: 0,
+                aside_in: None,
                 unknown: 0,
                 files: 2,
                 ignored: 6,
