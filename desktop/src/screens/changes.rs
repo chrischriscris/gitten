@@ -18,7 +18,9 @@ use gitten_core::refs::{self, StashId};
 use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::{Hunk, status::PathBytes};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
+use rune::{El, GrowthSpec, Key, KeyEvent, TextEdit, Tx, col, el, row, text_input};
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::diff;
@@ -71,6 +73,8 @@ pub struct Model {
     commit_proposal: Option<Message>,
     /// A branch switch playing on the files rail.
     pub(crate) switch: switch::Switch,
+    /// How far down the files rail is scrolled.
+    files_at: Rc<Cell<f32>>,
 }
 
 impl Default for Model {
@@ -102,6 +106,7 @@ impl Default for Model {
             commit_error: None,
             commit_proposal: None,
             switch: Default::default(),
+            files_at: Default::default(),
         }
     }
 }
@@ -251,67 +256,70 @@ fn arrows(ahead: Option<u32>, behind: Option<u32>) -> String {
 
 // ------------------------------------------------------------- files rail
 
+/// The longest list drawn whole. Under it every row is an element, so a staged
+/// file can fly to its section and a branch switch can slide its rows. Each row
+/// costs about a millisecond to lay out, and a refactor changes hundreds of
+/// files: past this only the rows near the viewport are built, and they do not
+/// travel.
+const WHOLE_LIST: usize = 80;
+
 fn files_rail(s: &State) -> El {
     // The 10 pt inset rides inside the scroll viewport, so the viewport
     // spans the rail edge to edge and its bar hugs the pane's border.
-    let mut list = col().w_full().gap(2.0).px(10.0);
+    let list = || col().w_full().px(10.0);
     let switch = &s.changes.switch;
     let mut cascade = switch::Cascade::default();
-    if let Some(ghosts) = switch.ghosts() {
+    let shown = s.files.visible_len();
+    let list = if let Some(ghosts) = switch.ghosts() {
         // A branch switch: the list that was showing, drawn as it was and
-        // inert, until the new one is in and the rows it lacks are gone.
-        for (shown, ghost) in ghosts.iter().enumerate() {
+        // inert, until the new one is in and the rows it lacks are gone. A
+        // long one is on screen for a moment and only its top is.
+        let mut list = list().gap(2.0);
+        for (shown, ghost) in ghosts.iter().take(WHOLE_LIST).enumerate() {
             let row = match &ghost.row {
                 Some(Entry::Heading { section, count }) => {
                     heading_row(&ghost.key, shown, *section, count, ghost.collapsed, None)
                 }
                 Some(Entry::File(file)) => {
-                    file_row(&ghost.key, file, ghost.current, ghost.counts, None)
+                    file_row(&ghost.key, file, ghost.current, ghost.counts, false)
                 }
                 None => clean_row(),
             };
             list = list.child(switch::dress(switch, &ghost.key, row, &mut cascade));
         }
+        list
+    } else if shown > WHOLE_LIST {
+        list()
+            .key("files-rows")
+            .growth(GrowthSpec::default())
+            .virtual_rows::<State>(shown, 34.0, rail_key, rail_row)
+            .virtual_overscan(0.5, 0.25)
     } else {
-        let live = switch.is_off();
-        for shown in 0..s.files.visible_len() {
-            let (key, row) = match s.files.row_at(shown) {
-                Some(Entry::Heading { section, count }) => {
-                    let key = switch::heading_key(section.slug());
-                    let row = heading_row(
-                        &key,
-                        shown,
-                        *section,
-                        count,
-                        s.files.section_collapsed(*section),
-                        Some(&s.files),
-                    );
-                    (key, row)
-                }
-                Some(Entry::File(file)) => {
-                    let key = switch::file_key(file.section.slug(), &file.path_text);
-                    let counts = s.files.counts().get(file.path.as_bytes()).copied();
-                    let current = shown == s.files.cursor() && s.changes.stash.is_none();
-                    let mut row = file_row(&key, file, current, counts, Some(shown));
-                    if live {
-                        // Matched by path, so staging flies the row from
-                        // Unstaged to Staged. A file in both is two rows, and
-                        // only one of them can hold the path. Not mid-switch: a row the new
-                        // branch draws under another section is a new row.
-                        row = row
-                            .matched(matched_id(
-                                file,
-                                counts.is_some_and(|(staged, total)| staged > 0 && staged < total),
-                            ))
-                            .matched_motion(t::motion::MOVE);
-                    }
-                    (key, row)
-                }
-                None => continue,
+        let mut list = list().gap(2.0);
+        for shown in 0..shown {
+            let Some(mut row) = live_row(s, shown) else {
+                continue;
             };
+            if let Some(Entry::File(file)) = s.files.row_at(shown)
+                && switch.is_off()
+            {
+                // Matched by path, so staging flies the row from
+                // Unstaged to Staged. A file in both is two rows, and
+                // only one of them can hold the path. Not mid-switch: a row the new
+                // branch draws under another section is a new row.
+                let twice = s
+                    .files
+                    .counts()
+                    .get(file.path.as_bytes())
+                    .is_some_and(|(staged, total)| *staged > 0 && staged < total);
+                row = row
+                    .matched(matched_id(file, twice))
+                    .matched_motion(t::motion::MOVE);
+            }
+            let key = rail_key(s, shown);
             list = list.child(switch::dress(switch, &key, row, &mut cascade));
         }
-        if s.files.available() && s.files.visible_len() == 0 {
+        if s.files.available() && shown == 0 {
             list = list.child(switch::dress(
                 switch,
                 switch::CLEAN_KEY,
@@ -319,11 +327,22 @@ fn files_rail(s: &State) -> El {
                 &mut cascade,
             ));
         }
-    }
+        list
+    };
     let mut rail = ui::rail("files", s.changes.panes.width(ui::Side::Left), true)
         .py(14.0)
         .child(ui::bar(
-            list.scroll(Default::default()).grow(1.0).min_h(0.0),
+            col()
+                .key(FILES_LIST)
+                .w_full()
+                .scroll(Default::default())
+                .grow(1.0)
+                .min_h(0.0)
+                .on_scroll_offset({
+                    let at = s.changes.files_at.clone();
+                    move |pos| at.set(pos.offset[1])
+                })
+                .child(list),
         ));
     if !s.stashes.is_empty() {
         let stashes_collapsed = s.changes.stashes_collapsed;
@@ -380,6 +399,58 @@ fn files_rail(s: &State) -> El {
         "Resize files",
         rail.on_key(files_key),
     )
+}
+
+/// The files rail's scroll viewport.
+const FILES_LIST: &str = "files-list";
+
+/// A new list landed. A long one keeps the reader's row where it was when rows
+/// come in above it, which at the top would hide the section a staged file just
+/// opened: a list read from its top stays there.
+pub(crate) fn files_landed(s: &State, tx: &mut Tx) {
+    if s.files.visible_len() > WHOLE_LIST && s.changes.files_at.get() < 1.0 {
+        tx.scroll_to(FILES_LIST, 0.0, 0.0);
+    }
+}
+
+/// Row `shown` of the list as it stands, a heading or a file.
+fn live_row(s: &State, shown: usize) -> Option<El> {
+    let key = rail_key(s, shown);
+    Some(match s.files.row_at(shown)? {
+        Entry::Heading { section, count } => heading_row(
+            &key,
+            shown,
+            *section,
+            count,
+            s.files.section_collapsed(*section),
+            Some(&s.files),
+        ),
+        Entry::File(file) => {
+            let counts = s.files.counts().get(file.path.as_bytes()).copied();
+            let current = shown == s.files.cursor() && s.changes.stash.is_none();
+            file_row(&key, file, current, counts, true)
+        }
+    })
+}
+
+/// The element key of row `shown`, which says what the row is of and not where
+/// it sits.
+fn rail_key(s: &State, shown: usize) -> Cow<'_, str> {
+    match s.files.row_at(shown) {
+        Some(Entry::Heading { section, .. }) => switch::heading_key(section.slug()).into(),
+        Some(Entry::File(file)) => switch::file_key(file.section.slug(), &file.path_text).into(),
+        None => Cow::Borrowed("file-?"),
+    }
+}
+
+/// Row `shown` of a long list. Virtual rows stack without a gap, so the row
+/// brings its own.
+fn rail_row(s: &State, shown: usize) -> El {
+    let slot = el().w_full().pb(2.0);
+    match live_row(s, shown) {
+        Some(row) => slot.child(row),
+        None => slot.h(34.0),
+    }
 }
 
 /// Stashes listed before the rest fold into a count.
@@ -553,14 +624,14 @@ fn matched_id(file: &gitten_app::panes::files::FileEntry, twice: bool) -> String
     }
 }
 
-/// One file. `press` is its place in the live list; a row drawn through a
-/// switch has none.
+/// One file. `live` in the list as it stands; a row drawn through a switch is
+/// there to be seen and not pressed.
 fn file_row(
     key: &str,
     file: &gitten_app::panes::files::FileEntry,
     current: bool,
     counts: Option<(u32, u32)>,
-    press: Option<usize>,
+    live: bool,
 ) -> El {
     let (fill, fg) = if current {
         (t::row_on(), t::text_strong())
@@ -583,10 +654,11 @@ fn file_row(
         .hover_group_pointer()
         .focusable(true)
         .child(name_and_dir(&file.path_text, fg));
-    if let Some(shown) = press {
+    if live {
+        let (section, path) = (file.section, file.path.clone());
         r = r.pr(5.0).on_press(move |s: &mut State, _tx: &mut Tx| {
             leave_stash(s);
-            s.files.go_to(shown);
+            s.files.go_to_file(section, &path);
             s.show_current_file();
         });
     }
@@ -611,7 +683,7 @@ fn file_row(
                 )),
         );
     }
-    if press.is_some() {
+    if live {
         let actions = file_actions(file.section, &file.path, key);
         if !actions.is_empty() {
             r = r.child(ui::row_actions(current, actions).key("actions"));
@@ -662,7 +734,7 @@ fn any_file_showing(s: &State) -> bool {
 }
 
 /// Keys while the files rail has focus: the shared verbs by name.
-fn files_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn files_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌘⌫ is the platform's door to discard, as a menu item's would be.
     if ev.key == Key::Backspace && ev.mods.cmd {
         run(s, "files.discard");
@@ -697,6 +769,7 @@ fn files_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     leave_stash(s);
     s.show_current_file();
+    tx.scroll_into_view(rail_key(s, s.files.cursor()).into_owned());
     true
 }
 
