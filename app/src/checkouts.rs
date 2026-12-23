@@ -55,6 +55,7 @@ pub fn read(root: &Path, known: &[Checkout], depth: Depth, now: i64) -> Option<P
         } else {
             branch.map(|b| b.ahead)
         };
+        row.behind = branch.filter(|_| !row.trunk).map(|b| b.behind);
         let still = known
             .iter()
             .any(|k| k.path == row.path && k.head == row.head && k.name == row.name);

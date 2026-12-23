@@ -1296,6 +1296,7 @@ mod tests {
         fake.standing = Some(Operation {
             kind: Kind::Rebase,
             conflicts: 0,
+            steps: None,
         });
         assert_eq!(dispatch(&mut fake, "commits.reset-hard"), Dispatched::Ran);
         assert!(
@@ -1333,6 +1334,7 @@ mod tests {
         fake.standing = Some(Operation {
             kind: Kind::Merge,
             conflicts: 1,
+            steps: None,
         });
         let a = available(&mut fake, true);
         assert_eq!(a.state("operation.abort"), &Usable::Available);

@@ -44,6 +44,11 @@ pub trait Forge: Send + Sync {
     /// The refspec source the request's head can be fetched from, or
     /// `None` when the host publishes no such ref.
     fn head_ref(&self, number: u32) -> Option<String>;
+    /// The page that opens a request from `head` into `base`, for a remote
+    /// at `url`. `None` when the forge has no such address.
+    fn new_request(&self, _url: &str, _base: &str, _head: &str) -> Option<String> {
+        None
+    }
     /// Why a row for this forge is disabled: the host publishes no head
     /// ref, so opening one here would fetch nothing. Spelled from the
     /// forge's own name and noun, so a new forge's sentence is its own.
@@ -332,6 +337,24 @@ impl Hosts {
     }
 }
 
+/// A branch name inside an address: a `/` stays, and what an address gives a
+/// meaning of its own is written as its bytes.
+fn escape(name: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
 /// GitHub: `github.com/owner/repo/pull/N`, head at `refs/pull/N/head`.
 pub struct GitHub;
 
@@ -363,6 +386,14 @@ impl Forge for GitHub {
 
     fn head_ref(&self, number: u32) -> Option<String> {
         Some(format!("refs/pull/{number}/head"))
+    }
+
+    fn new_request(&self, url: &str, base: &str, head: &str) -> Option<String> {
+        let (owner, repo) = self.repo_of(url)?;
+        let (base, head) = (escape(base), escape(head));
+        Some(format!(
+            "https://github.com/{owner}/{repo}/compare/{base}...{head}?expand=1"
+        ))
     }
 }
 
@@ -402,6 +433,15 @@ impl Forge for GitLab {
     fn head_ref(&self, number: u32) -> Option<String> {
         Some(format!("refs/merge-requests/{number}/head"))
     }
+
+    fn new_request(&self, url: &str, base: &str, head: &str) -> Option<String> {
+        let (owner, repo) = self.repo_of(url)?;
+        let (base, head) = (escape(base), escape(head));
+        Some(format!(
+            "https://gitlab.com/{owner}/{repo}/-/merge_requests/new\
+             ?merge_request[source_branch]={head}&merge_request[target_branch]={base}"
+        ))
+    }
 }
 
 /// Bitbucket: `bitbucket.org/workspace/repo/pull-requests/N` parses,
@@ -438,6 +478,14 @@ impl Forge for Bitbucket {
     fn head_ref(&self, _number: u32) -> Option<String> {
         None
     }
+
+    fn new_request(&self, url: &str, base: &str, head: &str) -> Option<String> {
+        let (owner, repo) = self.repo_of(url)?;
+        let (base, head) = (escape(base), escape(head));
+        Some(format!(
+            "https://bitbucket.org/{owner}/{repo}/pull-requests/new?source={head}&dest={base}"
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -450,6 +498,20 @@ mod tests {
             name: RefName::from(name),
             urls: urls.iter().map(|u| u.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_new_request_has_the_branches_in_its_address() {
+        let at = |f: &dyn Forge, url| f.new_request(url, "main", "t3/a#b");
+        assert_eq!(
+            at(&GitHub, "git@github.com:alice/repo.git").unwrap(),
+            "https://github.com/alice/repo/compare/main...t3/a%23b?expand=1"
+        );
+        assert_eq!(
+            at(&Bitbucket, "https://bitbucket.org/team/repo").unwrap(),
+            "https://bitbucket.org/team/repo/pull-requests/new?source=t3/a%23b&dest=main"
+        );
+        assert_eq!(at(&GitHub, "git@example.com:alice/repo.git"), None);
     }
 
     #[test]

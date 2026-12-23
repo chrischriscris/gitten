@@ -814,6 +814,42 @@ impl Write {
         })
     }
 
+    /// Removes several worktrees, each with whether to throw away what is
+    /// uncommitted in it; their branches stay. One git refuses does not stop
+    /// the rest, and is named with why.
+    pub fn worktrees_remove(repo: &Handle, all: Vec<(Vec<u8>, bool)>) -> Self {
+        let asked = all.len();
+        let done = match asked {
+            1 => "Removed 1 worktree".to_string(),
+            n => format!("Removed {n} worktrees"),
+        };
+        Self::named("worktree remove".into(), repo, move |r| {
+            let mut refused = Vec::new();
+            for (path, force) in &all {
+                if let Err(why) = r.worktree_remove(path, *force) {
+                    refused.push((String::from_utf8_lossy(path).into_owned(), why));
+                }
+            }
+            let Some((path, why)) = refused.first() else {
+                return Ok(());
+            };
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let why = match why.contains("modified or untracked") {
+                true => "it has uncommitted changes",
+                false => why.trim(),
+            };
+            let rest = match refused.len() {
+                1 => String::new(),
+                n => format!(", and {} more", n - 1),
+            };
+            Err(format!(
+                "{} of {asked} removed. {name}{rest}: {why}",
+                asked - refused.len()
+            ))
+        })
+        .announcing(done)
+    }
+
     /// Starts a bisection with `bad` where the bug is and `goods` where it
     /// is not. The goods ride one argv — one process, one question.
     pub fn bisect_start(repo: &Handle, bad: Vec<u8>, goods: Vec<Vec<u8>>) -> Self {
@@ -1393,6 +1429,17 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("discard {}", String::from_utf8_lossy(path)));
+            Ok(())
+        }
+        fn worktree_remove(&self, path: &[u8], force: bool) -> gitten_git::Result<()> {
+            let shown = String::from_utf8_lossy(path).into_owned();
+            if shown.ends_with("written-in") && !force {
+                return Err("fatal: contains modified or untracked files".into());
+            }
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("worktree remove {shown} {force}"));
             Ok(())
         }
         fn remove_untracked(&self, path: &[u8]) -> gitten_git::Result<()> {
@@ -2616,5 +2663,32 @@ mod tests {
         let repo: Handle = fake.clone();
         let err = Write::push_current(&repo).err().expect("refused");
         assert!(err.contains("detached"), "{err}");
+    }
+
+    #[test]
+    fn one_worktree_refused_does_not_keep_the_rest() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let repo: Handle = Arc::new(Recording(log.clone()));
+        let run = |all: &[(&str, bool)]| {
+            let all = all
+                .iter()
+                .map(|(path, force)| (path.as_bytes().to_vec(), *force))
+                .collect();
+            Box::new(Write::worktrees_remove(&repo, all)).run()
+        };
+        let why = run(&[("/w/written-in", false), ("/w/fix", false)]).unwrap_err();
+        assert_eq!(
+            why,
+            "1 of 2 removed. written-in: it has uncommitted changes"
+        );
+        assert_eq!(run(&[("/w/written-in", true)]), Ok(()));
+        let log = log.lock().unwrap();
+        assert_eq!(
+            *log,
+            [
+                "worktree remove /w/fix false",
+                "worktree remove /w/written-in true"
+            ]
+        );
     }
 }

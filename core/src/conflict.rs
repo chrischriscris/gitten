@@ -29,6 +29,7 @@
 //! keeps the file unresolved in git's own eyes.
 
 use crate::status::PathBytes;
+use crate::{DiffLine, Hunk, LineKind};
 
 /// The marker width git writes: `<<<<<<<`, seven characters, plus an
 /// optional space and label.
@@ -120,6 +121,109 @@ impl ConflictFile {
     /// region. Rare, but real.
     pub fn is_nested(&self) -> bool {
         overlaps(&self.regions)
+    }
+}
+
+/// Whose lines one part of a conflicted file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// Outside every region: both sides agree.
+    Shared,
+    Ours,
+    Theirs,
+}
+
+/// A stretch of a conflicted file with one owner, as a page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub whose: Whose,
+    /// The region it is a side of, or the one it leads up to.
+    pub region: Option<usize>,
+    /// The marker's own label (`HEAD`, `51a83fc (topics)`) in the header, and
+    /// the lines without the markers. A line of one side has only that side's
+    /// number.
+    pub hunk: Hunk,
+}
+
+impl ConflictFile {
+    /// The regions with `context` shared lines around them, in file order.
+    /// Empty when the file has none, or has one inside another.
+    pub fn parts(&self, context: usize) -> Vec<Part> {
+        if !self.is_conflicted() || self.is_nested() {
+            return Vec::new();
+        }
+        let lines: Vec<std::borrow::Cow<str>> = self
+            .bytes
+            .split_inclusive(|&b| b == b'\n')
+            .map(|l| {
+                let l = l.strip_suffix(b"\n").unwrap_or(l);
+                String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(l))
+            })
+            .collect();
+        let label = |at: usize| {
+            let text = lines[at].trim_start_matches(['<', '>']);
+            text.trim().to_string()
+        };
+        let mut out = Vec::new();
+        // The two sides are two files: each line outside a region is on both.
+        let (mut old, mut new) = (1u32, 1u32);
+        let mut at = 0;
+        let mut push =
+            |whose, region, header, range: std::ops::Range<usize>, old: u32, new: u32| {
+                if range.is_empty() && whose == Whose::Shared {
+                    return;
+                }
+                let lines = range
+                    .enumerate()
+                    .map(|(n, i)| DiffLine {
+                        kind: LineKind::Context,
+                        old_no: (whose != Whose::Theirs).then_some(old + n as u32),
+                        new_no: (whose != Whose::Ours).then_some(new + n as u32),
+                        text: lines[i].as_ref().into(),
+                        moved: false,
+                    })
+                    .collect();
+                out.push(Part {
+                    whose,
+                    region,
+                    hunk: Hunk { header, lines },
+                });
+            };
+        for (n, region) in self.regions.iter().enumerate() {
+            // What follows the last region and leads up to this one, in one
+            // piece when little separates them.
+            let gap = at..region.start;
+            let (head, tail) = if n == 0 {
+                (gap.start..gap.start, gap.len().min(context))
+            } else if gap.len() <= 2 * context {
+                (gap.start..gap.start, gap.len())
+            } else {
+                (gap.start..gap.start + context, context)
+            };
+            push(Whose::Shared, None, String::new(), head, old, new);
+            let lead = gap.end - tail..gap.end;
+            let skipped = (lead.start - gap.start) as u32;
+            push(
+                Whose::Shared,
+                Some(n),
+                String::new(),
+                lead,
+                old + skipped,
+                new + skipped,
+            );
+            old += gap.len() as u32;
+            new += gap.len() as u32;
+            let (ours, theirs) = (region.ours(), region.theirs());
+            let grown = (ours.len() as u32, theirs.len() as u32);
+            push(Whose::Ours, Some(n), label(region.start), ours, old, new);
+            push(Whose::Theirs, Some(n), label(region.end), theirs, old, new);
+            old += grown.0;
+            new += grown.1;
+            at = region.end + 1;
+        }
+        let rest = at..(at + context).min(lines.len());
+        push(Whose::Shared, None, String::new(), rest, old, new);
+        out
     }
 }
 
@@ -354,6 +458,69 @@ theirs 2
 >>>>>>> other
 tail
 ";
+
+    #[test]
+    fn parts_number_each_side_by_its_own_file() {
+        let text = "a\nb\n<<<<<<< HEAD\nmain\n=======\nt1\nt2\n>>>>>>> 51a (topics)\nc\nd\ne\n";
+        let file = ConflictFile::parse(PathBytes::from("a.txt"), text.as_bytes().to_vec());
+        let seen: Vec<_> = file
+            .parts(1)
+            .into_iter()
+            .map(|p| {
+                let lines: Vec<_> = p
+                    .hunk
+                    .lines
+                    .iter()
+                    .map(|l| (l.old_no, l.new_no, l.text.to_string()))
+                    .collect();
+                (p.whose, p.region, p.hunk.header, lines)
+            })
+            .collect();
+        let line = |old, new, text: &str| (old, new, text.to_string());
+        assert_eq!(
+            seen,
+            [
+                (
+                    Whose::Shared,
+                    Some(0),
+                    String::new(),
+                    vec![line(Some(2), Some(2), "b")]
+                ),
+                (
+                    Whose::Ours,
+                    Some(0),
+                    "HEAD".into(),
+                    vec![line(Some(3), None, "main")]
+                ),
+                (
+                    Whose::Theirs,
+                    Some(0),
+                    "51a (topics)".into(),
+                    vec![line(None, Some(3), "t1"), line(None, Some(4), "t2")]
+                ),
+                (
+                    Whose::Shared,
+                    None,
+                    String::new(),
+                    vec![line(Some(4), Some(5), "c")]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn parts_of_two_regions_leave_out_what_is_far_from_both() {
+        let one = |n| format!("<<<<<<< HEAD\no{n}\n=======\nt{n}\n>>>>>>> x\n");
+        let text = format!("{}1\n2\n3\n4\n5\n{}", one(1), one(2));
+        let file = ConflictFile::parse(PathBytes::from("a.txt"), text.into_bytes());
+        let shared: Vec<_> = file
+            .parts(1)
+            .into_iter()
+            .filter(|p| p.whose == Whose::Shared)
+            .map(|p| (p.region, p.hunk.lines[0].old_no, p.hunk.lines.len()))
+            .collect();
+        assert_eq!(shared, [(None, Some(2), 1), (Some(1), Some(6), 1)]);
+    }
 
     #[test]
     fn regions_land_on_their_markers() {

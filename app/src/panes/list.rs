@@ -18,10 +18,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gitten_core::list::{self, Armed};
 use gitten_core::search::TextIndex;
 use gitten_core::view::Viewport;
+
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
 /// One row of a pane list, and the arm type its pane confirms over.
 pub trait Item<A> {
@@ -101,6 +104,8 @@ pub struct List<R, A> {
     /// them, and landing on a folded row (a match jump, a programmatic
     /// move) opens its section rather than resting somewhere invisible.
     collapsed: HashSet<String>,
+    /// What [`List::version`] answers; 0 until the first read.
+    version: u64,
     /// The cursor, the top row and the height. Shared with every client.
     pub view: Viewport,
     /// The target awaiting its second press. One slot — the shared [`Armed`];
@@ -128,6 +133,7 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
             shown: 0,
             available: true,
             collapsed: HashSet::new(),
+            version: 0,
             view,
             armed: Armed::new(),
             dragging: false,
@@ -151,6 +157,7 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
             shown: 0,
             available: false,
             collapsed: HashSet::new(),
+            version: 0,
             view: Viewport::new(),
             armed: Armed::new(),
             dragging: false,
@@ -250,7 +257,14 @@ impl<R: Item<A>, A: PartialEq> List<R, A> {
         }
         self.visible = out;
         self.shown = shown;
+        self.version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
         self.view.set_len(self.visible.len());
+    }
+
+    /// Moves whenever the shown rows may have, and is never another list's:
+    /// what a client keeps something it worked out from them by.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Whether `row` sits in a section folded away to its heading.

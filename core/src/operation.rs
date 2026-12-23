@@ -67,6 +67,9 @@ pub struct Operation {
     /// continue is gated on. Zero with an operation standing is a real state
     /// (a rebase between commits carries none), not an error.
     pub conflicts: usize,
+    /// How far a rebase is, as the commit it stands on of how many. `None`
+    /// for the others, which are one step each.
+    pub steps: Option<(u32, u32)>,
 }
 
 impl Operation {

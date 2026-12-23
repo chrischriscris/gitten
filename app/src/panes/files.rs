@@ -672,6 +672,13 @@ impl Files {
             .collect()
     }
 
+    /// How many files sit under one section, folded or not.
+    pub fn count_in(&self, section: Section) -> usize {
+        let rows = self.list.rows().iter();
+        rows.filter(|e| matches!(e, Entry::File(f) if f.section == section))
+            .count()
+    }
+
     /// Arms — or confirms — a discard of this exact row.
     pub fn confirm_or_arm_discard(&mut self, section: Section, path: &PathBytes) -> bool {
         self.list.confirm_or_arm((section, path.clone()))

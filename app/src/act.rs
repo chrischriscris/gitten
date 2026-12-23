@@ -3128,6 +3128,7 @@ mod tests {
         client.standing = Some(Operation {
             kind: gitten_core::operation::Kind::Rebase,
             conflicts: 0,
+            steps: None,
         });
         stash_scoped(&mut client, None, StashScope::Tracked);
         assert_eq!(client.jobs, ["stash the working tree"]);
@@ -3208,6 +3209,7 @@ mod tests {
         operating.standing = Some(Operation {
             kind: gitten_core::operation::Kind::Rebase,
             conflicts: 0,
+            steps: None,
         });
         branch_from_stash(&mut operating, entry(0, "abc"), "wip".into());
         assert_eq!(

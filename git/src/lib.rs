@@ -580,6 +580,11 @@ pub trait Repo: Send + Sync {
         Err(unserved("uncommitted totals"))
     }
 
+    /// Which commit a standing rebase is on, of how many.
+    fn rebase_steps(&self) -> Option<(u32, u32)> {
+        None
+    }
+
     /// The branch a rebase stopped here is moving. HEAD is detached until it
     /// ends, so a listing says only a sha.
     fn rebased_branch(&self) -> Option<Vec<u8>> {
@@ -1899,7 +1904,14 @@ fn standing_operation<R: Repo + ?Sized>(repo: &R) -> Option<Operation> {
         return None;
     };
     let conflicts = repo.status().map(|s| s.conflicts.len()).unwrap_or(0);
-    Some(Operation { kind, conflicts })
+    let steps = (kind == Kind::Rebase)
+        .then(|| repo.rebase_steps())
+        .flatten();
+    Some(Operation {
+        kind,
+        conflicts,
+        steps,
+    })
 }
 
 /// The state files whose existence says an operation is standing.
@@ -1961,7 +1973,7 @@ fn lines_in(path: &Path) -> usize {
     let Some(bytes) = regular.then(|| std::fs::read(path).ok()).flatten() else {
         return 0;
     };
-    if bytes.is_empty() || bytes[..bytes.len().min(8000)].contains(&0) {
+    if bytes.is_empty() || bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
         return 0;
     }
     bytes.iter().filter(|&&b| b == b'\n').count() + usize::from(!bytes.ends_with(b"\n"))
@@ -2470,6 +2482,16 @@ impl Repo for Binary {
             }
         }
         standing_operation(self)
+    }
+
+    fn rebase_steps(&self) -> Option<(u32, u32)> {
+        let read = |name: &str| -> Option<u32> {
+            let raw = std::fs::read(self.git_state_path(name)?).ok()?;
+            std::str::from_utf8(trimmed(&raw)).ok()?.parse().ok()
+        };
+        let pair = |at, of| Some((read(at)?, read(of)?));
+        pair("rebase-merge/msgnum", "rebase-merge/end")
+            .or_else(|| pair("rebase-apply/next", "rebase-apply/last"))
     }
 
     fn rebased_branch(&self) -> Option<Vec<u8>> {
@@ -5142,8 +5164,15 @@ fn loose(rec: &[u8], out: &mut Status) {
 /// calls are all untracked, and none of them is worth refusing to show the
 /// rest of the diff over.
 fn loose_pair(entry: &UntrackedEntry, root: &Path) -> Option<Pair> {
-    let content = std::fs::read(join_raw(root, entry.path.as_bytes())).ok()?;
+    let mut file = std::fs::File::open(join_raw(root, entry.path.as_bytes())).ok()?;
+    let mut content = Vec::new();
+    let head = BINARY_PROBE as u64;
+    (&file).take(head).read_to_end(&mut content).ok()?;
     let binary = is_binary(&content);
+    // A build folder nobody ignored is gigabytes with no line to show.
+    if !binary {
+        file.read_to_end(&mut content).ok()?;
+    }
     Some(Pair {
         // The one decode on this path: the pair's paths are display forms, and
         // everything that addressed the filesystem above was bytes.
@@ -5160,7 +5189,7 @@ fn loose_pair(entry: &UntrackedEntry, root: &Path) -> Option<Pair> {
         old_oid: None,
         new_oid: None,
         old_final_newline: true,
-        new_final_newline: content.ends_with(b"\n"),
+        new_final_newline: binary || content.ends_with(b"\n"),
         binary,
     })
 }
@@ -6097,10 +6126,13 @@ fn worktree_file(full: &Path) -> Option<std::fs::File> {
     file.metadata().ok()?.is_file().then_some(file)
 }
 
+/// How much of a file says whether it is binary.
+const BINARY_PROBE: usize = 8000;
+
 /// A NUL byte in the first 8 KB, which is git's own test. A real text file does
 /// not contain one and every binary format does.
 fn is_binary(content: &[u8]) -> bool {
-    content.iter().take(8000).any(|b| *b == 0)
+    content.iter().take(BINARY_PROBE).any(|b| *b == 0)
 }
 
 /// Content into lines, one shared handle each.
@@ -6848,6 +6880,21 @@ mod tests {
         assert_eq!(paths(&got), vec!["blob.png"]);
         assert!(got[0].binary);
         assert!(got[0].new.is_empty(), "a binary carries no lines");
+    }
+
+    #[test]
+    fn an_untracked_text_file_longer_than_the_binary_probe_is_read_whole() {
+        let r = Scratch::new("long-untracked");
+        r.write("seed.txt", b"x\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "init"]);
+        r.write("long.txt", "line\n".repeat(BINARY_PROBE).as_bytes());
+
+        let got = r.open().pairs("").unwrap();
+        assert!(!got[0].binary);
+        assert_eq!(got[0].new.len(), BINARY_PROBE);
+        assert!(got[0].new.iter().all(|l| &**l == "line"));
+        assert!(got[0].new_final_newline);
     }
 
     #[test]

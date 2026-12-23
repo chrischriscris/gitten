@@ -8916,6 +8916,7 @@ diff --git a/tracked.txt b/tracked.txt
                 s.standing = Some(Operation {
                     kind: gitten_core::operation::Kind::Rebase,
                     conflicts: 1,
+                    steps: None,
                 });
                 return Err(e);
             }
@@ -21692,6 +21693,7 @@ shared tail
         state.lock().unwrap().standing = Some(Operation {
             kind: gitten_core::operation::Kind::Merge,
             conflicts: 0,
+            steps: None,
         });
         let mut app = history_app(&handle);
         app.dispatch("repo.refresh");
@@ -22243,6 +22245,7 @@ shared tail
         state.lock().unwrap().standing = Some(Operation {
             kind: gitten_core::operation::Kind::Rebase,
             conflicts: 1,
+            steps: None,
         });
         let mut app = stash_app(&handle);
         app.press(Key::char('n'));

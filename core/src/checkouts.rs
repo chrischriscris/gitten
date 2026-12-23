@@ -39,6 +39,8 @@ pub struct Checkout {
     /// Commits it has that nobody else does: beyond trunk, or on trunk
     /// itself, beyond its upstream. `None` until read.
     pub ahead: Option<u32>,
+    /// Commits trunk has that it does not. `None` until read, and on trunk.
+    pub behind: Option<u32>,
     /// `None` until read.
     pub uncommitted: Option<Uncommitted>,
     pub operation: Option<Operation>,
@@ -72,6 +74,7 @@ impl Checkout {
             name,
             head: worktree.head.clone(),
             ahead: None,
+            behind: None,
             uncommitted: None,
             operation: None,
             when: None,
@@ -103,11 +106,72 @@ impl Checkout {
                 .is_some_and(|when| now - when >= IDLE_AFTER_DAYS * DAY_SECS)
     }
 
+    /// On no branch, so its commits have nothing else to be found by.
+    pub fn detached(&self) -> bool {
+        self.operation.is_none() && self.name == crate::short_sha(&self.head)
+    }
+
+    /// Changed files in it that no commit holds, as last read.
+    pub fn uncommitted_files(&self) -> usize {
+        self.uncommitted.map_or(0, |u| u.files)
+    }
+
+    /// Why it cannot be removed from the repository whose main checkout is
+    /// `main`, by a client standing in `here`. `None` when it can.
+    pub fn kept(&self, main: &[u8], here: &[u8]) -> Option<&'static str> {
+        if self.path == main {
+            Some("Main checkout")
+        } else if self.path == here {
+            Some("Open")
+        } else if self.operation.is_some() {
+            Some("Unfinished operation")
+        } else {
+            None
+        }
+    }
+
     /// The name's quiet part and its own: `t3/` and `review-topics`.
     pub fn name_parts(&self) -> (&str, &str) {
         match self.name.rfind('/') {
             Some(at) if at + 1 < self.name.len() => self.name.split_at(at + 1),
             _ => ("", &self.name),
+        }
+    }
+}
+
+/// Which checkouts of a list to show.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    /// Holding something no commit does.
+    Uncommitted,
+    /// Holding commits trunk does not.
+    Ahead,
+    /// Holding neither, so removing one loses nothing.
+    Clean,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 4] = [
+        Filter::All,
+        Filter::Uncommitted,
+        Filter::Ahead,
+        Filter::Clean,
+    ];
+
+    pub fn takes(self, c: &Checkout) -> bool {
+        let ahead = !c.trunk && c.ahead.is_some_and(|n| n > 0);
+        match self {
+            Filter::All => true,
+            Filter::Uncommitted => c.uncommitted_files() > 0,
+            Filter::Ahead => ahead,
+            // Nothing is clean before it has been read.
+            Filter::Clean => {
+                c.uncommitted.is_some_and(|u| u.files == 0)
+                    && (c.trunk || c.ahead == Some(0))
+                    && c.operation.is_none()
+            }
         }
     }
 }
@@ -124,6 +188,7 @@ pub fn list(worktrees: &[Worktree], trunk: Option<&str>, known: &[Checkout]) -> 
             match known.iter().find(|k| k.path == w.path) {
                 Some(k) => Checkout {
                     ahead: k.ahead,
+                    behind: k.behind,
                     uncommitted: k.uncommitted,
                     operation: k.operation,
                     when: k.when,
@@ -215,6 +280,7 @@ mod tests {
         let stopped = Operation {
             kind: Kind::Rebase,
             conflicts: 1,
+            steps: None,
         };
         c.operation = Some(stopped);
         assert_eq!(c.state(), State::Stopped(stopped));
@@ -236,6 +302,7 @@ mod tests {
         c.operation = Some(Operation {
             kind: Kind::Merge,
             conflicts: 0,
+            steps: None,
         });
         assert!(!c.idle(now), "a stopped merge still wants somebody");
         let mut trunk = checkout("main");
@@ -248,5 +315,34 @@ mod tests {
         assert_eq!(checkout("t3/fix").name_parts(), ("t3/", "fix"));
         assert_eq!(checkout("a/b/c").name_parts(), ("a/b/", "c"));
         assert_eq!(checkout("fix").name_parts(), ("", "fix"));
+    }
+
+    #[test]
+    fn a_filter_calls_nothing_clean_before_it_is_read() {
+        let takes = |c: &Checkout| Filter::ALL.map(|f| f.takes(c));
+        let mut c = checkout("fix");
+        assert_eq!(takes(&c), [true, false, false, false]);
+        c.uncommitted = Some(Uncommitted::default());
+        assert_eq!(takes(&c), [true, false, false, false], "ahead is not known");
+        c.ahead = Some(0);
+        assert_eq!(takes(&c), [true, false, false, true]);
+        c.ahead = Some(2);
+        assert_eq!(takes(&c), [true, false, true, false]);
+        c.uncommitted = Some(Uncommitted {
+            files: 1,
+            ..Uncommitted::default()
+        });
+        assert_eq!(takes(&c), [true, true, true, false]);
+    }
+
+    #[test]
+    fn the_main_checkout_and_the_open_one_are_kept() {
+        let mut c = checkout("fix");
+        assert_eq!(c.kept(b"/main", b"/other"), None);
+        assert!(c.kept(b"/w", b"/other").is_some());
+        assert!(c.kept(b"/main", b"/w").is_some());
+        assert!(!c.detached());
+        c.name = crate::short_sha(&c.head).to_string();
+        assert!(c.detached());
     }
 }
