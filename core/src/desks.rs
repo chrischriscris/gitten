@@ -8,6 +8,7 @@
 
 use std::cmp::Reverse;
 
+use crate::checkouts::State;
 use crate::refs::{Branch, RemoteBranch, Target};
 use crate::review::By;
 use crate::worktrees::Worktree;
@@ -52,6 +53,20 @@ impl DeskView {
 pub struct DeskSection {
     pub view: DeskView,
     pub group: By,
+}
+
+/// The view a worktree opens on. Its work decides between Changes and Review:
+/// uncommitted files are looked at where they can be committed, and commits
+/// nobody else has, with nothing beside them, where they are read as one.
+/// History is only ever asked for, so one left there opens there. `last` is
+/// where it was left, all there is to go by while its `state` is not known.
+pub fn view_on_opening(last: DeskView, state: Option<State>) -> DeskView {
+    match (last, state) {
+        (DeskView::History, _) => DeskView::History,
+        (_, Some(State::Ahead(_))) => DeskView::Review,
+        (_, Some(_)) => DeskView::Changes,
+        (last, None) => last,
+    }
 }
 
 /// The worktrees the user opened as tabs, in the order opened, plus the HEAD
@@ -578,6 +593,20 @@ mod tests {
             fresh: false,
             open: false,
         }
+    }
+
+    #[test]
+    fn a_worktree_opens_on_the_view_its_work_is_in() {
+        use crate::checkouts::Uncommitted;
+        use DeskView::{Changes, History, Review};
+        let edited = Some(State::Edited(Uncommitted::default()));
+        for last in [Changes, Review] {
+            assert_eq!(view_on_opening(last, Some(State::Ahead(2))), Review);
+            assert_eq!(view_on_opening(last, edited), Changes);
+            assert_eq!(view_on_opening(last, Some(State::Calm)), Changes);
+            assert_eq!(view_on_opening(last, None), last);
+        }
+        assert_eq!(view_on_opening(History, Some(State::Ahead(2))), History);
     }
 
     #[test]

@@ -21,8 +21,9 @@ use gitten_app::refresh::{self, Reload, Reloaded};
 use gitten_app::verbs::Write;
 use gitten_app::{Exit, GitOpener, Opener, Startup};
 use gitten_core::Commit;
+use gitten_core::checkouts::{State as Standing, Uncommitted};
 use gitten_core::clipboard::CherryClipboard;
-use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened};
+use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened, view_on_opening};
 use gitten_core::host::Host;
 use gitten_core::operation::Operation;
 use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, StashId, Target};
@@ -45,6 +46,8 @@ struct Opening {
     until: Option<Instant>,
     /// The screen was asked for by name, so the saved section is not looked up.
     explicit: bool,
+    /// How many commits the branch has of its own, once git has said.
+    ahead: Option<Receiver<Option<u32>>>,
 }
 
 /// The reads `screen` draws from. It opens once they are in; what another
@@ -492,11 +495,22 @@ impl State {
             ..State::new(repo, path, host, config_path, limit)
         };
         crate::repos::opened(&mut state);
+        // Asked beside the first reads, so it costs the launch nothing.
+        let ahead = (!args.screen_explicit).then(|| {
+            let (tx, rx) = channel();
+            let (repo, bases) = (state.repo.clone(), state.host.review_bases.clone());
+            std::thread::spawn(move || {
+                let bases = gitten_app::acquire::review_bases(&*repo, &bases);
+                let _ = tx.send(bases.into_iter().map(|(_, ahead)| ahead).min());
+            });
+            rx
+        });
         let reloads = state.all_reloads();
         state.reload(reloads);
         state.opening = Some(Opening {
             until: (!state.hold_loading).then(|| Instant::now() + FIRST_FRAME_WAIT),
             explicit: args.screen_explicit,
+            ahead,
         });
         // Rune sets a scene before `setup`, and the saved section must not
         // take its place.
@@ -641,6 +655,17 @@ impl State {
         // its section remembered in the desks file.
         if !opening.explicit {
             self.apply_section(&self.here_bytes.clone());
+            let last = self.opened.section(&self.here_bytes).view;
+            let standing = self.first_standing(|| {
+                let ahead = opening.ahead.as_ref()?;
+                match opening.until {
+                    Some(until) => ahead
+                        .recv_timeout(until.saturating_duration_since(Instant::now()))
+                        .ok()?,
+                    None => ahead.recv().ok()?,
+                }
+            });
+            self.screen = screen_of(view_on_opening(last, standing));
         }
         if self.screen == Screen::Changes {
             changes::page::ask(self);
@@ -652,7 +677,12 @@ impl State {
         let screen = if opening.explicit {
             self.screen
         } else if self.answered("worktrees") {
-            screen_of(self.opened.section(&self.here_bytes).view)
+            // Changes or Review is for the files to say, and Changes waits
+            // for all that Review shows.
+            match self.opened.section(&self.here_bytes).view {
+                DeskView::History => Screen::History,
+                _ => Screen::Changes,
+            }
         } else {
             return false;
         };
@@ -703,14 +733,44 @@ impl State {
         }
     }
 
-    /// Lands the window on `path`'s remembered section: its view, and
-    /// Review's grouping with it. A desk never visited opens on the
-    /// defaults (Changes, by Kind) — the section `Opened` reads back for
-    /// a path it has nothing stored for.
+    /// Lands the window on `path`: on the view its work is in, or was left
+    /// on (see [`view_on_opening`]), and with Review grouped as it was.
     pub fn apply_section(&mut self, path: &[u8]) {
         let section = self.opened.section(path);
-        self.screen = screen_of(section.view);
+        let state = self.standing(path);
+        self.screen = screen_of(view_on_opening(section.view, state));
         self.review.set_by(section.group);
+    }
+
+    /// What the sidebar last read of the worktree at `path`. `None` until it
+    /// has read all of it.
+    fn standing(&self, path: &[u8]) -> Option<Standing> {
+        let root = &self.project.as_ref()?.root;
+        let (project, _) = crate::sidebar::read_of(self, root)?;
+        let c = project.checkouts.iter().find(|c| c.path == path)?;
+        let read = c.uncommitted.is_some() && (c.trunk || c.ahead.is_some());
+        read.then(|| c.state())
+    }
+
+    /// The same of this checkout at launch, when the sidebar has read
+    /// nothing yet: from the window's own first reads, and how many commits
+    /// the branch has of its own, asked for only when nothing else decides.
+    fn first_standing(&self, ahead: impl FnOnce() -> Option<u32>) -> Option<Standing> {
+        let files = self.changed_files()?;
+        if files > 0 {
+            return Some(Standing::Edited(Uncommitted {
+                files,
+                ..Default::default()
+            }));
+        }
+        let head = self.head_branch()?.display();
+        if self.trunk.as_deref() == Some(&*head) {
+            return Some(Standing::Calm);
+        }
+        ahead().map(|ahead| match ahead {
+            0 => Standing::Calm,
+            ahead => Standing::Ahead(ahead),
+        })
     }
 
     /// Every read the window holds, as one wave.
@@ -1006,10 +1066,7 @@ impl State {
         self.changes.switch = held;
         self.arm = None;
         self.rebase_base = None;
-        // The desk being landed on opens where it was left — its view
-        // and Review's grouping — not on Changes: switching A→B→A lands
-        // back on A's section. `apply_section` runs after the resets
-        // above, onto the fresh review model.
+        // After the resets above, onto the fresh review model.
         self.apply_section(&desk.raw_path);
         self.show(self.screen);
         self.refresh();
@@ -1914,6 +1971,7 @@ mod tests {
         s.opening = Some(Opening {
             until: Some(Instant::now() + Duration::from_secs(60)),
             explicit: true,
+            ahead: None,
         });
         s.loading = s.all_reloads().len();
         for reload in answered {
@@ -1953,6 +2011,7 @@ mod tests {
         let opening = Opening {
             until: None,
             explicit: false,
+            ahead: None,
         };
         assert!(!s.can_open(&opening));
         s.answered.insert("worktrees");
