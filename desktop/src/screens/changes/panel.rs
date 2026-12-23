@@ -462,6 +462,8 @@ fn stash_row(s: &State, stash: &Stash) -> El {
         .child(ui::mono_muted(format!("@{{{}}}", stash.index)))
 }
 
+pub const STASH_BAR_H: f32 = 44.0;
+
 /// The bar over a stash's files: what it is, and what can be done with it.
 pub fn stash_bar(s: &State, id: &StashId) -> El {
     let message = s
@@ -473,7 +475,7 @@ pub fn stash_bar(s: &State, id: &StashId) -> El {
     row()
         .key("stash-bar")
         .w_full()
-        .h(44.0)
+        .h(STASH_BAR_H)
         .shrink_by(0.0)
         .gap(8.0)
         .items_center()

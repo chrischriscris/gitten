@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+use crate::place;
 use crate::tokens as t;
 use crate::ui;
 
@@ -665,6 +666,24 @@ impl Hunk {
     pub fn row_height(&self, i: usize) -> Option<f32> {
         self.shown(|s| s.at.get(i).map(|at| at.height))
     }
+    /// Where each line starts, the first of them at `y`. `NAN` for one that
+    /// has not been laid out.
+    pub fn places(&self, mut y: f32) -> Vec<f32> {
+        let mut places = vec![f32::NAN; self.raw.len()];
+        self.shown(|s| {
+            for at in &s.at {
+                for line in [at.left, at.right] {
+                    if at.seg == 0
+                        && let Some(place) = places.get_mut(line as usize)
+                    {
+                        *place = y;
+                    }
+                }
+                y += at.height;
+            }
+        });
+        places
+    }
     /// Changes whenever this hunk's rows do.
     pub fn version(&self) -> u64 {
         self.shown(|s| s.version)
@@ -1052,29 +1071,29 @@ pub fn reload(s: &mut State) {
     s.changes.page.forget();
 }
 
-pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
+pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let name = match crate::keys::command(s, "diff", ev) {
         Some("diff.cycle-layout") => "diff.cycle-layout",
         Some("diff.cycle-wrap") => "diff.cycle-wrap",
         _ => return false,
     };
-    cycle(s, name);
+    cycle(s, name, tx);
     true
 }
 
 /// Moves the layout or the wrap on to its next value, by command name.
-pub fn cycle(s: &mut State, name: &str) {
+pub fn cycle(s: &mut State, name: &str, tx: &mut Tx) {
     match name {
-        "diff.cycle-layout" => {
+        "diff.cycle-layout" => place::hold(s, tx, |s| {
             let split = s.host.layout == "split";
             s.host.layout = if split { "unified" } else { "split" }.into();
             refresh(s);
-        }
-        "diff.cycle-wrap" => {
+        }),
+        "diff.cycle-wrap" => place::hold(s, tx, |s| {
             let w = &mut s.host.wrap;
             w.select(w.names()[(w.selected_index() + 1) % w.len()]);
             refresh(s);
-        }
+        }),
         _ => {}
     }
 }
@@ -1091,7 +1110,7 @@ pub fn layout_button(s: &State) -> El {
         .help(help)
         .help_keys([crate::keys::cap(s, "diff", "diff.cycle-layout")])
         .label(help)
-        .on_press(|s: &mut State, _: &mut Tx| cycle(s, "diff.cycle-layout"))
+        .on_press(|s: &mut State, tx: &mut Tx| cycle(s, "diff.cycle-layout", tx))
 }
 
 #[cfg(test)]
@@ -1128,6 +1147,27 @@ mod tests {
         host.wrap.select("off");
         file.reflow(500., &host);
         assert_eq!(file.hunks[0].len(), 2);
+    }
+
+    #[test]
+    fn a_line_is_found_in_one_column_and_in_two() {
+        let files = gitten_core::parse_unified_diff(
+            "diff --git a/a.rs b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n",
+        );
+        let mut host = Host::new();
+        let mut painted = paint(&prepare(&files, &host), &host, 900.);
+        let at = |file: &File| {
+            file.hunks[0]
+                .places(0.)
+                .iter()
+                .map(|y| (y / t::LINE_H).round() as usize)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at(&painted[0]), [0, 1, 2, 3]);
+        host.layout = "split".into();
+        painted[0].reflow(900., &host);
+        // The change is one row, its two lines side by side.
+        assert_eq!(at(&painted[0]), [0, 1, 1, 2]);
     }
 
     fn unified(r: &Row) -> &Line {

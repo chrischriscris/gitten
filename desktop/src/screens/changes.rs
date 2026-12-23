@@ -129,7 +129,7 @@ pub fn body(s: &State) -> El {
     row()
         .key("changes")
         .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            if diff::key(s, ev) {
+            if diff::key(s, ev, tx) {
                 return true;
             }
             if crate::keys::command(s, "diff", ev) == Some("document.flip")

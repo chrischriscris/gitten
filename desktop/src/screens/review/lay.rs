@@ -1,9 +1,11 @@
 //! Which cards Review lays out in a frame: the ones near the viewport at
 //! once, the rest a few milliseconds at a time over the next frames.
 
+use std::ops::Range;
 use std::time::Instant;
 
 use super::*;
+use crate::place::{Stand, Stands};
 
 /// How long a frame spends laying out hunks that are off screen.
 const LAY_BUDGET: Duration = Duration::from_millis(3);
@@ -71,6 +73,47 @@ impl Model {
         if let Some(&top) = self.row_tops.borrow().tops.get(self.current) {
             self.scroll_y.set(top + MAIN_PT);
         }
+    }
+
+    /// Where the shown cards `of` stand, or the ones near the viewport, laid
+    /// out down to the last of them.
+    pub fn stands(&self, host: &Host, of: Option<Range<usize>>) -> Option<Stands> {
+        let items = &self.group()?.items;
+        let (scroll, view) = (self.scroll_y.get() - MAIN_PT, self.view_h.get());
+        self.sync_row_tops();
+        let of = of.unwrap_or_else(|| {
+            let tops = &self.row_tops.borrow().tops;
+            let first = tops.partition_point(|&t| t <= scroll).saturating_sub(1);
+            first..tops.partition_point(|&t| t < scroll + 1.5 * view)
+        });
+        let at = |item: &HunkItem| self.painted_at.get(&item.id).copied();
+        let hunks: Vec<_> = items.get(..of.end)?.iter().filter_map(at).collect();
+        diff::lay(&self.painted, &hunks, hunks.len(), None, host);
+        self.note_laid(&hunks);
+        self.sync_row_tops();
+        let tops = &self.row_tops.borrow().tops;
+        let last = items.len().checked_sub(1)?;
+        Some(Stands {
+            cards: of
+                .filter_map(|i| {
+                    let item = &items[i];
+                    let (f, h) = at(item)?;
+                    let shown = self.open(item, self.reviewed.contains(&item.id))
+                        && !self.pictures.contains_key(&item.id)
+                        && (item.kind != Kind::Moved || self.shown.contains(&item.id));
+                    let banded = item.kind != Kind::Moved && self.band(item).is_some();
+                    let named = (i, format!("hunk-{}", item.index), tops[i]);
+                    let hunks = h..if shown { h + 1 } else { h };
+                    Some(Stand::new(named, &self.painted[f], hunks, |_| {
+                        if banded { t::BAND_H } else { 0.0 }
+                    }))
+                })
+                .collect(),
+            scroll,
+            pad: MAIN_PT,
+            view,
+            end: tops[last] + self.card_height(&items[last]) + t::PAGE_PB,
+        })
     }
 
     /// Whether the cards are still catching up and on screen to do it: a

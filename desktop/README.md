@@ -125,8 +125,10 @@ task; match them.
   pictures and PDF pages side by side, anything else in one line, with Open.
   [docs/blobs.md](../docs/blobs.md) has the rules.
 - **Nothing being read moves.** A diff, a card, marking one reviewed, folding it
-  and jumping to the next all happen at once (`tx.settle()`). Motion is for what
-  is around the code: tabs, the sidebar, the panel's lists, popovers.
+  and jumping to the next all happen at once (`tx.settle()`). So does going from
+  one column to two, or to another wrap, and the line at the top of the page
+  stays there (`src/place.rs`). Motion is for what is around the code: tabs, the
+  sidebar, the panel's lists, popovers.
 - **A popover** hangs off the root (`shell.rs`), mounted before what holds its
   anchor. Mounted any deeper it is painted under the cards.
 - **The sidebar** (`sidebar.rs`, ⌘B) is how the window moves between

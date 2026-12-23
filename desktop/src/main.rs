@@ -16,6 +16,7 @@ mod media;
 mod notice;
 mod palette;
 mod pill;
+mod place;
 mod repos;
 mod screens;
 mod session;

@@ -1448,7 +1448,7 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() {
         return false;
     }
-    if diff::key(s, ev) {
+    if diff::key(s, ev, tx) {
         return true;
     }
     if crate::keys::command(s, "diff", ev) == Some("document.flip")

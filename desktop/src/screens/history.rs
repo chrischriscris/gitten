@@ -5,6 +5,8 @@
 //! this file owns only what the window adds — the planned graph, the relative
 //! and absolute clocks, and the one commit diff the detail rail is showing.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -24,6 +26,7 @@ use rune::{
 use crate::diff;
 use crate::media::{self, Media, Of};
 use crate::notice::run;
+use crate::place::{Stand, Stands};
 use crate::screens::changes::card::{self, Cards};
 use crate::shell;
 use crate::state::{Screen, State};
@@ -149,6 +152,8 @@ struct Open {
     /// The file itself, for a card that shows more than its lines.
     of: Of,
     width: f32,
+    /// How far it is scrolled, and how much of it is seen.
+    at: Rc<Cell<[f32; 2]>>,
 }
 
 /// How the card finds the open file.
@@ -181,6 +186,24 @@ impl Model {
         {
             file.reflow(open.width, host);
         }
+    }
+
+    /// Where the open file stands.
+    pub fn stands(&self) -> Option<Stands> {
+        let open = self.open.as_ref()?;
+        let file = open.painted.as_ref()?;
+        let [scroll, view] = open.at.get();
+        let over = card::bands(file);
+        let shown = card::pictured(&self.media, file, Some(&open.of)).is_none();
+        let hunks = 0..if shown { file.hunks.len() } else { 0 };
+        let named = (0, "history-file-0".to_string(), 0.0);
+        Some(Stands {
+            cards: vec![Stand::new(named, file, hunks, |h| over[h])],
+            scroll,
+            pad: 0.0,
+            view,
+            end: t::CARD_HEAD_H + card::height(file, &over) + 24.0,
+        })
     }
 
     /// The file `by` places from the open one, among the commit's.
@@ -219,6 +242,7 @@ fn open_file(s: &mut State, path: &str) {
         rx: Some(rx),
         painted: None,
         width,
+        at: Default::default(),
     });
 }
 
@@ -453,7 +477,11 @@ fn file_pane(s: &State, open: &Open) -> El {
         .pr(t::PAGE_PR)
         .pb(24.0)
         .child(card)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset({
+            let at = open.at.clone();
+            move |pos| at.set([pos.offset[1], pos.viewport[1]])
+        });
     col()
         .key("history-file")
         .grow(1.0)
@@ -487,11 +515,11 @@ fn file_pane(s: &State, open: &Open) -> El {
         .child(ui::bar(pane))
 }
 
-fn file_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn file_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let by = match crate::keys::command(s, "diff", ev) {
         Some("diff.next-file") => 1,
         Some("diff.prev-file") => -1,
-        _ => return diff::key(s, ev),
+        _ => return diff::key(s, ev, tx),
     };
     if let Some(path) = s.history.beside(by) {
         open_file(s, &path);

@@ -92,7 +92,7 @@ pub fn command(s: &mut State, name: &str, tx: &mut Tx) {
             s.show(Screen::Changes);
             changes::start_generate(s);
         }
-        "diff.cycle-layout" | "diff.cycle-wrap" => crate::diff::cycle(s, name),
+        "diff.cycle-layout" | "diff.cycle-wrap" => crate::diff::cycle(s, name, tx),
         "workspace.toggle-sidebar" | "workspace.toggle-inspector" => {
             toggle_pane(s, name);
         }

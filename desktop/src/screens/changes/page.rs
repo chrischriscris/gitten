@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -33,6 +34,7 @@ use super::{panel, switch};
 use crate::diff;
 use crate::media::{self, Media, Of};
 use crate::notice::run;
+use crate::place::{Stand, Stands};
 use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button};
@@ -546,6 +548,56 @@ impl Page {
         self.laid.set(self.laid.get().max(newest));
     }
 
+    /// Where the cards `of` stand, or the ones near the viewport, laid out
+    /// down to the last of them.
+    pub fn stands(&self, host: &Host, of: Option<Range<usize>>) -> Option<Stands> {
+        let bar = self.of.as_ref().map_or(0.0, |_| panel::STASH_BAR_H);
+        let pad = t::PAGE_PT + bar;
+        let (scroll, view) = (self.scroll_y.get() - pad, self.view_h.get());
+        self.sync_tops();
+        let of = of.unwrap_or_else(|| {
+            let tops = &self.tops.borrow().1;
+            let first = tops.partition_point(|&t| t <= scroll).saturating_sub(1);
+            first..tops.partition_point(|&t| t < scroll + 1.5 * view)
+        });
+        self.lay_down_to(of.end, host);
+        let tops = &self.tops.borrow().1;
+        let last = self.cards.len().checked_sub(1)?;
+        Some(Stands {
+            cards: of
+                .map(|i| {
+                    let card = &self.cards[i];
+                    let shown = !self.folded(i)
+                        && card.note.is_none()
+                        && card::pictured(&self.media, &self.painted[i], card.of.as_ref())
+                            .is_none();
+                    let hunks = 0..if shown {
+                        self.painted[i].hunks.len()
+                    } else {
+                        0
+                    };
+                    let named = (i, card.key.clone(), tops[i]);
+                    Stand::new(named, &self.painted[i], hunks, |h| card.over[h])
+                })
+                .collect(),
+            scroll,
+            pad,
+            view,
+            end: tops[last] + self.card_height(last) + t::PAGE_PB,
+        })
+    }
+
+    /// Lays out every card before `end`, so their places are real.
+    fn lay_down_to(&self, end: usize, host: &Host) {
+        let hunks: Vec<_> = (0..end)
+            .filter(|&i| !self.folded(i))
+            .flat_map(|i| (0..self.painted[i].hunks.len()).map(move |h| (i, h)))
+            .collect();
+        diff::lay(&self.painted, &hunks, hunks.len(), None, host);
+        self.note_laid(&hunks);
+        self.sync_tops();
+    }
+
     /// The card at the top of the viewport.
     fn in_view(&self, offset: f32) -> Option<usize> {
         self.sync_tops();
@@ -593,13 +645,7 @@ fn go_to(s: &mut State, row: String, tx: &mut Tx) {
         page.toggle_fold(i);
     }
     // It and everything above it, so its place comes from real heights.
-    let hunks: Vec<_> = (0..=i)
-        .filter(|&i| !page.folded(i))
-        .flat_map(|i| (0..page.painted[i].hunks.len()).map(move |h| (i, h)))
-        .collect();
-    diff::lay(&page.painted, &hunks, hunks.len(), None, &s.host);
-    page.note_laid(&hunks);
-    page.sync_tops();
+    page.lay_down_to(i + 1, &s.host);
     let top = page.tops.borrow().1[i];
     page.scroll_y.set(top + t::PAGE_PT);
     let key = page.cards[i].key.clone();
