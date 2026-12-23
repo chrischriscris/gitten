@@ -890,6 +890,21 @@ The five reads run side by side and the window waits 120 ms for them, then opens
 and says `loading` for what is missing. The desk picker's survey of the 31
 worktrees went from 12.5 s to 6.5 s: a `git status` each, four at a time.
 
+Since then it waits only for the reads its opening screen shows, and does that
+while Rune starts rather than before: Changes does not wait for the log. Same
+command with `--screen changes`, median of 11 alternating runs on an i5-1035G1
+under Linux:
+
+| repository | first frame, before | after |
+|---|---|---|
+| this one | 146 ms | 136 ms |
+| Rune, 16k files and 10k commits | 253 ms | 170 ms |
+
+That process also exits. On a private display (`mutter --headless`), from launch
+to the first picture handed to the compositor is 170 → 90 ms for Rune's
+repository and 73 → 57 ms for this one. History still waits for its log, up to
+the same 120 ms, and gains nothing measurable.
+
 ### Many changed files
 
 Changes with 525 files changed, headless at 1440×900 and 120 fps on an i5-1035G1

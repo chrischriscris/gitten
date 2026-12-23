@@ -75,7 +75,8 @@ the bare binary; there is no Linux bundle, on purpose.
 - **The UI thread never waits on git.** Read with `s.spawn_read(|repo| …)`,
   keep the `Receiver` in your `Model`, drain it in your `poll`. The read wakes
   the loop when it lands, so `poll` returns true only when something on screen
-  changed. The window opens before the slowest reads: until
+  changed. The window opens once what its screen shows is in (`reads_shown` in
+  `state.rs`), or after 120 ms without the slow ones: until
   `s.answered("branches")` (or `files`, `commits`…) say `loading`, not that
   there is nothing.
   `gitten_git::Repo` has the reads (`log_at`, `reflog`, `branches`,

@@ -85,8 +85,8 @@ fn main() {
         .menu_item(browse_item)
         .with_state(state);
     // `GITTEN_START_QUIT`: end at the first frame on screen, so a clock
-    // around the process is the time to interactive. `State::open` reads
-    // everything that frame draws, so its rows are the first rows.
+    // around the process is the time to interactive. `state::setup` waits for
+    // what that frame draws, so its rows are the first rows.
     let app = if gitten_app::env::start_quit() {
         app.on_frame_presented(|_| std::process::exit(0))
     } else {

@@ -36,8 +36,26 @@ use crate::screens::changes;
 use crate::screens::history::Graph;
 
 /// How long the window waits for its first reads before opening without the
-/// slow ones.
+/// slow ones, from when they were asked for.
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(120);
+
+/// A launch whose first reads are out, until [`State::finish_opening`].
+struct Opening {
+    /// When to stop waiting. A held run never does.
+    until: Option<Instant>,
+    /// The screen was asked for by name, so the saved section is not looked up.
+    explicit: bool,
+}
+
+/// The reads `screen` draws from. It opens once they are in; what another
+/// screen shows (the log, which only History does) lands behind it.
+fn reads_shown(screen: Screen) -> &'static [&'static str] {
+    match screen {
+        Screen::Changes => &["worktrees", "branches", "files", "stashes"],
+        Screen::History => &["worktrees", "branches", "commits"],
+        _ => &["worktrees", "branches"],
+    }
+}
 
 /// The screens of the design. Changes, Review and History are views of the
 /// current desk (the segmented control in the strip); Branches and Operations
@@ -365,6 +383,7 @@ pub struct State {
     reads: Arc<std::sync::atomic::AtomicUsize>,
     /// `GITTEN_HOLD_LOADING`: a headless run gives its reads wall time.
     hold_loading: bool,
+    opening: Option<Opening>,
 }
 
 /// What the command line asked for: the shared words (`commits [REPO]
@@ -424,9 +443,8 @@ impl Project {
 
 impl State {
     /// Opens the repository and starts reading it, or the recent ones when
-    /// the path is in none. Waits for the reads only
-    /// as long as [`State::first_wave`] allows; the rest land through
-    /// [`poll`].
+    /// the path is in none. [`setup`] waits for what the window opens on, so
+    /// the toolkit starts while git answers; the rest land through [`poll`].
     pub fn open(args: Args) -> Result<State, Exit> {
         let startup = Startup::new("gitten-desktop", View::Commits)
             .theme("studio")
@@ -474,14 +492,16 @@ impl State {
             ..State::new(repo, path, host, config_path, limit)
         };
         crate::repos::opened(&mut state);
-        state.first_wave();
-        // A launch with no `--screen` opens where the here desk was left,
-        // its section remembered in the desks file.
-        if !args.screen_explicit {
-            state.apply_section(&state.here_bytes.clone());
-        }
-        if state.screen == Screen::Changes {
-            changes::page::ask(&mut state);
+        let reloads = state.all_reloads();
+        state.reload(reloads);
+        state.opening = Some(Opening {
+            until: (!state.hold_loading).then(|| Instant::now() + FIRST_FRAME_WAIT),
+            explicit: args.screen_explicit,
+        });
+        // Rune sets a scene before `setup`, and the saved section must not
+        // take its place.
+        if state.hold_loading {
+            state.finish_opening();
         }
         Ok(state)
     }
@@ -591,22 +611,24 @@ impl State {
             waker,
             reads: Default::default(),
             hold_loading: gitten_app::env::hold_loading(),
+            opening: None,
         }
     }
 
-    /// Reads everything, and lands what arrives before the window opens: all
-    /// of it, or what [`FIRST_FRAME_WAIT`] allows. The worktrees are waited
-    /// for however long they take, since the saved section is looked up by
-    /// this checkout's path. A held run waits for the lot.
-    fn first_wave(&mut self) {
-        let cap = (!self.hold_loading).then(|| Instant::now() + FIRST_FRAME_WAIT);
-        let reloads = self.all_reloads();
-        self.reload(reloads);
-        while self.loading > 0 {
-            let landed = match cap {
-                Some(cap) if self.answered("worktrees") => self
+    /// Lands the first reads until the screen the window opens on has what it
+    /// shows, or for as long as [`FIRST_FRAME_WAIT`] allows, and goes to that
+    /// screen. The worktrees are waited for however long they take, since the
+    /// saved section is looked up by this checkout's path. A held run waits
+    /// for the lot.
+    fn finish_opening(&mut self) {
+        let Some(opening) = self.opening.take() else {
+            return;
+        };
+        while self.loading > 0 && !(opening.until.is_some() && self.can_open(&opening)) {
+            let landed = match opening.until {
+                Some(until) if self.answered("worktrees") => self
                     .landed_rx
-                    .recv_timeout(cap.saturating_duration_since(Instant::now()))
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
                     .ok(),
                 _ => self.landed_rx.recv().ok(),
             };
@@ -615,6 +637,26 @@ impl State {
             };
             self.take(landed, |_, _| {});
         }
+        // A launch with no `--screen` opens where the here desk was left,
+        // its section remembered in the desks file.
+        if !opening.explicit {
+            self.apply_section(&self.here_bytes.clone());
+        }
+        if self.screen == Screen::Changes {
+            changes::page::ask(self);
+        }
+    }
+
+    /// Whether the screen this launch opens on has what it shows.
+    fn can_open(&self, opening: &Opening) -> bool {
+        let screen = if opening.explicit {
+            self.screen
+        } else if self.answered("worktrees") {
+            screen_of(self.opened.section(&self.here_bytes).view)
+        } else {
+            return false;
+        };
+        reads_shown(screen).iter().all(|read| self.answered(read))
     }
 
     /// Takes one worker's answer: counts it off, and lands it unless a newer
@@ -1674,6 +1716,10 @@ fn sort_desks(desks: &mut [Desk]) {
 
 /// Startup hands the worker threads a way to wake the frame loop.
 pub fn setup(s: &mut State, waker: Waker) {
+    // Here and not in the first poll, since there is no window yet: later,
+    // waiting could show an empty one. Before the waker, which lets the
+    // worktrees' survey start and take git's time from the reads waited for.
+    s.finish_opening();
     // Set once; a hot reload running this again keeps the first.
     let _ = s.waker.set(waker);
     // An answer may have landed while there was nothing to wake.
@@ -1858,6 +1904,59 @@ mod tests {
         assert_eq!(Screen::Operations.desk_view(), None);
         assert_eq!(Screen::Settings.desk_view(), None);
         assert_eq!(Screen::VIEWS.len(), 3);
+    }
+
+    /// A window that asked for its first reads and was answered `answered`.
+    fn opening(screen: Screen, answered: &[Reload]) -> State {
+        let mut s = State::nowhere();
+        s.screen = screen;
+        s.hold_loading = false;
+        s.opening = Some(Opening {
+            until: Some(Instant::now() + Duration::from_secs(60)),
+            explicit: true,
+        });
+        s.loading = s.all_reloads().len();
+        for reload in answered {
+            s.latest.insert(slot(reload), s.wave);
+            let failed = Err("not read".into());
+            let _ = s
+                .landed_tx
+                .send((s.wave, reload.clone(), failed, Ready::Nothing));
+        }
+        s
+    }
+
+    /// Waiting for a read that never comes would take the test a minute.
+    #[test]
+    fn a_window_opens_without_the_reads_it_does_not_show() {
+        let all = State::nowhere().all_reloads();
+        let without =
+            |out: &str| -> Vec<Reload> { all.iter().filter(|r| slot(r) != out).cloned().collect() };
+        for (screen, not_shown) in [(Screen::Changes, "commits"), (Screen::History, "files")] {
+            let started = Instant::now();
+            let mut s = opening(screen, &without(not_shown));
+            s.finish_opening();
+            assert!(started.elapsed() < Duration::from_secs(30));
+            assert!(!s.answered(not_shown));
+            assert!(reads_shown(screen).iter().all(|read| s.answered(read)));
+            assert!(s.loading > 0, "the last one still lands through poll");
+        }
+    }
+
+    /// The screen is looked up by this checkout's path, which the worktrees
+    /// say, so nothing else being in is enough.
+    #[test]
+    fn the_saved_section_is_known_only_with_the_worktrees() {
+        let mut s = State::nowhere();
+        s.answered
+            .extend(["branches", "files", "stashes", "commits"]);
+        let opening = Opening {
+            until: None,
+            explicit: false,
+        };
+        assert!(!s.can_open(&opening));
+        s.answered.insert("worktrees");
+        assert!(s.can_open(&opening));
     }
 
     #[test]
