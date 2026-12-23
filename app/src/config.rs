@@ -289,6 +289,17 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
                         }
                         _ => warn.push("config: worktrees.dir must not be empty".into()),
                     },
+                    "disposable" => match value.as_array().and_then(|names| {
+                        names
+                            .iter()
+                            .map(|v| v.as_str().map(String::from))
+                            .collect::<Option<Vec<_>>>()
+                    }) {
+                        Some(names) => host.disposable = names,
+                        None => warn.push(
+                            "config: worktrees.disposable expects an array of strings".into(),
+                        ),
+                    },
                     other => warn.push(format!("config: unknown worktrees.{other}")),
                 }
             }
@@ -1039,7 +1050,19 @@ pub fn dump(host: &Host) -> String {
     ));
 
     out.push_str("# Where a new branch's worktree is created, as <dir>/<repo>/<branch>.\n");
-    out.push_str(&format!("[worktrees]\ndir = {:?}\n\n", host.worktrees_dir));
+    out.push_str(&format!("[worktrees]\ndir = {:?}\n", host.worktrees_dir));
+    out.push_str("# Removing a worktree asks before it takes ignored files, except what a\n");
+    out.push_str("# build makes again. These are more names to leave out, such as \"*.sqlite\".\n");
+    out.push_str(&format!(
+        "disposable = {}\n\n",
+        toml::Value::Array(
+            host.disposable
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect()
+        )
+    ));
 
     let t = &host.theme;
     out.push_str("# `name` picks one of the registered palettes and everything below is applied\n");
@@ -1688,6 +1711,11 @@ mod tests {
         assert!(apply(&mut h, &text).is_empty());
         assert_eq!(h.worktrees_dir, "/tmp/wt");
         assert!(!apply(&mut h, "[worktrees]\nelsewhere='/x'").is_empty());
+        assert!(apply(&mut h, "[worktrees]\ndisposable=['*.sqlite']").is_empty());
+        let mut again = host();
+        assert!(apply(&mut again, &dump(&h)).is_empty());
+        assert_eq!(again.disposable, ["*.sqlite"]);
+        assert!(!apply(&mut h, "[worktrees]\ndisposable='*.log'").is_empty());
     }
 
     #[test]

@@ -61,6 +61,9 @@ pub struct Row {
     pub own: Option<Own>,
     /// The worktree it is checked out in.
     pub checkout: Option<Checkout>,
+    /// The ignored files only that worktree has: see [`crate::ignored`].
+    /// `None` until read.
+    pub ignored: Option<Vec<String>>,
 }
 
 /// What stands between a row and being deleted.
@@ -168,12 +171,13 @@ impl Filter {
 }
 
 /// Every branch and every worktree on none, the newest commit first. `own`
-/// answers what is known of a tip.
+/// answers what is known of a tip, and `ignored` of the worktree at a path.
 pub fn rows(
     branches: &[Branch],
     checkouts: &[Checkout],
     trunk: Option<&str>,
     own: impl Fn(&str) -> Option<Own>,
+    ignored: impl Fn(&[u8]) -> Option<Vec<String>>,
 ) -> Vec<Row> {
     let mut placed = vec![false; checkouts.len()];
     let mut out: Vec<Row> = branches
@@ -192,6 +196,7 @@ pub fn rows(
                 // was last read when it was not.
                 own: own(&b.tip).filter(|_| b.ahead != Some(0)),
                 checkout: at.map(|at| checkouts[at].clone()),
+                ignored: at.map_or(Some(Vec::new()), |at| ignored(&checkouts[at].path)),
                 branch: Some(b.clone()),
                 name,
             }
@@ -208,6 +213,7 @@ pub fn rows(
         tip: c.head.clone(),
         trunk: false,
         own: own(&c.head),
+        ignored: ignored(&c.path),
         checkout: Some(c.clone()),
     }));
     // By commit and not by edit: a row stays put while an agent writes.
@@ -255,7 +261,7 @@ pub fn lines(rows: &[Row], filter: Filter, query: &str) -> Vec<Line> {
 }
 
 /// What goes, and what is lost for good, when some rows are deleted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Going {
     pub branches: usize,
     pub worktrees: usize,
@@ -264,7 +270,16 @@ pub struct Going {
     /// How many of the rows nothing is known of yet.
     pub unknown: usize,
     pub files: usize,
+    /// Ignored files nothing else has.
+    pub ignored: usize,
+    /// The first few names among them, each once.
+    pub ignored_names: Vec<String>,
+    /// Worktrees whose ignored files are not read yet.
+    pub unseen: usize,
 }
+
+/// How many ignored files are worth naming.
+const NAMED: usize = 3;
 
 impl Going {
     pub fn of<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Going {
@@ -275,6 +290,16 @@ impl Going {
             going.commits += row.unmerged().unwrap_or(0);
             going.unknown += usize::from(row.unmerged().is_none());
             going.files += row.uncommitted_files();
+            going.unseen += usize::from(row.ignored.is_none());
+            for path in row.ignored.iter().flatten() {
+                going.ignored += 1;
+                let name = crate::ignored::name(path);
+                if going.ignored_names.len() < NAMED
+                    && !going.ignored_names.iter().any(|n| n == name)
+                {
+                    going.ignored_names.push(name.to_string());
+                }
+            }
         }
         going
     }
@@ -325,8 +350,9 @@ mod tests {
     #[test]
     fn a_branch_is_merged_only_once_that_is_known() {
         let list = |own: Option<Own>, checkouts: &[Checkout]| {
-            rows(&[branch("fix", 2, 0)], checkouts, Some("main"), |_| {
-                own.clone()
+            let own = |_: &str| own.clone();
+            rows(&[branch("fix", 2, 0)], checkouts, Some("main"), own, |_| {
+                None
             })
             .remove(0)
         };
@@ -354,9 +380,8 @@ mod tests {
             count: 2,
             ..Own::default()
         };
-        let row = &rows(&[branch("fix", 0, 1)], &[], Some("main"), |_| {
-            Some(two.clone())
-        })[0];
+        let own = |_: &str| Some(two.clone());
+        let row = &rows(&[branch("fix", 0, 1)], &[], Some("main"), own, |_| None)[0];
         assert_eq!((row.unmerged(), row.group()), (Some(0), Group::Merged));
         assert!(!row.same_change());
     }
@@ -365,7 +390,7 @@ mod tests {
     fn without_a_trunk_nothing_is_merged() {
         let mut b = branch("fix", 0, 0);
         (b.ahead, b.behind) = (None, None);
-        let row = rows(&[b], &[], None, |_| None).remove(0);
+        let row = rows(&[b], &[], None, |_| None, |_| None).remove(0);
         assert_eq!((row.unmerged(), row.group()), (None, Group::Unmerged));
         assert_eq!(Going::of([&row]).unknown, 1);
     }
@@ -378,7 +403,7 @@ mod tests {
             branch("t3/new", 1, 3),
         ];
         let checkouts = [checkout(Some("main"), 0), checkout(None, 1)];
-        let list = rows(&branches, &checkouts, Some("main"), |_| None);
+        let list = rows(&branches, &checkouts, Some("main"), |_| None, |_| None);
         let names: Vec<_> = list.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["main", "t3/new", "old", "0123456"]);
         assert!(list[0].trunk && list[0].checkout.is_some());
@@ -398,7 +423,11 @@ mod tests {
             branch("c", 0, 1),
         ];
         let checkouts = [checkout(Some("t3/a"), 1), checkout(Some("t3/b"), 1)];
-        let list = rows(&branches, &checkouts, Some("main"), |_| None);
+        let secret = |path: &[u8]| {
+            let all = [".env", "web/.env", "me.key"].map(String::from);
+            (path != b"/w/loose").then(|| all.to_vec())
+        };
+        let list = rows(&branches, &checkouts, Some("main"), |_| None, secret);
         assert_eq!(
             lines(&list, Filter::All, ""),
             [
@@ -425,7 +454,10 @@ mod tests {
                 worktrees: 2,
                 commits: 1,
                 unknown: 0,
-                files: 2
+                files: 2,
+                ignored: 6,
+                ignored_names: vec![".env".into(), "me.key".into()],
+                unseen: 0,
             }
         );
     }

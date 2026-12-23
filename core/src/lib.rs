@@ -28,6 +28,7 @@ pub mod forge;
 pub mod graph;
 pub mod groups;
 pub mod host;
+pub mod ignored;
 pub mod list;
 pub mod markdown;
 pub mod notes;

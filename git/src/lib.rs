@@ -570,6 +570,12 @@ pub trait Repo: Send + Sync {
         Err(unserved("uncommitted totals"))
     }
 
+    /// What is in the working tree and ignored, from its root: files, and
+    /// directories ending in `/` where everything in one is.
+    fn ignored(&self) -> Result<Vec<Vec<u8>>> {
+        Err(unserved("ignored files"))
+    }
+
     /// Which commit a standing rebase is on, of how many.
     fn rebase_steps(&self) -> Option<(u32, u32)> {
         None
@@ -2456,6 +2462,23 @@ impl Repo for Binary {
             .iter()
             .find_map(|name| std::fs::read(self.git_state_path(name)?).ok())
             .and_then(|raw| Some(trimmed(&raw).strip_prefix(b"refs/heads/")?.to_vec()))
+    }
+
+    fn ignored(&self) -> Result<Vec<Vec<u8>>> {
+        let raw = run(
+            &self.root,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "--no-empty-directory",
+                "-z",
+            ],
+        )?;
+        let paths = raw.split(|&b| b == 0).filter(|p| !p.is_empty());
+        Ok(paths.map(<[u8]>::to_vec).collect())
     }
 
     fn uncommitted(&self) -> Result<Uncommitted> {

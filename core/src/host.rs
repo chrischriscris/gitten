@@ -139,6 +139,9 @@ pub struct Host {
     /// setting, not the machine. The default is
     /// [`crate::desks::DEFAULT_WORKTREES_DIR`].
     pub worktrees_dir: String,
+    /// Ignored files a worktree can lose without a word, beside the ones
+    /// [`crate::ignored`] knows of.
+    pub disposable: Vec<String>,
     /// The forges this client knows: which hosts' remotes carry pull
     /// requests, what they are called there, and where their heads can
     /// be fetched from. A registry like `wrap`'s, because a host, a
@@ -193,6 +196,7 @@ impl Host {
                 .into(),
             chrome_family: String::from("SF Pro Text"),
             worktrees_dir: crate::desks::DEFAULT_WORKTREES_DIR.into(),
+            disposable: Vec::new(),
             forges: Forges::builtin(),
             agents: Agents::builtin(),
         }

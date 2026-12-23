@@ -9,6 +9,7 @@
 //! extension composes these exact words — or its own, over the same handle and
 //! the same queue — without a line changing here.
 
+use crate::checkouts::Look;
 use crate::jobs::Job;
 use gitten_core::operation::Side;
 use gitten_core::rebase::{FixupKind, Plan, TodoScript};
@@ -38,8 +39,33 @@ pub struct Write {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doomed {
     pub branch: Option<Deleted>,
-    /// Its path, and whether to throw away what is uncommitted in it.
-    pub worktree: Option<(Vec<u8>, bool)>,
+    pub worktree: Option<Tree>,
+}
+
+/// A worktree to remove, and what was agreed to lose with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tree {
+    pub path: Vec<u8>,
+    /// Throw away what is uncommitted in it.
+    pub force: bool,
+    /// The ignored files seen in it. `None` when nobody looked.
+    pub ignored: Option<Vec<String>>,
+}
+
+impl Tree {
+    /// Removes it, unless it has an ignored file by now that was not seen:
+    /// git takes those without a word.
+    fn remove(&self, repo: &dyn Repo, look: &Look) -> Result<(), String> {
+        if let Some(seen) = &self.ignored {
+            let now = look
+                .ignored(&self.path)
+                .ok_or("its ignored files cannot be read")?;
+            if let Some(new) = now.iter().find(|path| !seen.contains(path)) {
+                return Err(format!("{new} is new in it"));
+            }
+        }
+        repo.worktree_remove(&self.path, self.force)
+    }
 }
 
 /// What it takes to make a deleted branch again.
@@ -860,14 +886,14 @@ impl Write {
     /// Removes several worktrees, each with whether to throw away what is
     /// uncommitted in it; their branches stay. One git refuses does not stop
     /// the rest, and is named with why.
-    pub fn worktrees_remove(repo: &Handle, all: Vec<(Vec<u8>, bool)>) -> Self {
+    pub fn worktrees_remove(repo: &Handle, look: Look, all: Vec<Tree>) -> Self {
         let asked = all.len();
         let done = format!("Removed {}", count_of(asked, "worktree", "worktrees"));
         Self::named("worktree remove".into(), repo, move |r| {
             let mut refused = Vec::new();
-            for (path, force) in &all {
-                if let Err(why) = r.worktree_remove(path, *force) {
-                    let path = String::from_utf8_lossy(path).into_owned();
+            for tree in &all {
+                if let Err(why) = tree.remove(r, &look) {
+                    let path = String::from_utf8_lossy(&tree.path).into_owned();
                     let name = path.rsplit('/').next().unwrap_or(&path);
                     refused.push((name.to_string(), why));
                 }
@@ -880,7 +906,7 @@ impl Write {
     /// Deletes several branches, with the worktrees they are checked out in.
     /// One that has moved since it was seen stays, since what it holds now is
     /// not what was agreed to; it and one git refuses do not stop the rest.
-    pub fn branches_delete(repo: &Handle, all: Vec<Doomed>) -> Self {
+    pub fn branches_delete(repo: &Handle, look: Look, all: Vec<Doomed>) -> Self {
         let asked = all.len();
         let branches = all.iter().filter(|d| d.branch.is_some()).count();
         let worktrees = all.iter().filter(|d| d.worktree.is_some()).count();
@@ -902,8 +928,8 @@ impl Write {
                         return Err("it has new commits".into());
                     }
                 }
-                if let Some((path, force)) = &doomed.worktree {
-                    r.worktree_remove(path, *force)?;
+                if let Some(tree) = &doomed.worktree {
+                    tree.remove(r, &look)?;
                 }
                 match &doomed.branch {
                     Some(branch) => r.delete_branch(&branch.name, true),
@@ -915,7 +941,7 @@ impl Write {
                 if let Err(why) = delete(doomed) {
                     let name = match (&doomed.branch, &doomed.worktree) {
                         (Some(branch), _) => &branch.name,
-                        (None, Some((path, _))) => path,
+                        (None, Some(tree)) => &tree.path,
                         (None, None) => continue,
                     };
                     refused.push((String::from_utf8_lossy(name).into_owned(), why));
@@ -2774,9 +2800,13 @@ mod tests {
         let run = |all: &[(&str, bool)]| {
             let all = all
                 .iter()
-                .map(|(path, force)| (path.as_bytes().to_vec(), *force))
+                .map(|(path, force)| Tree {
+                    path: path.as_bytes().to_vec(),
+                    force: *force,
+                    ignored: None,
+                })
                 .collect();
-            Box::new(Write::worktrees_remove(&repo, all)).run()
+            Box::new(Write::worktrees_remove(&repo, Look::default(), all)).run()
         };
         let why = run(&[("/w/written-in", false), ("/w/fix", false)]).unwrap_err();
         assert_eq!(
@@ -2823,9 +2853,17 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "two"]);
         git(&["branch", "-f", "moved", "main"]);
 
-        let at = |name: &str| {
+        let look = Look {
+            main: main.clone(),
+            disposable: Vec::new(),
+        };
+        let tree = |name: &str, force| {
             use std::os::unix::ffi::OsStrExt;
-            dir.join(name).as_os_str().as_bytes().to_vec()
+            Some(Tree {
+                path: dir.join(name).as_os_str().as_bytes().to_vec(),
+                force,
+                ignored: Some(Vec::new()),
+            })
         };
         let branch = |name: &str| Deleted {
             name: name.into(),
@@ -2839,11 +2877,11 @@ mod tests {
         let repo = gitten_git::open(&main);
         let all = vec![
             doomed("moved", None),
-            doomed("dirty", Some((at("dirty"), false))),
+            doomed("dirty", tree("dirty", false)),
             doomed("plain", None),
-            doomed("treed", Some((at("treed"), false))),
+            doomed("treed", tree("treed", false)),
         ];
-        let why = Box::new(Write::branches_delete(&repo, all)).run();
+        let why = Box::new(Write::branches_delete(&repo, look.clone(), all)).run();
         assert_eq!(
             why.unwrap_err(),
             "2 of 4 deleted. moved, and 1 more: it has new commits"
@@ -2852,11 +2890,36 @@ mod tests {
         assert_eq!(left(), "dirty\nmain\nmoved");
         assert!(dir.join("dirty/new.txt").exists() && !dir.join("treed").exists());
 
-        let all = vec![doomed("dirty", Some((at("dirty"), true)))];
-        let job = Box::new(Write::branches_delete(&repo, all));
+        let all = vec![doomed("dirty", tree("dirty", true))];
+        let job = Box::new(Write::branches_delete(&repo, look.clone(), all));
         assert_eq!(job.done.as_deref(), Some("Deleted 1 branch and 1 worktree"));
         assert_eq!(job.run(), Ok(()));
         assert_eq!(left(), "main\nmoved");
+
+        // An ignored file nobody saw keeps its worktree; one that was seen,
+        // one a build makes and one the main checkout has too do not.
+        git(&["worktree", "add", "-qb", "secret", "../secret"]);
+        std::fs::write(main.join(".git/info/exclude"), "*.key\n*.log\n.env\n").unwrap();
+        for (file, text) in [("a.key", "k"), ("b.log", "l"), (".env", "e")] {
+            std::fs::write(dir.join("secret").join(file), text).unwrap();
+        }
+        std::fs::write(main.join(".env"), "e").unwrap();
+        std::fs::write(main.join("a.key"), "other").unwrap();
+        let mut one = tree("secret", false).unwrap();
+        assert_eq!(look.ignored(&one.path), Some(vec!["a.key".to_string()]));
+        let run = |one: &Tree| {
+            Box::new(Write::worktrees_remove(
+                &repo,
+                look.clone(),
+                vec![one.clone()],
+            ))
+            .run()
+        };
+        assert!(run(&one).unwrap_err().ends_with("a.key is new in it"));
+        assert!(dir.join("secret/a.key").exists());
+        one.ignored = Some(vec!["a.key".into()]);
+        assert_eq!(run(&one), Ok(()));
+        assert!(!dir.join("secret").exists());
 
         let back = vec![branch("plain"), branch("moved")];
         let why = Box::new(Write::branches_restore(&repo, back)).run();

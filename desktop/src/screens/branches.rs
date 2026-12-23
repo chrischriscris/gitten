@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gitten_app::act::Client;
-use gitten_app::verbs::{Deleted, Doomed, Write};
+use gitten_app::checkouts::Look;
+use gitten_app::verbs::{Deleted, Doomed, Tree, Write};
 use gitten_app::{GitOpener, Opener, checkouts, clock};
 use gitten_core::branchlist::{self, Filter, Going, Group, Line, Own, Row, is_agent_branch};
 use gitten_core::checkouts::State as Standing;
@@ -45,6 +46,13 @@ const JOBS: [&str; 3] = ["worktree remove", "branches delete", "branches restore
 /// What was read of some tips: the trunk's own tip then, and each answer.
 type Held = (String, Vec<(String, Option<Own>)>);
 
+/// The ignored files only a worktree has, by its path. `None` is one git
+/// could not say it of.
+type Ignored = Vec<(Vec<u8>, Option<Vec<String>>)>;
+
+/// How many worktrees are looked through before what was found is shown.
+const LOOKED_AT_ONCE: usize = 8;
+
 #[derive(Default)]
 pub struct Model {
     /// The repository it shows. `None` is the one the window is on.
@@ -65,6 +73,10 @@ pub struct Model {
     /// against an older trunk is shown until its new answer is in.
     own: HashMap<String, (String, Option<Own>)>,
     rx: Option<Receiver<Held>>,
+    /// Read once while the page is up: going through every directory of a
+    /// large worktree takes a while, and a delete looks again.
+    ignored: HashMap<Vec<u8>, Option<Vec<String>>>,
+    ignored_rx: Option<Receiver<Ignored>>,
     /// No room for the uncommitted files' column, which the panel says too.
     tight: bool,
     /// The list is not shown before this, on the frame clock, unless what it
@@ -95,8 +107,6 @@ impl Model {
         self.row(self.open.as_deref()?)
     }
 
-    /// The rows of `keys` that can still go: one deleted or opened since is
-    /// not among them.
     /// The picked rows the list shows. One a search or a filter hides keeps
     /// its tick and is left out: nothing unseen is deleted.
     fn picks(&self) -> HashSet<String> {
@@ -110,6 +120,8 @@ impl Model {
             .collect()
     }
 
+    /// The rows of `keys` that can still go: one deleted or opened since is
+    /// not among them.
     fn going<'a>(&'a self, keys: &'a HashSet<String>, s: &State) -> Vec<&'a Row> {
         let main = root_of(s).unwrap_or_default();
         self.rows
@@ -210,6 +222,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
+    match s.branches_page.ignored_rx.as_ref().map(Receiver::try_recv) {
+        Some(Ok(found)) => {
+            let m = &mut s.branches_page;
+            m.ignored_rx = None;
+            m.made_from = None;
+            m.ignored.extend(found);
+        }
+        Some(Err(TryRecvError::Disconnected)) => s.branches_page.ignored_rx = None,
+        _ => {}
+    }
     if s.screen != Screen::Branches {
         return false;
     }
@@ -225,6 +247,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             &project.checkouts,
             project.trunk.as_deref(),
             own,
+            |path| s.branches_page.ignored.get(path)?.clone(),
         );
         let base = project.trunk.as_ref().and_then(|trunk| {
             let of = |r: &&Row| r.branch.is_some() && r.trunk;
@@ -242,6 +265,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             let asked = read_own(s, root, trunk, base);
             s.branches_page.hold = (first && asked).then(|| tx.clock() + HOLD_S);
         }
+        read_ignored(s);
         changed = true;
     }
     let m = &mut s.branches_page;
@@ -267,6 +291,45 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     changed
+}
+
+/// Looks through the next worktrees nobody has yet, those most likely to be
+/// removed first.
+fn read_ignored(s: &mut State) {
+    let Some(root) = root_of(s) else { return };
+    let m = &s.branches_page;
+    if m.ignored_rx.is_some() {
+        return;
+    }
+    let mut rows: Vec<&Row> = m
+        .rows
+        .iter()
+        .filter(|r| kept(r, &root, s).is_none())
+        .filter(|r| {
+            let path = r.checkout.as_ref().map(|c| &c.path);
+            path.is_some_and(|path| !m.ignored.contains_key(path))
+        })
+        .collect();
+    let wanted = |r: &Row| m.picked.contains(&r.key) || m.open.as_ref() == Some(&r.key);
+    rows.sort_by_key(|r| (!wanted(r), r.group() != Group::Merged));
+    let paths = rows.into_iter().filter_map(|r| r.checkout.as_ref());
+    let paths: Vec<Vec<u8>> = paths.take(LOOKED_AT_ONCE).map(|c| c.path.clone()).collect();
+    if paths.is_empty() {
+        return;
+    }
+    let look = look(s, &root);
+    let rx = s.spawn_read(move |_| {
+        let found = checkouts::ignored(&look, &paths);
+        paths.into_iter().zip(found).collect()
+    });
+    s.branches_page.ignored_rx = Some(rx);
+}
+
+fn look(s: &State, root: &Path) -> Look {
+    Look {
+        main: root.to_path_buf(),
+        disposable: s.host.disposable.clone(),
+    }
 }
 
 /// Asks what the tips not compared with trunk where it is now hold. False
@@ -307,11 +370,15 @@ pub fn verb(s: &mut State, command: &str) -> bool {
     true
 }
 
-fn worktree(row: &Row) -> Option<(Vec<u8>, bool)> {
-    // Only what was seen to be uncommitted is thrown away. One that has been
-    // written in since is refused by git, which looks again.
+fn worktree(row: &Row) -> Option<Tree> {
+    // Only what was seen is thrown away. One that has been written in since
+    // is refused: by git, or by the job where git would not mind.
     let checkout = row.checkout.as_ref()?;
-    Some((checkout.path.clone(), checkout.uncommitted_files() > 0))
+    Some(Tree {
+        path: checkout.path.clone(),
+        force: checkout.uncommitted_files() > 0,
+        ignored: row.ignored.clone(),
+    })
 }
 
 fn run_delete(s: &mut State) {
@@ -338,8 +405,8 @@ fn run_delete(s: &mut State) {
     }
     let back: Vec<Deleted> = all.iter().filter_map(|d| d.branch.clone()).collect();
     let repo = GitOpener.open(&root);
-    if s.submit(Box::new(Write::branches_delete(&repo, all))) {
-        s.branches_page.doing = Some(format!("Deleting {}", noun(count)));
+    if s.submit(Box::new(Write::branches_delete(&repo, look(s, &root), all))) {
+        s.branches_page.doing = Some(format!("Deleting {}", noun(&count)));
         s.branches_page.deleted = (!back.is_empty()).then_some((root, back));
     }
 }
@@ -354,7 +421,11 @@ fn run_remove(s: &mut State) {
     }
     let doing = format!("Removing {}", ui::count(all.len(), "worktree"));
     let repo = GitOpener.open(&root);
-    if s.submit(Box::new(Write::worktrees_remove(&repo, all))) {
+    if s.submit(Box::new(Write::worktrees_remove(
+        &repo,
+        look(s, &root),
+        all,
+    ))) {
         s.branches_page.doing = Some(doing);
     }
 }
@@ -377,6 +448,7 @@ pub fn finished(s: &mut State, job: &str, tx: &mut Tx) {
     let m = &mut s.branches_page;
     m.doing = None;
     m.picked.retain(|key| !m.asked.contains(key));
+    m.ignored.clear();
     if s.screen == Screen::Branches
         && let Some(root) = root_of(s)
     {
@@ -408,7 +480,7 @@ pub fn restore(s: &mut State) {
 }
 
 /// `3 branches`, `2 worktrees`, or both.
-fn noun(going: Going) -> String {
+fn noun(going: &Going) -> String {
     let branches = match going.branches {
         1 => "1 branch".into(),
         n => format!("{n} branches"),
@@ -422,7 +494,7 @@ fn noun(going: Going) -> String {
 }
 
 /// What is lost for good with it, in words. Empty when nothing is.
-fn lost(going: Going, trunk: &str) -> Vec<String> {
+fn lost(going: &Going, trunk: &str) -> Vec<String> {
     let mut lost = Vec::new();
     if going.commits > 0 {
         lost.push(format!(
@@ -435,6 +507,17 @@ fn lost(going: Going, trunk: &str) -> Vec<String> {
     }
     if going.files > 0 {
         lost.push(ui::count(going.files, "uncommitted file"));
+    }
+    if going.ignored > 0 {
+        let names = going.ignored_names.join(", ");
+        lost.push(format!(
+            "{} ({names})",
+            ui::count(going.ignored, "ignored file")
+        ));
+    }
+    if going.unseen > 0 {
+        let worktrees = ui::count(going.unseen, "worktree");
+        lost.push(format!("{worktrees} not checked for ignored files"));
     }
     lost
 }
@@ -449,12 +532,12 @@ fn delete(s: &mut State, keys: HashSet<String>) {
     if going == Going::default() {
         return;
     }
-    let lost = lost(going, &trunk(s));
+    let lost = lost(&going, &trunk(s));
     if lost.is_empty() {
         notice::run(s, DELETE);
         return;
     }
-    let question = format!("Delete {}, with {}?", noun(going), lost.join(" and "));
+    let question = format!("Delete {}, with {}?", noun(&going), lost.join(" and "));
     notice::ask(s, &question, DELETE);
 }
 
@@ -465,12 +548,14 @@ fn remove(s: &mut State) {
     let m = &s.branches_page;
     let going = m.going(&m.asked, s);
     let treed: Vec<&Row> = going.into_iter().filter(|r| r.checkout.is_some()).collect();
-    let files: usize = treed.iter().map(|r| r.uncommitted_files()).sum();
+    // Their branches stay, and so do their commits.
+    let going = Going {
+        commits: 0,
+        unknown: 0,
+        ..Going::of(treed.iter().copied())
+    };
     let loose = treed.iter().filter(|r| r.branch.is_none()).count();
-    let mut lost = Vec::new();
-    if files > 0 {
-        lost.push(ui::count(files, "uncommitted file"));
-    }
+    let mut lost = lost(&going, "");
     if loose > 0 {
         lost.push(format!("{loose} on no branch"));
     }
@@ -590,7 +675,7 @@ pub fn body(s: &State) -> El {
     let picks = m.picks();
     let going = m.going(&picks, s);
     let dock = (m.doing.is_some() || !going.is_empty())
-        .then(|| selection(m, Going::of(going.iter().copied()), &trunk(s)));
+        .then(|| selection(m, &Going::of(going.iter().copied()), &trunk(s)));
     let fade = dock.is_some();
     let list = ui::bar(
         col()
@@ -895,6 +980,16 @@ fn uncommitted(row: &Row) -> Vec<El> {
     cells
 }
 
+/// How many ignored files go with a row's worktree.
+fn ignored(row: &Row) -> Option<El> {
+    let n = row.ignored.as_ref()?.len();
+    (n > 0).then(|| {
+        ui::words(format!("{n} ignored"), t::caption(), t::muted())
+            .key("ignored")
+            .shrink_by(0.0)
+    })
+}
+
 fn when(row: &Row) -> Option<i64> {
     match &row.branch {
         Some(branch) => branch.when,
@@ -972,10 +1067,11 @@ fn branch_line(s: &State, r: &Row) -> El {
         })
         .child(name)
         .child(cell("unmerged", UNMERGED).children(holds(r, &trunk(s))))
-        .children(
-            (!s.branches_page.tight)
-                .then(|| cell("uncommitted", UNCOMMITTED).children(uncommitted(r))),
-        )
+        .children((!s.branches_page.tight).then(|| {
+            cell("uncommitted", UNCOMMITTED)
+                .children(uncommitted(r))
+                .children(ignored(r))
+        }))
         .child(
             cell("last", LAST_COMMIT)
                 .min_w(t::BRANCH_WHEN_MIN_W)
@@ -985,7 +1081,7 @@ fn branch_line(s: &State, r: &Row) -> El {
 }
 
 /// What is picked, what is lost with it, and the ways to be rid of it.
-fn selection(m: &Model, going: Going, trunk: &str) -> El {
+fn selection(m: &Model, going: &Going, trunk: &str) -> El {
     let boxed = ui::dock_box("branches-picked");
     let line = row()
         .w_full()
@@ -1086,6 +1182,16 @@ fn detail(s: &State, r: &Row) -> El {
     if !uncommitted.is_empty() {
         let cells = row().gap(6.0).items_center().children(uncommitted);
         facts.push(("Uncommitted", cells));
+    }
+    if let Some(files) = r.ignored.as_ref().filter(|files| !files.is_empty()) {
+        let files = files.join(", ");
+        facts.push((
+            "Ignored",
+            ui::words(files.clone(), t::ui(), t::text())
+                .wrap_anywhere()
+                .max_lines(3)
+                .help_when_truncated(files),
+        ));
     }
     let own = r.own.as_ref().filter(|own| own.count > 0);
     let commits = own.map(|own| {

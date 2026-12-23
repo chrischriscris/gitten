@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gitten_core::branchlist::{Branch, Own};
 use gitten_core::checkouts::{arrange, list, Checkout};
+use gitten_core::ignored::remade;
 use gitten_core::operation::Kind;
 use gitten_core::{par, refs};
 
@@ -113,10 +114,64 @@ pub fn own(root: &Path, trunk: &str, tips: &[String]) -> Vec<Option<Own>> {
     })
 }
 
+/// How a repository's worktrees are looked through for ignored files that
+/// removing one would lose.
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    /// The main checkout, whose copy of a file is as good as the worktree's.
+    pub main: PathBuf,
+    /// Names nobody would miss: see [`gitten_core::ignored::remade`].
+    pub disposable: Vec<String>,
+}
+
+/// A file larger than this is taken to differ from the main checkout's.
+const COMPARED: u64 = 4 << 20;
+
+impl Look {
+    /// The ignored files only the worktree at `path` has, directories ending
+    /// in `/`. `None` when git cannot say.
+    pub fn ignored(&self, path: &[u8]) -> Option<Vec<String>> {
+        let at = from_bytes(path);
+        // One whose directory is gone has nothing left to lose.
+        if !at.exists() {
+            return Some(Vec::new());
+        }
+        let all = GitOpener.open(&at).ignored().ok()?;
+        let own = all.iter().filter_map(|file| {
+            let name = String::from_utf8_lossy(file).into_owned();
+            let relative = from_bytes(file);
+            let keeps = !remade(&name, &self.disposable)
+                && !at.join(&relative).is_symlink()
+                && !same_file(&at.join(&relative), &self.main.join(&relative));
+            keeps.then_some(name)
+        });
+        Some(own.collect())
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    let size = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file());
+    match (size(a), size(b)) {
+        (Some(x), Some(y)) if x.len() == y.len() && x.len() <= COMPARED => {
+            matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
+        }
+        _ => false,
+    }
+}
+
+/// [`Look::ignored`] for several worktrees, in their order.
+pub fn ignored(look: &Look, paths: &[Vec<u8>]) -> Vec<Option<Vec<String>>> {
+    par::map(paths, AT_ONCE, |path| look.ignored(path))
+}
+
 /// Where `checkout` is.
 pub fn path_of(checkout: &Checkout) -> PathBuf {
+    from_bytes(&checkout.path)
+}
+
+fn from_bytes(path: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(&checkout.path))
+    PathBuf::from(std::ffi::OsStr::from_bytes(path))
 }
 
 #[cfg(test)]
