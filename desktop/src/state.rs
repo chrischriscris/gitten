@@ -1992,7 +1992,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     let was_loading = s.loading > 0;
     while let Ok(landed) = s.landed_rx.try_recv() {
         let mut animated = false;
+        let mut files = false;
         let took = s.take(landed, |s, reload| {
+            files = matches!(reload, Reload::Files { .. });
             if matches!(reload, Reload::Worktrees { .. }) && names_before.is_none() {
                 names_before = Some(
                     s.desks
@@ -2001,7 +2003,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                         .collect(),
                 );
             }
-            animated = s.animate_files && matches!(reload, Reload::Files { .. });
+            animated = s.animate_files && files;
             if animated {
                 s.animate_files = false;
                 tx.animated();
@@ -2010,6 +2012,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         if took {
             if animated {
                 changes::switch::landed(s, tx);
+            }
+            if files {
+                changes::files_landed(s, tx);
             }
             changed = true;
         }

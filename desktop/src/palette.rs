@@ -237,7 +237,10 @@ fn go(s: &mut State, at: usize, tx: &mut Tx) {
         Go::File(section, path) => {
             s.show(Screen::Changes);
             if s.files.go_to_file(section, &path) {
-                tx.focus(changes::row_key(section, &path.to_string_lossy()), false);
+                // A row of a long list is built once it is scrolled to.
+                let row = changes::row_key(section, &path.to_string_lossy());
+                tx.scroll_into_view(row.clone());
+                tx.focus_when_shown(row, false);
                 s.changes.stash = None;
                 s.show_current_file();
             }
