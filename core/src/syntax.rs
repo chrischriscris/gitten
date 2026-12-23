@@ -571,6 +571,32 @@ fn at(b: &[u8], i: usize, p: &[u8]) -> bool {
     i + p.len() <= b.len() && &b[i..i + p.len()] == p
 }
 
+/// The first byte at or after `from` that is one of `any`, or the end. Eight
+/// bytes at a time: a byte equal to `c` is the lowest that borrows once `c` is
+/// taken out of all of them.
+#[inline]
+fn find_any<const N: usize>(b: &[u8], from: usize, any: [u8; N]) -> usize {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let mut i = from;
+    while let Some(eight) = b.get(i..i + 8) {
+        let x = u64::from_le_bytes(eight.try_into().expect("eight"));
+        let mut hit = 0;
+        for c in any {
+            let y = x ^ (LOW * u64::from(c));
+            hit |= y.wrapping_sub(LOW) & !y;
+        }
+        hit &= LOW << 7;
+        if hit != 0 {
+            return i + (hit.trailing_zeros() / 8) as usize;
+        }
+        i += 8;
+    }
+    while i < b.len() && !any.contains(&b[i]) {
+        i += 1;
+    }
+    i
+}
+
 /// Could pattern `p` start at byte `c`? The first-byte test in front of every
 /// [`at`] keeps the memcmp off the hot path: rules are few and short, so a
 /// plain compare beats a call. An empty opener matches anywhere.
@@ -620,7 +646,7 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                     let p = pat.as_bytes();
                     if may_open(p, c) && at(b, i, p) {
                         let start = i;
-                        i = src[i..].find('\n').map_or(b.len(), |n| start + n);
+                        i = find_any(b, i, *b"\n");
                         push(start, i, Kind::Comment);
                         continue 'scan;
                     }
@@ -638,6 +664,12 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                     i += o.len();
                     let mut depth = 1usize;
                     while i < b.len() && depth > 0 {
+                        if let (Some(&x), Some(&y)) = (cl.first(), o.first()) {
+                            i = find_any(b, i, [x, if nested { y } else { x }]);
+                            if i == b.len() {
+                                break;
+                            }
+                        }
                         let d = b[i];
                         if may_open(cl, d) && at(b, i, cl) {
                             depth -= 1;
@@ -672,6 +704,14 @@ pub fn lex(src: &str, syn: &Syntax, out: &mut Vec<Token>) {
                 let start = i;
                 i += op.len();
                 while i < b.len() {
+                    if let Some(&q) = cl.first() {
+                        let slash = if escape { b'\\' } else { q };
+                        let line = if multiline { q } else { b'\n' };
+                        i = find_any(b, i, [q, slash, line]);
+                        if i == b.len() {
+                            break;
+                        }
+                    }
                     let d = b[i];
                     if escape && d == b'\\' {
                         i += 2;
@@ -1110,10 +1150,7 @@ fn inline(line: &str, from: usize, out: &mut Vec<Token>) {
                 None => i += 1,
             },
             _ => {
-                i += 1;
-                while i < b.len() && (b[i] & 0xC0) == 0x80 {
-                    i += 1;
-                }
+                i = find_any(b, i + 1, *b"`*_[");
             }
         }
     }
@@ -1123,9 +1160,9 @@ fn inline(line: &str, from: usize, out: &mut Vec<Token>) {
 fn close_run(b: &[u8], from: usize, delim: u8, len: usize) -> Option<usize> {
     let mut i = from;
     while i < b.len() {
-        if b[i] != delim {
-            i += 1;
-            continue;
+        i = find_any(b, i, [delim]);
+        if i == b.len() {
+            break;
         }
         let run = b[i..].iter().take_while(|c| **c == delim).count();
         if run >= len {
@@ -2193,6 +2230,27 @@ mod tests {
         let got = md(&["caf\u{e9} **cr\u{e8}me** \u{1f600} `caf\u{e9}`"]);
         assert_eq!(got[0][0], (Kind::Strong, "**cr\u{e8}me**".into()));
         assert_eq!(got[0][1], (Kind::Str, "`caf\u{e9}`".into()));
+    }
+
+    #[test]
+    fn the_first_of_several_bytes_is_found_wherever_it_is() {
+        // Every offset in and past a group of eight, among the neighbours a
+        // borrow could be mistaken for, and among bytes above ASCII.
+        for filler in [b'a', b'"' - 1, b'"' + 1, 0, 0x80, 0xa2, 0xff] {
+            for len in 0..20 {
+                let blank = vec![filler; len];
+                assert_eq!(find_any(&blank, 0, *b"\"\\"), len);
+                for hit in 0..len {
+                    let mut b = blank.clone();
+                    b[hit..].fill(b'"');
+                    b[len - 1] = b'\\';
+                    for from in 0..=len {
+                        let want = from.max(hit);
+                        assert_eq!(find_any(&b, from, *b"\"\\"), want, "{b:?} from {from}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
