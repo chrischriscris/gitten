@@ -131,7 +131,7 @@ pub fn panes_of(s: &State) -> Option<crate::ui::PanesOf> {
         Screen::History => history::panes_of,
         Screen::Map => map::panes_of,
         Screen::Operations => operations::panes_of,
-        Screen::Settings | Screen::Repositories => return None,
+        Screen::Settings | Screen::Repositories | Screen::Worktrees => return None,
     })
 }
 

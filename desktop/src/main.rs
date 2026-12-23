@@ -35,6 +35,7 @@ const SCENES: &[(&str, SceneFn)] = &[
     ("review", |s| s.show(Screen::Review)),
     ("history", |s| s.show(Screen::History)),
     ("map", |s| s.show(Screen::Map)),
+    ("worktrees", |s| s.show(Screen::Worktrees)),
     ("operations", |s| s.show(Screen::Operations)),
     ("settings", |s| {
         s.settings.prev = Screen::Changes;

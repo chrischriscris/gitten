@@ -20,14 +20,13 @@ use gitten_app::panes::{branches, commits::Commits, files};
 use gitten_app::refresh::{self, Reload, Reloaded};
 use gitten_app::verbs::Write;
 use gitten_app::{Exit, GitOpener, Opener, Startup};
+use gitten_core::Commit;
 use gitten_core::clipboard::CherryClipboard;
 use gitten_core::desks::{BranchRow, DeskSection, DeskView, Entry, Opened};
 use gitten_core::host::Host;
 use gitten_core::operation::Operation;
 use gitten_core::refs::{Branch, HeadState, Remote, RemoteBranch, Stash, StashId, Target};
-use gitten_core::source::DiffSource;
 use gitten_core::worktrees::Worktree;
-use gitten_core::{Commit, FileDiff};
 use gitten_git::Handle;
 use rune::{TextEdit, Tx, Waker};
 
@@ -55,6 +54,8 @@ pub enum Screen {
     /// No repository is open: the recent ones, to pick from. The only
     /// screen but Settings a window without one shows.
     Repositories,
+    /// A repository's page: its worktrees in one table.
+    Worktrees,
 }
 
 impl Screen {
@@ -67,6 +68,7 @@ impl Screen {
             "map" => Screen::Map,
             "operations" | "ops" => Screen::Operations,
             "settings" => Screen::Settings,
+            "worktrees" => Screen::Worktrees,
             _ => return None,
         })
     }
@@ -88,7 +90,11 @@ impl Screen {
             Screen::Changes => Some(DeskView::Changes),
             Screen::Review => Some(DeskView::Review),
             Screen::History => Some(DeskView::History),
-            Screen::Map | Screen::Operations | Screen::Settings | Screen::Repositories => None,
+            Screen::Map
+            | Screen::Operations
+            | Screen::Settings
+            | Screen::Repositories
+            | Screen::Worktrees => None,
         }
     }
 }
@@ -137,39 +143,15 @@ pub enum Popover {
     Palette,
 }
 
-/// The sides a failed read can mean the file list is stale: the rows of
-/// Changes are these three. A commit or a stash names content git keeps, so
-/// a failure there is not the list's doing.
-fn is_working_tree(source: &DiffSource) -> bool {
-    matches!(
-        source,
-        DiffSource::Untracked { .. } | DiffSource::Unstaged { .. } | DiffSource::Staged { .. }
-    )
-}
-
-/// The diff the main pane of Changes shows: the selected file's side.
-pub struct ShownDiff {
-    /// What it is a diff of, for staleness: a reload for another file that
-    /// lands late is dropped.
-    pub source: DiffSource,
-    pub label: String,
-    pub files: Vec<FileDiff>,
-    /// The same files through core's syntax and intraline passes, coloured
-    /// by the theme: what the rows draw.
-    pub painted: Vec<crate::diff::File>,
-}
-
 /// What the worker derives from an answer before sending it: the expensive
 /// passes belong there, not on the UI thread.
 enum Ready {
     Nothing,
-    Diff(gitten_core::prepared::Prepared),
     Graph(Graph),
 }
 
-fn ready(answer: &Result<Reloaded, String>, host: &Host) -> Ready {
+fn ready(answer: &Result<Reloaded, String>) -> Ready {
     match answer {
-        Ok(Reloaded::Diff { files, .. }) => Ready::Diff(crate::diff::prepare(files, host)),
         Ok(Reloaded::Commits { prepared, .. }) => Ready::Graph(Graph::build(prepared.commits())),
         _ => Ready::Nothing,
     }
@@ -300,6 +282,8 @@ pub struct State {
     pending_open_path: Option<Vec<u8>>,
     /// Every segmented control's pill in flight.
     pub pills: crate::pill::Pills,
+    /// The repository's page.
+    pub worktrees_page: crate::screens::worktrees::Model,
     desk_survey_rx: Option<Receiver<(u64, Vec<Entry>)>>,
     desk_survey_id: u64,
     desk_survey_pending: bool,
@@ -325,7 +309,6 @@ pub struct State {
     /// spine and the desk drawn as trunk.
     pub trunk: Option<String>,
     pub stashes: Vec<Stash>,
-    pub diff: Option<ShownDiff>,
 
     /// The draft commit's title and body.
     pub summary: TextEdit,
@@ -356,14 +339,6 @@ pub struct State {
     /// Counts the times everything was read again, so a screen with reads of
     /// its own knows its answer is from before.
     pub refreshes: u64,
-    /// The working-tree side whose failed read already asked for one file
-    /// list refresh. `land` owns the diff reads and their failures, and the
-    /// shown diff is `State`'s, so this lives here rather than in a screen's
-    /// `Model`. It stops a file that stays listed and unreadable (a broken
-    /// symlink, say) from looping list → select → fail → list; a good read
-    /// of the same side clears it.
-    refreshed_for: Option<DiffSource>,
-
     pub clipboard: CherryClipboard,
     pub rebase_base: Option<SelectedCommit>,
     pub arm: Option<(String, Vec<u8>)>,
@@ -383,15 +358,6 @@ pub struct State {
     /// The reads this desk has had an answer to, good or bad. Until then a
     /// screen says `loading`, not that there is nothing.
     answered: HashSet<&'static str>,
-    /// The diff last asked for, whether it is in, on its way or failed. An
-    /// unrelated answer must not ask for the same one again: that would drop
-    /// the read under way, and never stop retrying one that fails.
-    diff_asked: Option<DiffSource>,
-    /// Everything is being read again, so the diff is owed a read too, once
-    /// the file list says which file it is of.
-    diff_due: bool,
-    /// Why the diff last asked for is not shown.
-    pub diff_error: Option<String>,
     /// A write the reader asked for finished, so the files it moved should
     /// move on screen too. Rune applies a commit nothing in the window caused
     /// at once; this is what says the next files answer was caused.
@@ -472,7 +438,8 @@ impl State {
             .theme("studio")
             .blurb("the desktop window")
             .extra(
-                "  --screen NAME   open on changes, review, history, map, operations or settings\n\
+                "  --screen NAME   open on changes, review, history, map, worktrees, operations\n\
+                 \x20                 or settings\n\
                  \x20 Rune's own flags (--snap, --scene, --script…) go after the rest.",
             )
             .args(args.words);
@@ -514,11 +481,13 @@ impl State {
         };
         crate::repos::opened(&mut state);
         state.first_wave();
-        state.show_current_file();
         // A launch with no `--screen` opens where the here desk was left,
         // its section remembered in the desks file.
         if !args.screen_explicit {
             state.apply_section(&state.here_bytes.clone());
+        }
+        if state.screen == Screen::Changes {
+            changes::page::ask(&mut state);
         }
         Ok(state)
     }
@@ -578,6 +547,7 @@ impl State {
             pending_desk_action: None,
             pending_open_path: None,
             pills: Default::default(),
+            worktrees_page: Default::default(),
             desk_survey_rx: None,
             desk_survey_id: 0,
             desk_survey_pending: false,
@@ -594,7 +564,6 @@ impl State {
             remotes: Vec::new(),
             trunk: None,
             stashes: Vec::new(),
-            diff: None,
             summary: TextEdit::new(""),
             description: TextEdit::new(""),
             drafts: Default::default(),
@@ -612,7 +581,6 @@ impl State {
             operation_rx: None,
             live: Default::default(),
             refreshes: 0,
-            refreshed_for: None,
             clipboard: CherryClipboard::new(),
             rebase_base: None,
             arm: None,
@@ -624,9 +592,6 @@ impl State {
             latest: Default::default(),
             loading: 0,
             answered: Default::default(),
-            diff_asked: None,
-            diff_due: false,
-            diff_error: None,
             animate_files: false,
             landed_tx,
             landed_rx,
@@ -740,7 +705,6 @@ impl State {
         }
         self.live.reading();
         self.refreshes += 1;
-        self.diff_due = true;
         let reloads = self.all_reloads();
         self.reload(reloads);
     }
@@ -772,7 +736,7 @@ impl State {
                 // for it for good.
                 let (answer, ready) = catch_unwind(AssertUnwindSafe(|| {
                     let answer = refresh::load(&reload, &*repo, &host, &overrides);
-                    let ready = ready(&answer, &host);
+                    let ready = ready(&answer);
                     (answer, ready)
                 }))
                 .unwrap_or_else(|_| (Err("a read failed".into()), Ready::Nothing));
@@ -811,34 +775,18 @@ impl State {
     fn land(&mut self, reload: Reload, answer: Result<Reloaded, String>, ready: Ready) {
         self.answered.insert(slot(&reload));
         let branches = matches!(reload, Reload::Branches);
-        self.land_answer(reload, answer, ready);
+        self.land_answer(answer, ready);
         // A survey asked for early waits for the trunk it measures against.
         if branches && self.desk_survey_pending && self.waker.get().is_some() {
             self.start_desk_survey();
         }
     }
 
-    fn land_answer(&mut self, reload: Reload, answer: Result<Reloaded, String>, ready: Ready) {
+    fn land_answer(&mut self, answer: Result<Reloaded, String>, ready: Ready) {
         let loaded = match answer {
             Ok(loaded) => loaded,
             Err(error) => {
-                if matches!(reload, Reload::Diff { .. }) {
-                    // The pane says why itself, where the diff would be.
-                    self.diff = None;
-                    self.diff_error = Some(error);
-                } else {
-                    self.say_failed(&error);
-                }
-                // A working-tree file that vanished since the list was read:
-                // the list is stale, so read it once. The guard makes a
-                // second failure on the same side leave the row alone.
-                if let Reload::Diff { source } = &reload
-                    && is_working_tree(source)
-                    && self.refreshed_for.as_ref() != Some(source)
-                {
-                    self.refreshed_for = Some(source.clone());
-                    self.reload(vec![Reload::Files { hunk_counts: true }]);
-                }
+                self.say_failed(&error);
                 return;
             }
         };
@@ -846,11 +794,7 @@ impl State {
             Reloaded::Files { prepared, .. } => {
                 self.files.replace(prepared);
                 self.count_here();
-                // A fresh list earns a failed diff one more try, and the
-                // shown one a new read when everything is being read again.
-                if std::mem::take(&mut self.diff_due) || self.diff.is_none() {
-                    self.diff_asked = None;
-                }
+                self.changes.page.stale();
             }
             Reloaded::Branches {
                 prepared,
@@ -887,6 +831,7 @@ impl State {
                         .iter()
                         .find(|e| e.commit == shown.commit)
                         .map(StashId::of);
+                    self.changes.page.stale();
                 }
             }
             Reloaded::Worktrees {
@@ -941,83 +886,8 @@ impl State {
                     std::thread::spawn(move || drop(old));
                 }
             }
-            Reloaded::Diff { label, files } => {
-                if let Reload::Diff { source } = reload {
-                    if self.refreshed_for.as_ref() == Some(&source) {
-                        self.refreshed_for = None;
-                    }
-                    self.diff_error = None;
-                    // The same content again: what is drawn stays, with its
-                    // scroll and its rendering.
-                    if self
-                        .diff
-                        .as_ref()
-                        .is_some_and(|d| d.source == source && d.files == files)
-                    {
-                        return;
-                    }
-                    let painted = match ready {
-                        Ready::Diff(p) => crate::diff::paint(&p, &self.host, self.changes.width),
-                        _ => Default::default(),
-                    };
-                    self.diff = Some(ShownDiff {
-                        source,
-                        label,
-                        files,
-                        painted,
-                    });
-                }
-            }
             _ => {}
         }
-    }
-
-    /// Asks for the diff of whichever file the files model has under its
-    /// cursor, unless it is already the one asked for.
-    pub fn show_current_file(&mut self) {
-        let source = self.current_source();
-        if source == self.diff_asked {
-            // Nothing asked for and nothing to ask: a tree that came clean
-            // by itself keeps no diff on screen.
-            if source.is_none() {
-                self.diff = None;
-            }
-            return;
-        }
-        self.diff_asked = source.clone();
-        self.diff_error = None;
-        self.drop_question();
-        match source {
-            Some(source) => self.reload(vec![Reload::Diff { source }]),
-            None => self.diff = None,
-        }
-    }
-
-    /// Reads the shown diff again, for a setting that changes how it is
-    /// drawn.
-    pub fn redraw_diff(&mut self) {
-        self.diff = None;
-        self.diff_asked = None;
-        self.show_current_file();
-    }
-
-    /// The diff the main pane is of: the stash picked in the rail, else the
-    /// file under the files model's cursor.
-    fn current_source(&self) -> Option<DiffSource> {
-        if let Some(stash) = &self.changes.stash {
-            return Some(DiffSource::Stash {
-                index: stash.index,
-                commit: stash.commit.clone(),
-            });
-        }
-        let file = self.files.current_file()?;
-        let path = file.path.clone();
-        // No merging view here yet, so a conflicted file shows its
-        // working-tree side, markers and all.
-        Some(match file.section {
-            files::Section::Conflicts => DiffSource::Unstaged { path },
-            section => section.source(path),
-        })
     }
 
     /// The branch HEAD is on, when it is on one.
@@ -1079,20 +949,13 @@ impl State {
         self.answered.clear();
         // What is still being read is of the old desk.
         self.latest.clear();
-        self.diff_asked = None;
         // The new desk's files land as part of the switch the reader asked
         // for, so they move on screen like a write's do instead of snapping
         // the pill to its place mid-slide.
         self.animate_files = true;
-        self.diff = None;
-        self.diff_error = None;
         self.operation = None;
         self.operation_rx = None;
         self.drop_offer();
-        // The stale-list guard names a side of the old desk's list; on the
-        // new desk the same relative path is another file, and its first
-        // failed read there earns its one refresh like any other.
-        self.refreshed_for = None;
         self.head = None;
         self.local.clear();
         self.heads.clear();
@@ -1169,11 +1032,11 @@ impl State {
         while let Ok(landed) = self.landed_rx.try_recv() {
             self.take(landed, |_, _| {});
         }
-        // Its first diff is part of what it shows.
-        if self.answered("files") {
-            self.show_current_file();
-        }
-        self.loading == 0 || (late && !self.hold_loading && self.answered("worktrees"))
+        // The page it opens on is part of what it shows.
+        changes::page::ask(self);
+        changes::page::land(self);
+        let read = self.loading == 0 && self.changes.page.settled();
+        read || (late && !self.hold_loading && self.answered("worktrees"))
     }
 
     /// Moves the window onto `next`. What belongs to the window comes along:
@@ -1194,7 +1057,6 @@ impl State {
         *self = next;
         self.take_draft();
         self.apply_section(&self.here_bytes.clone());
-        self.show_current_file();
     }
 
     /// Saves the desks' state to the repository's desks file, best effort.
@@ -1848,6 +1710,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 _ => None,
             };
             let landed_ok = outcome.is_ok();
+            if name == "worktree remove" {
+                crate::screens::worktrees::removed(s, tx);
+            }
             match outcome {
                 Ok(()) => {
                     let committed = (name == "commit")
@@ -1858,7 +1723,12 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                     if here {
                         s.summary = TextEdit::new("");
                         s.description = TextEdit::new("");
+                        s.changes.composing = false;
+                        tx.blur();
                         s.notice = Some(Notice::new("Committed", Kind::Committed));
+                        if s.changes.push_after.take().as_ref() == Some(&s.here_bytes) {
+                            crate::screens::preview::start(s, crate::screens::preview::Kind::Push);
+                        }
                     } else if let Some(desk) = committed {
                         // The window has moved on, and undoing is of the
                         // desk it is on.
@@ -1871,6 +1741,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 Err(error) => s.say_failed(&error),
             }
             if name == "commit" {
+                s.changes.push_after = None;
                 s.pending_commit = None;
             }
             s.refresh();
@@ -1897,7 +1768,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 changes::switch::landed(s, tx);
             }
             if files {
-                changes::files_landed(s, tx);
+                changes::panel::landed(s, tx);
             }
             changed = true;
         }
@@ -1942,9 +1813,6 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             Err(TryRecvError::Disconnected) => s.operation_rx = None,
             Err(TryRecvError::Empty) => {}
         }
-    }
-    if changed {
-        s.show_current_file();
     }
     if was_loading && s.loading == 0 {
         s.live.landed();

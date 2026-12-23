@@ -113,6 +113,7 @@ fn fill(s: &mut State) {
         (Screen::Changes, "Changes"),
         (Screen::Review, "Review"),
         (Screen::History, "History"),
+        (Screen::Worktrees, "Worktrees"),
         (Screen::Map, "Map"),
         (Screen::Operations, "Operations"),
         (Screen::Settings, "Settings"),
@@ -236,14 +237,9 @@ fn go(s: &mut State, at: usize, tx: &mut Tx) {
         Go::Desk(path) => s.open_desk(&path),
         Go::File(section, path) => {
             s.show(Screen::Changes);
-            if s.files.go_to_file(section, &path) {
-                // A row of a long list is built once it is scrolled to.
-                let row = changes::row_key(section, &path.to_string_lossy());
-                tx.scroll_into_view(row.clone());
-                tx.focus_when_shown(row, false);
-                s.changes.stash = None;
-                s.show_current_file();
-            }
+            changes::go_to(s, section, &path, tx);
+            // A row of a long list is built once it is scrolled to.
+            tx.focus_when_shown(changes::row_key(section, &path.to_string_lossy()), false);
         }
         Go::Branch(name) => {
             s.show(Screen::Map);

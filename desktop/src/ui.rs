@@ -7,6 +7,9 @@
 //! nothing here knows about `State` except the segmented control, whose
 //! segments need a press handler.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use rune::tok::TextStyle;
 use rune::{
     Anim, Color, Cursor, Drag, El, Icon, KeyEvent, Phase, Transition, Tx, col, el, icon, row, text,
@@ -80,6 +83,38 @@ pub fn section_row(label: &str, right: impl Into<String>) -> El {
 pub fn path(full: &str) -> El {
     let (dir, name) = path_parts(full);
     row().min_w(0.0).shrink().child(dir).child(name)
+}
+
+/// A file's name first, its directory muted after it. The directory gives
+/// up width first, and gives it up from the start: it keeps its end
+/// (`…/testing/fakes`), the part that tells two folders apart. The name
+/// truncates only once the directory is gone. The full path rides on the
+/// tooltip.
+pub fn name_and_dir(path: &str, current: bool) -> El {
+    let (dir, name) = match path.rsplit_once('/') {
+        Some((dir, name)) => (Some(dir), name),
+        None => (None, path),
+    };
+    let fg = if current { t::text_strong() } else { t::text() };
+    row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(5.0)
+        .items_center()
+        .help(path.to_string())
+        .child(
+            words(name.to_string(), t::ui(), fg)
+                .min_w(0.0)
+                .shrink_by(0.01)
+                .truncate(),
+        )
+        .children(dir.map(|dir| {
+            words(dir.to_string(), t::caption(), t::muted())
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink_by(1.0)
+                .truncate_head()
+        }))
 }
 
 /// The two halves of [`path`], for a header row that lays its own trailing
@@ -294,7 +329,9 @@ pub struct Button {
     detail: Option<String>,
     keys: Option<String>,
     weight: Weight,
+    icon: Option<(&'static Icon, Color)>,
     small: bool,
+    medium: bool,
     halo: bool,
     ai: bool,
     unavailable: Option<String>,
@@ -308,7 +345,9 @@ impl Button {
             detail: None,
             keys: None,
             weight: Weight::Normal,
+            icon: None,
             small: false,
+            medium: false,
             halo: false,
             ai: false,
             unavailable: None,
@@ -339,6 +378,18 @@ impl Button {
         self
     }
 
+    /// A glyph before the label.
+    pub fn icon(mut self, glyph: &'static Icon, color: Color) -> Self {
+        self.icon = Some((glyph, color));
+        self
+    }
+
+    /// The 26-point button in a card's head and on a panel's row.
+    pub fn medium(mut self) -> Self {
+        self.medium = true;
+        self
+    }
+
     /// A muted value after the label: `Push ↑2`.
     pub fn detail(mut self, s: impl Into<String>) -> Self {
         self.detail = Some(s.into());
@@ -364,18 +415,21 @@ impl Button {
     }
 
     pub fn build(self) -> El {
-        let h = if self.small {
-            t::BUTTON_SM_H
+        let (h, style) = if self.small {
+            (t::BUTTON_SM_H, t::caption())
+        } else if self.medium {
+            (t::BUTTON_MD_H, t::caption())
         } else {
-            t::BUTTON_H
+            (t::BUTTON_H, t::ui())
         };
-        let style = if self.small { t::caption() } else { t::ui() };
+        let refused = self.unavailable.is_some();
         let (fill, hover, fg) = match self.weight {
+            Weight::Ghost => (Color::TRANSPARENT, t::row_on(), t::idle()),
+            _ if refused => (t::card_head(), t::card_head(), t::muted()),
             Weight::Primary => (t::accent(), t::accent_text(), t::accent_ink()),
             Weight::Normal => (t::control(), t::on(), t::text()),
-            Weight::Ghost => (Color::TRANSPARENT, t::on(), t::text()),
         };
-        let fg = if self.ai { t::ai() } else { fg };
+        let fg = if self.ai && !refused { t::ai() } else { fg };
         let style = if self.weight == Weight::Primary {
             TextStyle {
                 weight: 600.0,
@@ -390,7 +444,12 @@ impl Button {
             .key(self.key)
             .shrink_by(0.0)
             .h(h)
-            .px(if self.small { 8.0 } else { 11.0 })
+            .px(match self.weight {
+                _ if self.small => 8.0,
+                Weight::Ghost => 9.0,
+                _ if self.medium => 10.0,
+                _ => 12.0,
+            })
             .gap(6.0)
             .items_center()
             .justify_center()
@@ -401,11 +460,17 @@ impl Button {
             // Keyboard-only, inset like the title-bar tabs: a press
             // leaves no ring behind it.
             .focus_ring(2.0, -2.0, t::accent())
+            .children(
+                self.icon
+                    .map(|(glyph, color)| icon(glyph, 14.0).color(color)),
+            )
             // Cut only where the caller gives the button less than it asks for.
             .child(words(self.label, style, fg).min_w(0.0).truncate());
-        if self.weight == Weight::Normal {
+        if self.weight == Weight::Normal || (refused && self.weight == Weight::Primary) {
             let line = if self.halo {
                 t::accent()
+            } else if refused {
+                t::line()
             } else {
                 t::line_control()
             };
@@ -416,7 +481,7 @@ impl Button {
         }
         if let Some(detail) = self.detail {
             let c = match self.weight {
-                Weight::Primary => t::accent_ink(),
+                Weight::Primary if !refused => t::accent_ink(),
                 _ if self.halo => t::accent_text(),
                 _ => t::muted(),
             };
@@ -424,16 +489,15 @@ impl Button {
         }
         if let Some(keys) = self.keys {
             b = b.child(match self.weight {
-                Weight::Primary => kbd_on_accent(&keys),
+                Weight::Primary if !refused => kbd_on_accent(&keys),
                 _ => kbd(&keys),
             });
         }
         if let Some(why) = self.unavailable {
-            b = b
-                .hover_fill(fill)
-                .focusable(false)
-                .layer_opacity(0.45)
-                .help(why);
+            b = b.hover_fill(fill).focusable(false).help(why);
+            if self.weight == Weight::Ghost {
+                b = b.layer_opacity(0.45);
+            }
         }
         b
     }
@@ -479,49 +543,69 @@ pub fn row_action(key: impl Into<String>, glyph: &'static Icon, name: &str) -> E
         .child(icon(glyph, 13.0).color(t::text_soft()))
 }
 
-/// A row's actions, over its right end: always on the current row, and on
-/// the others while the pointer is on them. The row is their
-/// `hover_group`.
-pub fn row_actions(current: bool, actions: impl IntoIterator<Item = El>) -> El {
-    let actions = row().gap(2.0).items_center().children(actions);
-    if current {
-        return actions.shrink_by(0.0);
-    }
-    actions
+/// A row's actions, over its right end while the pointer is on it. The row is
+/// their `hover_group`, and `fill` what it is filled with then.
+pub fn row_actions(fill: Color, actions: impl IntoIterator<Item = El>) -> El {
+    row()
+        .gap(2.0)
+        .items_center()
+        .children(actions)
         .pin(None, Some(0.0), Some(0.0), Some(0.0))
         .px(5.0)
         .radius(t::RADIUS_ROW)
-        .fill(t::row_hover())
+        .fill(fill)
         .group_opacity(0.0, 1.0)
 }
 
-/// A button that stays down: a view option, on or off.
-pub fn toggle(key: &str, label: &str, on: bool) -> El {
-    let button = Button::new(key, label).ghost().build();
-    if on { button.fill(t::on()) } else { button }
+/// How much of a file is in the next commit, as its checkbox says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    Off,
+    /// Some of it.
+    Part,
+    On,
 }
 
-/// The sidebar's command bar: `Go to…` with its keycap. A field to look
-/// into, not a button to press: an inset well, its line brightening on hover, the label quiet like a placeholder.
-/// Pressing it opens the palette ([`crate::palette`]), which hangs from it.
+/// A checkbox. The caller answers the press.
+pub fn checkbox(key: impl Into<String>, check: Check, name: &str) -> El {
+    let mark = |glyph| icon(glyph, 14.0).color(t::accent_ink());
+    let b = el()
+        .key(key.into())
+        .size(16.0, 16.0)
+        .shrink_by(0.0)
+        .items_center()
+        .justify_center()
+        .radius(t::RADIUS_TAG)
+        .press_scale(t::motion::PRESS_SCALE)
+        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
+        .label(name.to_string())
+        .help(name.to_string());
+    match check {
+        Check::Off => b
+            .border(1.5, t::faint())
+            .hover_border(t::idle())
+            .hover_fill(t::on()),
+        Check::Part => b.fill(t::accent()).child(mark(&ICON_MINUS)),
+        Check::On => b.fill(t::accent()).child(mark(&ICON_TICK)),
+    }
+}
+
+/// The sidebar's way into the palette ([`crate::palette`]), which hangs from
+/// it.
 pub fn goto_field() -> El {
     row()
         .key("goto")
         .h(t::TAB_H)
         .px(9.0)
-        .gap(6.0)
+        .gap(9.0)
         .items_center()
         .radius(t::RADIUS_CONTROL)
-        .fill(t::well())
-        .border(1.0, t::line_control())
-        .hover_border(t::line_float())
+        .hover_fill(t::row_on())
         .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
-        .press_scale(t::motion::PRESS_SCALE_WIDE)
-        .token_press_motion(t::motion::PRESS, t::motion::RELEASE)
         .focusable(true)
-        .focus_ring(2.0, 1.0, t::accent())
-        .child(icon(&ICON_FILTER, 14.0).color(t::idle()))
-        .child(words("Go to…", t::ui(), t::idle()))
+        .focus_ring(2.0, -2.0, t::accent())
+        .child(icon(&ICON_FILTER, 15.0).color(t::idle()))
+        .child(words("Go to", t::ui(), t::idle()))
         .child(spring())
         .child(kbd("⌘K"))
         .on_press(|s: &mut State, tx: &mut Tx| crate::palette::toggle(s, tx))
@@ -571,6 +655,7 @@ pub fn tab_pill(mut row: El, pill: &TabPill, slot: String, radius: f32) -> El {
 pub struct Segment<'a> {
     text: &'a str,
     ai: bool,
+    count: usize,
     refused: Option<&'static str>,
 }
 
@@ -579,6 +664,7 @@ impl<'a> Segment<'a> {
         Segment {
             text,
             ai: false,
+            count: 0,
             refused: None,
         }
     }
@@ -586,6 +672,12 @@ impl<'a> Segment<'a> {
     /// Led by the AI's star.
     pub fn ai(mut self) -> Self {
         self.ai = true;
+        self
+    }
+
+    /// How many things wait behind it. None says nothing.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
         self
     }
 
@@ -662,7 +754,12 @@ impl<'a> Segmented<'a> {
                     item.ai
                         .then(|| words("✦", t::caption(), t::ai().alpha(0.5))),
                 )
-                .child(words(item.text.to_string(), t::ui(), color));
+                .child(words(item.text.to_string(), t::ui(), color))
+                .children((item.count > 0).then(|| {
+                    words(item.count.to_string(), t::ui(), t::muted())
+                        .key("count")
+                        .ml(2.0)
+                }));
             if self.fill {
                 segment = segment.grow(1.0);
             }
@@ -681,7 +778,7 @@ impl<'a> Segmented<'a> {
             .shrink_by(0.0)
             .px(2.0)
             .py(2.0)
-            .radius(9.0)
+            .radius(10.0)
             .fill(t::well())
             .border(1.0, t::line_card())
             .child(labels);
@@ -1050,11 +1147,123 @@ pub fn card_head() -> El {
     row()
         .w_full()
         .h(t::CARD_HEAD_H)
-        .px(14.0)
+        .pl(12.0)
+        .pr(8.0)
         .gap(10.0)
         .items_center()
         .fill(t::card_head())
         .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
+}
+
+/// A panel of cards on the page itself, on the right of a screen. It scrolls
+/// whole, and sits in its slot like any rail.
+pub fn panel(key: &str, width: f32, cards: impl IntoIterator<Item = El>) -> El {
+    panel_at(key, width, &Default::default(), cards)
+}
+
+/// A [`panel`] that keeps how far down it is scrolled in `at`.
+pub fn panel_at(
+    key: &str,
+    width: f32,
+    at: &Rc<Cell<f32>>,
+    cards: impl IntoIterator<Item = El>,
+) -> El {
+    let at = at.clone();
+    let scroll = col()
+        .key(format!("{key}-scroll"))
+        .w_full()
+        .h_full()
+        .scroll(Default::default())
+        .on_scroll_offset(move |pos| at.set(pos.offset[1]))
+        .child(
+            col()
+                .w_full()
+                .pt(t::PAGE_PT)
+                .pr(t::PAGE_PR)
+                .pb(14.0)
+                .gap(10.0)
+                .children(cards),
+        );
+    col()
+        .key(key.to_string())
+        .w(width)
+        .h_full()
+        .fill(t::bg())
+        .child(bar(scroll))
+}
+
+/// One card of a [`panel`].
+pub fn panel_card(key: impl Into<String>) -> El {
+    col()
+        .key(key.into())
+        .w_full()
+        .shrink_by(0.0)
+        .px(6.0)
+        .py(6.0)
+        .radius(t::RADIUS_PANEL)
+        .fill(t::rail())
+        .border(1.0, t::line_card())
+}
+
+/// A heading inside a [`panel_card`]: what the rows under it are, how many,
+/// and what can be done with all of them.
+pub fn panel_head(label: &str, count: impl Into<String>) -> El {
+    row()
+        .w_full()
+        .h(t::PANEL_ROW_H)
+        .shrink_by(0.0)
+        .pl(10.0)
+        .gap(6.0)
+        .items_center()
+        .child(words(label.to_string(), t::caption_strong(), t::idle()))
+        .child(words(count, t::caption(), t::muted()))
+}
+
+/// The box floating over the end of a page: what the page is for, done here.
+pub fn dock_box(key: &str) -> El {
+    col()
+        .key(key.to_string())
+        .w_full()
+        .max_w(t::DOCK_W)
+        .radius(t::RADIUS_DOCK)
+        .fill(t::popover())
+        .border(1.0, t::line_control())
+        .shadow(16.0, 44.0, Color::BLACK.alpha(0.5))
+}
+
+/// `page`, a finished scroll viewport, with `over` floating above its end,
+/// one on the other. Where there is a box among them the page fades out under
+/// it. A press beside them is the page's.
+pub fn docked(key: &str, page: El, fade: bool, over: Vec<El>) -> El {
+    let mut base = col()
+        .key(key.to_string())
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(page.grow(1.0).min_h(0.0));
+    if fade {
+        base = base.child(
+            el().key("dock-fade")
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(120.0)
+                .linear_gradient(
+                    std::f32::consts::PI,
+                    [(0.0, t::bg().alpha(0.0)), (0.55, t::bg()), (1.0, t::bg())],
+                )
+                .inert(),
+        );
+    }
+    if over.is_empty() {
+        return base;
+    }
+    base.child(
+        col()
+            .key("dock")
+            .pin(Some(24.0), None, Some(24.0), Some(18.0))
+            .items_center()
+            .gap(10.0)
+            .children(over),
+    )
 }
 
 /// A floating surface: popovers, the selection toolbar, previews. Position
@@ -1119,6 +1328,52 @@ pub fn command(key: &str, cmd: &str) -> El {
 pub static ICON_MAP: Icon = Icon::svg(
     "gitten-map",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="3.5" cy="8" r="1.6"/><circle cx="12.5" cy="3.5" r="1.6"/><circle cx="12.5" cy="12.5" r="1.6"/><path d="M5 8h3c2 0 2-4.5 3-4.5M8 8c2 0 2 4.5 3 4.5"/></svg>"#,
+);
+
+/// What an AI writes, or wrote.
+pub static ICON_SPARK: Icon = Icon::svg(
+    "gitten-spark",
+    r#"<svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 2.2c.5 3.5 1.9 5 5.8 5.8-3.9.8-5.3 2.3-5.8 5.8-.5-3.5-1.9-5-5.8-5.8 3.9-.8 5.3-2.3 5.8-5.8z"/></svg>"#,
+);
+
+/// A file's checkbox, ticked.
+pub static ICON_TICK: Icon = Icon::svg(
+    "gitten-tick",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.4l2.6 2.6L12 5.4"/></svg>"#,
+);
+
+/// A diff in one column, and in two.
+pub static ICON_UNIFIED: Icon = Icon::svg(
+    "gitten-unified",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5h7M4.5 9.5h7"/></svg>"#,
+);
+pub static ICON_SPLIT: Icon = Icon::svg(
+    "gitten-split",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M8 3v10"/></svg>"#,
+);
+
+/// The branch this one is measured against.
+pub static ICON_BRANCH: Icon = Icon::svg(
+    "gitten-branch",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="5.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 6.8c0 2.4-3 2.4-5.4 3.8"/></svg>"#,
+);
+
+/// A pull request.
+pub static ICON_REQUEST: Icon = Icon::svg(
+    "gitten-request",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="3.8" r="1.6"/><circle cx="4" cy="12.2" r="1.6"/><circle cx="12" cy="12.2" r="1.6"/><path d="M4 5.4v5.2M12 10.6V6.5c0-1.5-.8-2.3-2.3-2.3H8M9.6 2.5L7.9 4.2l1.7 1.7"/></svg>"#,
+);
+
+/// A remote, for the branch this one is pushed to.
+pub static ICON_REMOTE: Icon = Icon::svg(
+    "gitten-remote",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 12.5h6.6a2.8 2.8 0 0 0 .5-5.5 3.9 3.9 0 0 0-7.5.7 2.5 2.5 0 0 0 .4 4.8z"/></svg>"#,
+);
+
+/// Comments.
+pub static ICON_CHAT: Icon = Icon::svg(
+    "gitten-chat",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3 3.5h10c.6 0 1 .4 1 1v6c0 .6-.4 1-1 1H8l-3 2.4v-2.4H3c-.6 0-1-.4-1-1v-6c0-.6.4-1 1-1z"/></svg>"#,
 );
 
 /// The operations (history clock) glyph.

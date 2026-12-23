@@ -38,12 +38,7 @@ impl Model {
         let first = first.min(items.len());
         let end = end.clamp(first, items.len());
         let at = |item: &HunkItem| self.painted_at.get(&item.id).copied();
-        let leaving = self.leaving_here().map(|l| &l.item);
-        let mut hunks: Vec<_> = leaving
-            .into_iter()
-            .chain(&items[first..end])
-            .filter_map(at)
-            .collect();
+        let mut hunks: Vec<_> = items[first..end].iter().filter_map(at).collect();
         let near = hunks.len();
         hunks.extend(items[..first].iter().chain(&items[end..]).filter_map(at));
         (hunks, near)

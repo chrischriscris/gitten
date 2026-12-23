@@ -531,7 +531,10 @@ fn repo_row(s: &State, r: &projects::Listed, at: usize, now: Option<i64>) -> El 
         }
     });
     // One that is gone has nothing else to press.
-    line.child(ui::row_actions(r.missing, [forget]).key("actions"))
+    if r.missing {
+        return line.child(forget);
+    }
+    line.child(ui::row_actions(t::row_on(), [forget]).key("actions"))
 }
 
 /// A window with no repository.
@@ -717,7 +720,8 @@ mod tests {
         go(&mut s, Pick::Recent(site.clone()));
         assert_eq!(name(&s), "site");
         assert_eq!(s.files.changed(), 1);
-        assert!(s.diff.is_some(), "its first diff is read before it shows");
+        let read = (s.changes.page.settled(), s.changes.page.len());
+        assert_eq!(read, (true, 1), "its page is read before it shows");
         assert_eq!(s.summary.text, "");
         s.summary = TextEdit::new("for site");
 

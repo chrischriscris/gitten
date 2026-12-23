@@ -1,4 +1,4 @@
-//! A branch switch on the files rail: the old list's rows that the new
+//! A branch switch on the files card: the old list's rows that the new
 //! branch lacks slide out to the left, then the list swaps, the rows both
 //! share glide to their new places and the new branch's own rows slide in
 //! from the right. Timings are `t::motion::SWITCH_*`.
@@ -6,7 +6,7 @@
 //! The old list has to stay drawn until the new one lands, which the shared
 //! model can't do for us: a desk switch makes `State.files` unavailable at
 //! once so no verb acts on the old desk's paths in the new repository. So
-//! the rail draws a copy of the rows it was showing ([`Ghost`]s), inert,
+//! the card draws a copy of the rows it was showing ([`Ghost`]s), inert,
 //! until the new list is in and the leaving rows are gone.
 //!
 //! Rows are matched by element key, so a row "stays" when both lists draw
@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use gitten_app::panes::files::{Entry, Files};
 use rune::{Anim, AnimExt, El, Transition, Tx};
 
+use super::page::Page;
 use crate::state::State;
 use crate::tokens as t;
 
@@ -26,8 +27,8 @@ pub(crate) struct Ghost {
     /// `None` is the "clean" line of an empty tree.
     pub row: Option<Entry>,
     pub current: bool,
-    pub collapsed: bool,
     pub counts: Option<(u32, u32)>,
+    pub stat: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -58,7 +59,7 @@ pub(crate) fn heading_key(slug: &str) -> String {
 
 pub(crate) const CLEAN_KEY: &str = "files-clean";
 
-fn entry_key(entry: &Entry) -> String {
+pub(crate) fn entry_key(entry: &Entry) -> String {
     match entry {
         Entry::Heading { section, .. } => heading_key(section.slug()),
         Entry::File(f) => file_key(f.section.slug(), &f.path_text),
@@ -66,17 +67,15 @@ fn entry_key(entry: &Entry) -> String {
 }
 
 /// The rows `files` draws right now, in order.
-fn ghosts_of(files: &Files) -> Vec<Ghost> {
-    let mut ghosts: Vec<Ghost> = (0..files.visible_len())
+fn ghosts_of(files: &Files, page: &Page) -> Vec<Ghost> {
+    let mut ghosts: Vec<Ghost> = super::panel::order(files)
+        .into_iter()
         .filter_map(|shown| {
             let entry = files.row_at(shown)?;
             Some(Ghost {
                 key: entry_key(entry),
                 current: shown == files.cursor(),
-                collapsed: match entry {
-                    Entry::Heading { section, .. } => files.section_collapsed(*section),
-                    Entry::File(_) => false,
-                },
+                stat: page.stat(&entry_key(entry)),
                 counts: match entry {
                     Entry::File(f) => files.counts().get(f.path.as_bytes()).copied(),
                     Entry::Heading { .. } => None,
@@ -90,8 +89,8 @@ fn ghosts_of(files: &Files) -> Vec<Ghost> {
             key: CLEAN_KEY.into(),
             row: None,
             current: false,
-            collapsed: false,
             counts: None,
+            stat: None,
         });
     }
     ghosts
@@ -111,7 +110,7 @@ impl Switch {
     /// What the rail has on screen, to keep drawing through a switch. A
     /// switch begun mid-switch keeps the rows still showing and drops the
     /// ones already gone.
-    pub(crate) fn take_shown(&mut self, files: &Files) -> Vec<Ghost> {
+    pub(crate) fn take_shown(&mut self, files: &Files, page: &Page) -> Vec<Ghost> {
         match std::mem::take(self) {
             Switch::Waiting(ghosts) => ghosts,
             Switch::Leaving {
@@ -120,7 +119,7 @@ impl Switch {
                 .into_iter()
                 .filter(|g| !removed.contains(&g.key))
                 .collect(),
-            Switch::Off | Switch::Arriving { .. } => ghosts_of(files),
+            Switch::Off | Switch::Arriving { .. } => ghosts_of(files, page),
         }
     }
 
@@ -142,18 +141,21 @@ impl Switch {
 /// drawn, and there is nothing to switch from.
 pub(crate) fn hold(s: &mut State) -> Switch {
     if s.screen == crate::state::Screen::Changes {
-        Switch::Waiting(s.changes.switch.take_shown(&s.files))
+        Switch::Waiting(s.changes.switch.take_shown(&s.files, &s.changes.page))
     } else {
         Switch::Off
     }
 }
 
 /// A files read landed in a commit that animates: if a switch is waiting
-/// on it, start the switch.
+/// on it, start the switch. A long list just swaps.
 pub(crate) fn landed(s: &mut State, tx: &mut Tx) {
     let Switch::Waiting(ghosts) = std::mem::take(&mut s.changes.switch) else {
         return;
     };
+    if ghosts.len().max(s.files.visible_len()) > super::panel::LONG {
+        return;
+    }
     let now = tx.clock();
     let new = keys_of(&s.files);
     let removed: HashSet<String> = ghosts
@@ -205,7 +207,7 @@ pub(crate) fn tick(s: &mut State, tx: &mut Tx) -> bool {
     }
 }
 
-/// Counts the leaving or arriving rows as the rail draws them, for the
+/// Counts the leaving or arriving rows as the card draws them, for the
 /// stagger.
 #[derive(Default)]
 pub(crate) struct Cascade(usize);

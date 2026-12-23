@@ -23,11 +23,13 @@ use gitten_core::source::DiffSource;
 use gitten_core::theme::Theme;
 use gitten_core::tree::{self, RowKind, Tree};
 use rune::{
-    Align, Anim, AnimExt, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, Side, TextEdit,
-    Tx, WakeKey, col, el, icon, row, text_input,
+    Align, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, Side, TextEdit, Tx, WakeKey,
+    col, el, icon, row, text_input,
 };
 
 use crate::diff;
+use crate::screens::changes::card::stats;
+use crate::screens::facts;
 use crate::shell;
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -37,17 +39,11 @@ mod lay;
 mod notes_ui;
 use notes_ui::painted_lines;
 
-/// The strip's progress bar.
-const BAR_W: f32 = 110.0;
+/// How tall the progress line of the review box is.
 const BAR_H: f32 = 4.0;
 /// The cards pane's top padding, and the inset a top placement
 /// measures its header from: where a placed card's header sits.
-const MAIN_PT: f32 = 16.0;
-/// The keyed wakes the mark slide and the next card's rise run on: one
-/// replaces and cancels cleanly, so a rapid `v` re-arms the same key rather
-/// than stacking timers.
-const LEAVE_KEY: WakeKey = WakeKey::new(0x5245_4c41);
-const RISE_KEY: WakeKey = WakeKey::new(0x5249_5345);
+const MAIN_PT: f32 = t::PAGE_PT;
 
 use gitten_core::threads::{
     Anchor, Author, Message, Origin, Side as Face, State as Status, Thread,
@@ -68,35 +64,20 @@ impl Target {
             Target::Merge => "merge",
         }
     }
-}
 
-/// A marked hunk sliding away: already reviewed and regrouped (the rail
-/// and the counts have moved on), but its card stays mounted one extra
-/// row, at its old place and its old height, while it slides left and
-/// fades. The next card keeps its place below it meanwhile, so the two
-/// never share a place; when the slide lands the row goes and the next
-/// header is placed at the top. `due` is the `Tx::clock` the slide ends,
-/// `token` the animation-completion token that can land it sooner (it does
-/// at once under Reduce Motion, when the travel track collapses).
-struct Leaving {
-    item: HunkItem,
-    pos: usize,
-    group: GroupKey,
-    token: u64,
-    due: f64,
-}
-
-/// The next card rising into the top place the leaving card vacated:
-/// first held at its start pose (`going == false`, one frame), then let
-/// go to its place on the rise curves. `placed` is the clock that placed
-/// it; the flip waits for a later clock, because the follow-up poll of
-/// the same frame runs at the same clock and must not let it go before
-/// it has been drawn low.
-struct Rise {
-    id: HunkId,
-    going: bool,
-    placed: f64,
-    due: f64,
+    fn name(self, m: &Model) -> String {
+        match self {
+            Target::Claude => "Claude".into(),
+            Target::GitHub => "GitHub".into(),
+            Target::Merge => {
+                let base = m.base_name();
+                format!(
+                    "Merge into {}",
+                    base.strip_prefix("origin/").unwrap_or(base)
+                )
+            }
+        }
+    }
 }
 
 /// What the background read brings back.
@@ -124,6 +105,7 @@ type NoteBatch = Result<Vec<Note>, String>;
 pub struct Model {
     choices: HashMap<Vec<u8>, String>,
     menu: bool,
+    target_menu: bool,
     base: String,
     candidates: Vec<(String, u32)>,
     files: Arc<Vec<FileDiff>>,
@@ -151,8 +133,9 @@ pub struct Model {
     current: usize,
     /// Moved hunks the person opened with `Show`.
     shown: HashSet<HunkId>,
-    /// Both side panes: the groups rail on the left, the threads rail on
-    /// the right.
+    /// Unreviewed hunks folded to their heads.
+    folded: HashSet<HunkId>,
+    /// The panel of groups and comments on the right.
     panes: Panes,
 
     comment: TextEdit,
@@ -193,53 +176,36 @@ pub struct Model {
     /// The left rail flattened into one indexable sequence for its virtual
     /// list, rebuilt only when the groups or the selection change.
     rail: RefCell<RailCache>,
-    /// Groups whose rail rows are folded away to their heading, by slug
-    /// (`GroupKey` has no `Hash`; the slug is its stable rail identity).
-    collapsed: HashSet<String>,
-    /// Bumped when a group collapses or expands, so the rail cache knows
-    /// its flattened sequence changed without a regroup.
-    collapsed_version: u64,
+    /// Groups opened onto their hunks in the rail, by slug (`GroupKey` has
+    /// no `Hash`; the slug is its stable rail identity). A group starts as
+    /// its heading alone: a list of every hunk would push the comments
+    /// below it out of the panel.
+    unfolded: HashSet<String>,
+    /// Bumped when a group folds or opens, so the rail cache knows its
+    /// flattened sequence changed without a regroup.
+    unfolded_version: u64,
     /// File view's tree over the groups (leaf `i` is group `i`), rebuilt
     /// with the groups in [`Model::rebuild`]; the rail folds it through
     /// `core::tree` rather than repeating each file's directory.
     tree: Tree,
     /// File-view folders folded in the rail, by their tree id.
     tree_collapsed: HashSet<String>,
-    /// Bumped when a tree folder folds or opens, as `collapsed_version`
+    /// Bumped when a tree folder folds or opens, as `unfolded_version`
     /// is for kind groups.
     tree_collapsed_version: u64,
-    /// A marked card still sliding away, and the next card rising into
-    /// its place. At most one of each, and never for long.
-    leaving: Option<Leaving>,
-    rise: Option<Rise>,
-    /// Marks handed out so far; a leaving card's completion token.
-    mark_gen: u64,
-    /// Reduce Motion as the view sees it (`Cx::is_reduced_motion`): the
-    /// shell records it here (a `Cell`, because the view takes `&State`),
-    /// and marking checks it before keeping any card mounted on a timer.
-    /// Until that line lands with the Motion setting, the system setting
-    /// still reaches the slide through Rune's own track reduction: the
-    /// travel lands at once and its completion lands the card with it.
+    /// Reduce Motion as the last view recorded it (`Cx::is_reduced_motion`).
     reduced_motion: Cell<bool>,
 }
 
-/// The groups rail on the left and the threads rail on the right, at
-/// this screen's sizes. Its own type so `Model` keeps deriving `Default`.
+/// The panel, at this screen's sizes. Its own type so `Model` keeps deriving
+/// `Default`.
 pub struct Panes(ui::SidePanes);
 
 impl Default for Panes {
     fn default() -> Self {
         Self(ui::SidePanes::new(
-            Some(ui::side_pane(
-                t::REVIEW_RAIL_LEFT_W,
-                t::REVIEW_RAIL_LEFT_MIN_W,
-                t::REVIEW_RAIL_LEFT_MAX_W,
-            )),
-            Some(ui::side_pane(
-                t::REVIEW_RAIL_RIGHT_W,
-                t::REVIEW_RAIL_RIGHT_MIN_W,
-                t::REVIEW_RAIL_RIGHT_MAX_W,
-            )),
+            None,
+            Some(ui::side_pane(t::PANEL_W, t::PANEL_MIN_W, t::PANEL_MAX_W)),
         ))
     }
 }
@@ -260,14 +226,13 @@ struct RowTops {
 }
 
 /// One row of the left rail's virtual list: a kind-group header, a
-/// file-tree folder or file header (File view), a hunk under the
-/// selected group, or one of the detail lines a Renamed/Generated group
-/// carries. Indices point into [`Model::groups`]; a tree file's `group`
-/// is its tree leaf. `Group`'s flag says its detail lines are in the
-/// flattened rows under it.
+/// file-tree folder or file header (File view), a hunk under an opened
+/// group, or one of the detail lines a Renamed/Generated group carries.
+/// Indices point into [`Model::groups`]; a tree file's `group` is its
+/// tree leaf.
 #[derive(Clone)]
 enum RailRow {
-    Group(usize, bool),
+    Group(usize),
     Folder {
         id: String,
         name: String,
@@ -297,7 +262,7 @@ enum RailRow {
 struct RailCache {
     version: u64,
     for_version: u64,
-    for_collapsed: u64,
+    for_unfolded: u64,
     for_tree_collapsed: u64,
     selected: Option<GroupKey>,
     rows: Vec<RailRow>,
@@ -317,20 +282,15 @@ impl Model {
         self.loaded = false;
     }
 
-    /// Records Reduce Motion for the mark paths; the shell calls this
-    /// from the view with `Cx::is_reduced_motion()`.
+    /// Records Reduce Motion; the shell calls this from the view.
     pub fn set_reduced_motion(&self, on: bool) {
         self.reduced_motion.set(on);
-    }
-
-    fn motion_reduced(&self) -> bool {
-        self.reduced_motion.get()
     }
 
     /// Reduce Motion as the last view recorded it, for the shell's own
     /// motion decisions (a desk tab's rename roll).
     pub fn is_reduced_motion(&self) -> bool {
-        self.motion_reduced()
+        self.reduced_motion.get()
     }
 
     /// The grouping the rail is on.
@@ -349,23 +309,11 @@ impl Model {
         }
     }
 
-    /// The leaving card, while the group it left is still the one shown.
-    /// Selection changes land it first (see the handlers), so this is the
-    /// belt to that brace.
-    fn leaving_here(&self) -> Option<&Leaving> {
-        self.leaving
-            .as_ref()
-            .filter(|l| self.selected.as_ref() == Some(&l.group))
-    }
-
     fn apply(&mut self, loaded: Loaded, host: &gitten_core::host::Host) {
-        // A fresh load supersedes a slide or a rise in flight: the card
-        // they named may not mean the same thing in the new files.
-        self.leaving = None;
-        self.rise = None;
         self.base = loaded.base;
         self.candidates = loaded.candidates;
         self.menu = false;
+        self.target_menu = false;
         self.commit_diffs.clear();
         self.painted.clear();
         self.painted_at.clear();
@@ -477,7 +425,7 @@ impl Model {
     fn sync_rail(&self) {
         let mut cache = self.rail.borrow_mut();
         if cache.for_version == self.estimates_version
-            && cache.for_collapsed == self.collapsed_version
+            && cache.for_unfolded == self.unfolded_version
             && cache.for_tree_collapsed == self.tree_collapsed_version
             && cache.selected == self.selected
         {
@@ -485,7 +433,7 @@ impl Model {
         }
         cache.version = cache.version.wrapping_add(1);
         cache.for_version = self.estimates_version;
-        cache.for_collapsed = self.collapsed_version;
+        cache.for_unfolded = self.unfolded_version;
         cache.for_tree_collapsed = self.tree_collapsed_version;
         cache.selected = self.selected.clone();
         let mut rows = Vec::new();
@@ -526,7 +474,7 @@ impl Model {
                             total: row.total,
                             done: row.done,
                         });
-                        if selected {
+                        if selected && self.groups[gi].items.len() > 1 {
                             // The file's hunks sit one level past its name:
                             // the row's base inset and chevron slot, plus a
                             // level per depth and one more for the hunks.
@@ -542,9 +490,9 @@ impl Model {
             return;
         }
         for (gi, group) in self.groups.iter().enumerate() {
-            // A collapsed group contributes only its heading: its hunk and
-            // detail rows fold away until it is opened again.
-            let folded = self.collapsed.contains(&slug_of(&group.key));
+            // A folded group contributes only its heading: its hunk and
+            // detail rows are there once it is opened.
+            let folded = !self.unfolded.contains(&slug_of(&group.key));
             let details: Vec<String> = if folded {
                 Vec::new()
             } else {
@@ -577,14 +525,12 @@ impl Model {
                     _ => Vec::new(),
                 }
             };
-            rows.push(RailRow::Group(gi, !details.is_empty()));
+            rows.push(RailRow::Group(gi));
             if folded {
                 continue;
             }
-            if self.selected.as_ref() == Some(&group.key) {
-                for ii in 0..group.items.len() {
-                    rows.push(RailRow::Hunk(gi, ii, 26.0));
-                }
+            for ii in 0..group.items.len() {
+                rows.push(RailRow::Hunk(gi, ii, 26.0));
             }
             let slug = slug_of(&group.key);
             for (di, text) in details.into_iter().enumerate() {
@@ -629,26 +575,23 @@ impl Model {
     /// The settled head, cached visual rows and trailing gap. The same
     /// painted rows supply both the virtual estimate and mounted layout.
     fn card_height(&self, item: &HunkItem) -> f32 {
-        self.height_of(item, self.reviewed.contains(&item.id))
-    }
-
-    /// [`Self::card_height`] as a card in the given reviewed state
-    /// measures: the leaving snapshot is drawn unreviewed, at the height
-    /// it occupied the frame before the mark.
-    fn height_of(&self, item: &HunkItem, reviewed: bool) -> f32 {
-        let reviewed = reviewed && !self.peek(item);
+        let open = self.open(item, self.reviewed.contains(&item.id));
         let lines = self
             .painted_at
             .get(&item.id)
             .map(|&(f, h)| self.painted[f].hunks[h].height())
             .unwrap_or_else(|| item.lines.len() as f32 * t::LINE_H);
-        let (head, shown) = if item.kind == Kind::Moved {
-            // `py(10)` over a small button: 44 pt of head, lines only when
-            // the person opened it and it is not reviewed.
-            let expanded = self.shown.contains(&item.id) && !reviewed;
-            (44.0, expanded.then_some(lines))
+        let head = t::CARD_HEAD_H;
+        let shown = if item.kind == Kind::Moved {
+            // Lines only when the person opened it and it is not reviewed.
+            (self.shown.contains(&item.id) && open).then_some(lines + t::CARD_PB)
         } else {
-            (t::CARD_HEAD_H, (!reviewed).then_some(lines))
+            let band = if self.band(item).is_some() {
+                t::BAND_H
+            } else {
+                0.0
+            };
+            open.then_some(band + lines + t::CARD_PB)
         };
         // Notes ride inside the body the lines fold with, so they add
         // their height only while the body is showing.
@@ -657,7 +600,40 @@ impl Model {
         } else {
             0.0
         };
-        head + shown.unwrap_or_default() + notes + 12.0
+        head + shown.unwrap_or_default() + notes + t::CARD_GAP
+    }
+
+    /// Whether a card in the given reviewed state shows its lines.
+    fn open(&self, item: &HunkItem, reviewed: bool) -> bool {
+        if reviewed {
+            self.peek(item)
+        } else {
+            !self.folded.contains(&item.id)
+        }
+    }
+
+    /// Folds a card to its head, or opens it again.
+    fn toggle_card(&mut self, id: &HunkId) {
+        if self.reviewed.contains(id) {
+            let peek = &mut self.discussion.peek;
+            *peek = (peek.as_ref() != Some(id)).then(|| id.clone());
+        } else if !self.folded.remove(id) {
+            self.folded.insert(id.clone());
+        }
+        self.estimates_version = self.estimates_version.wrapping_add(1);
+    }
+
+    /// The function a hunk is in, for the band over its lines. Its place in
+    /// the file is in the card's head already.
+    fn band(&self, item: &HunkItem) -> Option<&str> {
+        let &(f, h) = self.painted_at.get(&item.id)?;
+        let hunk = &self.painted[f].hunks[h];
+        hunk.named.then_some(hunk.band.as_str())
+    }
+
+    /// Hunks nobody has marked yet.
+    pub fn unreviewed(&self) -> usize {
+        self.total_hunks() - self.reviewed_hunks()
     }
 
     /// Rebuilds the cached row tops when the heights or the shown group
@@ -731,14 +707,10 @@ impl Model {
         }
     }
 
-    /// Opens a group in the rail (a no-op when it is already open). In
-    /// File view the group is a file, so this opens every tree folder
-    /// holding it: landing on a file inside a folded folder opens the
-    /// folder, as landing on a folded group opens the group.
+    /// Opens the tree folders holding a file, in File view, so landing on
+    /// a file inside a folded folder shows it. A group of any other view
+    /// opens by its own chevron and never by being landed on.
     fn expand(&mut self, key: &GroupKey) {
-        if self.collapsed.remove(&slug_of(key)) {
-            self.collapsed_version = self.collapsed_version.wrapping_add(1);
-        }
         if self.by == By::File
             && let Some(gi) = self.groups.iter().position(|g| &g.key == key)
         {
@@ -760,19 +732,18 @@ impl Model {
         self.tree_collapsed_version = self.tree_collapsed_version.wrapping_add(1);
     }
 
-    /// Folds a group's rail rows away to its heading, or opens them again.
-    fn toggle_collapsed(&mut self, key: GroupKey) {
+    /// Opens a group's rail rows under its heading, or folds them away.
+    fn toggle_unfolded(&mut self, key: GroupKey) {
         let slug = slug_of(&key);
-        if !self.collapsed.remove(&slug) {
-            self.collapsed.insert(slug);
+        if !self.unfolded.remove(&slug) {
+            self.unfolded.insert(slug);
         }
-        self.collapsed_version = self.collapsed_version.wrapping_add(1);
+        self.unfolded_version = self.unfolded_version.wrapping_add(1);
     }
 
     fn select_group(&mut self, key: GroupKey) {
         if self.groups.iter().any(|g| g.key == key) {
-            // Choosing a group chooses its first hunk, and a hunk the
-            // reader is on is never folded away.
+            // Choosing a group chooses its first hunk.
             self.expand(&key);
             self.selected = Some(key);
             self.current = 0;
@@ -797,8 +768,8 @@ impl Model {
             self.reviewed.insert(id.clone());
         }
         self.rebuild();
-        // Marking a hunk whose group is folded in the rail opens it, so
-        // the row the reader just acted on is where they left it.
+        // Marking a hunk opens the folders its file is in, so the row the
+        // reader just acted on is where they left it.
         let key = self
             .groups
             .iter()
@@ -822,7 +793,7 @@ impl Model {
         // stays put, to re-read the hunk just reopened.
         let marking = !self.reviewed.contains(&id);
         self.toggle(id.clone());
-        // Marking lands the reader on a hunk again: its group opens.
+        // Marking lands the reader on a hunk again: its folders open.
         if let Some(key) = self.selected.clone() {
             self.expand(&key);
         }
@@ -1063,43 +1034,6 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         start_topics(s);
         changed = true;
     }
-    // The mark slide's backstop deadline (its animation completion
-    // usually lands it first), and the rise's two beats: let go on the
-    // first frame after the one that placed it low, clear when its
-    // curves have run. Both are fixed spans from the mark, never from
-    // the leaving hunk's height.
-    if s.review
-        .leaving
-        .as_ref()
-        .is_some_and(|l| tx.clock() >= l.due)
-    {
-        finalize_leaving(s, tx, true);
-        changed = true;
-    }
-    let rise_flip = s
-        .review
-        .rise
-        .as_ref()
-        .is_some_and(|r| !r.going && tx.clock() > r.placed);
-    let rise_done = s
-        .review
-        .rise
-        .as_ref()
-        .is_some_and(|r| r.going && tx.clock() >= r.due);
-    if rise_flip {
-        if let Some(rise) = &mut s.review.rise {
-            rise.going = true;
-            rise.due = tx.clock() + f64::from(t::motion::MARK_RISE_S);
-        }
-        tx.wake_after_key(RISE_KEY, Duration::from_secs_f32(t::motion::MARK_RISE_S));
-        // A poll commit nothing prompted lands its changes at once;
-        // the rise is a change the mark prompted, one frame removed.
-        tx.animated();
-        changed = true;
-    } else if rise_done {
-        s.review.rise = None;
-        changed = true;
-    }
     if s.screen == Screen::Review {
         // Not before HEAD is known: the load would be keyed to no branch and
         // run again when it lands.
@@ -1238,135 +1172,100 @@ fn load_review(
 
 // ------------------------------------------------------------------ strip
 
-/// Mount before the strip so Rune lifts the menu over the diff cards.
-pub fn base_overlay(mut root: El, m: &Model) -> El {
+/// Mount before the strip so Rune lifts the menus over the diff cards.
+pub fn menus(root: El, m: &Model) -> El {
     if m.menu {
-        let mut list = col().w_full();
-        for (i, (base, count)) in m.candidates.iter().enumerate() {
-            let chosen = base == &m.base;
+        let rows = m.candidates.iter().enumerate().map(|(i, (base, count))| {
             let value = base.clone();
-            list = list.child(
-                row()
-                    .key(format!("review-base-{i}"))
-                    .w_full()
-                    .h(32.0)
-                    .px(8.0)
-                    .items_center()
-                    .radius(t::RADIUS_ROW)
-                    .hover_fill(t::row_on())
-                    .focusable(true)
-                    .on_press(move |s: &mut State, _: &mut Tx| {
-                        let m = &mut s.review;
-                        m.menu = false;
-                        if let Some(key) = branch(&m.loaded_head) {
-                            m.choices.insert(key.to_vec(), value.clone());
-                            m.loaded = false;
-                        }
-                    })
-                    .child(ui::ui(format!(
-                        "{base} · {}",
-                        ui::count(*count as usize, "commit")
-                    )))
-                    .child(ui::spring())
-                    .child(ui::words(
-                        if chosen { "✓" } else { "" },
-                        t::ui(),
-                        t::accent_text(),
-                    )),
-            );
-        }
-        root = root
-            .child(
-                el().key("review-base-backdrop")
-                    .w_full()
-                    .h_full()
-                    .anchored_backdrop("review-base")
-                    .on_press(|s: &mut State, _: &mut Tx| s.review.menu = false),
+            let label = format!("{base} · {}", ui::count(*count as usize, "commit"));
+            menu_row(format!("review-base-{i}"), label, base == &m.base).on_press(
+                move |s: &mut State, _: &mut Tx| {
+                    let m = &mut s.review;
+                    m.menu = false;
+                    if let Some(key) = branch(&m.loaded_head) {
+                        m.choices.insert(key.to_vec(), value.clone());
+                        m.loaded = false;
+                    }
+                },
             )
-            .child(
-                ui::floating("review-base-menu")
-                    .anchored_fit("review-base", Side::Bottom, Align::Start, 6.0)
-                    .w(280.0)
-                    .px(6.0)
-                    .py(6.0)
-                    .on_escape(|s: &mut State, _: &mut Tx| s.review.menu = false)
-                    .child(ui::bar(list.scroll(Default::default()).max_h(320.0))),
-            );
+        });
+        return menu(root, "review-base", Side::Bottom, rows, |s| {
+            s.review.menu = false
+        });
+    }
+    if m.target_menu {
+        let targets = [Target::Claude, Target::GitHub, Target::Merge];
+        let rows = targets.into_iter().map(|target| {
+            menu_row(
+                format!("send-to-{}", target.slug()),
+                target.name(m),
+                m.target == target,
+            )
+            .on_press(move |s: &mut State, _: &mut Tx| {
+                s.review.target = target;
+                s.review.target_menu = false;
+            })
+        });
+        return menu(root, "review-target", Side::Top, rows, |s| {
+            s.review.target_menu = false
+        });
     }
     root
 }
 
-pub fn strip(s: &State) -> El {
-    let m = &s.review;
-    let total = m.total_hunks();
-    let reviewed = m.reviewed_hunks();
-    let ratio = if total == 0 {
-        0.0
-    } else {
-        reviewed as f32 / total as f32
-    };
-    let counts = format!(
-        "{} · {}",
-        ui::count(m.commits, "commit"),
-        ui::count(m.files.len(), "file")
-    );
-    let groups_toggle = ui::pane_toggle(
-        &s.review.panes.0,
-        panes_of,
-        ui::Side::Left,
-        "toggle-review-groups",
-        "Groups",
-        "Toggle groups",
-    );
-    let strip = shell::strip(s).child(groups_toggle);
-    let trigger = if m.candidates.is_empty() || branch(&m.loaded_head).is_none() || m.rx.is_some() {
-        ui::muted(format!("into {}", m.base_name()))
-    } else {
-        Button::new("review-base", format!("into {} ⌄", m.base))
-            .small()
-            .ghost()
-            .build()
-            .on_press(|s: &mut State, _: &mut Tx| s.review.menu = !s.review.menu)
-    };
-    strip
-        .child(trigger.key("review-into"))
-        .child(ui::muted(counts).key("review-counts").min_w(0.0).truncate())
-        .child(ui::spring().key("strip-spring"))
-        .child(diff::controls(s))
-        .child(progress(ratio))
-        .child(
-            ui::ui(format!("{reviewed} / {total} reviewed"))
-                .key("review-progress")
-                .shrink_by(0.0),
-        )
-        .child(ui::pane_toggle(
-            &s.review.panes.0,
-            panes_of,
-            ui::Side::Right,
-            "toggle-review-side",
-            "Threads",
-            "Toggle threads",
-        ))
+fn menu_row(key: String, label: String, chosen: bool) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .hover_fill(t::row_on())
+        .focusable(true)
+        .focus_ring(2.0, -2.0, t::accent())
+        .child(ui::ui(label).min_w(0.0).truncate())
+        .child(ui::spring())
+        .children(chosen.then(|| icon(&ui::ICON_TICK, 14.0).color(t::accent_text())))
 }
 
-fn progress(ratio: f32) -> El {
-    let filled = BAR_W * ratio.clamp(0.0, 1.0);
-    row()
-        .key("review-progress-bar")
-        .w(BAR_W)
-        // The count beside it says the same: first to go in a narrow window.
-        .min_w(0.0)
-        .shrink_by(1000.0)
-        .h(BAR_H)
-        .radius(t::RADIUS_KEY)
-        .clip_rounded(t::RADIUS_KEY)
-        .fill(t::line_card())
-        .child(
-            el().w(filled)
-                .h(BAR_H)
-                .radius(t::RADIUS_KEY)
-                .fill(t::accent()),
-        )
+/// A menu hanging from `anchor`, closed by a press outside it.
+fn menu(
+    root: El,
+    anchor: &str,
+    side: Side,
+    rows: impl Iterator<Item = El>,
+    close: fn(&mut State),
+) -> El {
+    let list = col().w_full().children(rows);
+    root.child(
+        el().key(format!("{anchor}-backdrop"))
+            .w_full()
+            .h_full()
+            .anchored_backdrop(anchor)
+            .on_press(move |s: &mut State, _: &mut Tx| close(s)),
+    )
+    .child(
+        ui::floating(format!("{anchor}-menu"))
+            .anchored_fit(anchor, side, Align::Start, 6.0)
+            .w(280.0)
+            .px(6.0)
+            .py(6.0)
+            .on_escape(move |s: &mut State, _: &mut Tx| close(s))
+            .child(ui::bar(list.scroll(Default::default()).max_h(320.0))),
+    )
+}
+
+pub fn strip(s: &State) -> El {
+    shell::strip(s).child(ui::pane_toggle(
+        &s.review.panes.0,
+        panes_of,
+        ui::Side::Right,
+        "toggle-review-side",
+        "Panel",
+        "Toggle the panel",
+    ))
 }
 
 // ------------------------------------------------------------------- body
@@ -1378,9 +1277,110 @@ pub fn body(s: &State) -> El {
         .h_full()
         .focusable(true)
         .on_key(review_key)
-        .child(left_rail(s))
-        .child(main_pane(s))
-        .child(right_rail(s))
+        .child(shell::page(s, "review-page", main_pane(s), send_box(s)))
+        .child(panel(s))
+}
+
+// ---------------------------------------------------------- the review box
+
+/// How far the review got, what it says, and where it goes.
+fn send_box(s: &State) -> Option<El> {
+    let m = &s.review;
+    let total = m.total_hunks();
+    if !m.loaded || total == 0 {
+        return None;
+    }
+    let reviewed = m.reviewed_hunks();
+    let progress = row()
+        .w_full()
+        .gap(12.0)
+        .items_center()
+        .child(progress(reviewed as f32 / total as f32))
+        .child(
+            ui::words(
+                format!("{reviewed} of {} reviewed", ui::count(total, "hunk")),
+                t::caption(),
+                t::text_soft(),
+            )
+            .key("review-progress")
+            .shrink_by(0.0),
+        );
+    let comments = m.discussion.threads.iter().filter(|t| t.pending).count();
+    let foot = row()
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(
+            row()
+                .shrink_by(0.0)
+                .gap(8.0)
+                .items_center()
+                .child(icon(&ui::ICON_CHAT, 15.0).color(t::idle()))
+                .child(ui::ui(ui::count(comments, "comment"))),
+        )
+        .children(notes_ui::notes_button(s))
+        .child(ui::spring())
+        .child(
+            row()
+                .key("review-target")
+                .h(t::BUTTON_H)
+                .shrink_by(0.0)
+                .px(9.0)
+                .gap(6.0)
+                .items_center()
+                .radius(t::RADIUS_CONTROL)
+                .fill(if m.target_menu {
+                    t::row_on()
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover_fill(t::row_on())
+                .focusable(true)
+                .focus_ring(2.0, -2.0, t::accent())
+                .child(ui::muted("to"))
+                .child(ui::ui(m.target.name(m)))
+                .child(icon(&ui::ICON_CHEVRON, 12.0).color(t::muted()))
+                .on_press(|s: &mut State, _: &mut Tx| s.review.target_menu = !s.review.target_menu),
+        )
+        .child(
+            Button::new("review-send", "Send")
+                .primary()
+                .unavailable("Not built yet")
+                .build(),
+        );
+    Some(
+        ui::dock_box("review-box").child(
+            col()
+                .w_full()
+                .pl(18.0)
+                .pr(12.0)
+                .pt(14.0)
+                .pb(10.0)
+                .gap(12.0)
+                .child(progress.pr(4.0))
+                .child(foot),
+        ),
+    )
+}
+
+fn progress(ratio: f32) -> El {
+    let ratio = ratio.clamp(0.0, 1.0);
+    let part = |grow: f32| {
+        el().h(BAR_H)
+            .flex_basis(0.0)
+            .grow(grow)
+            .radius(t::RADIUS_KEY)
+    };
+    row()
+        .key("review-progress-bar")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(BAR_H)
+        .radius(t::RADIUS_KEY)
+        .clip_rounded(t::RADIUS_KEY)
+        .fill(t::line_card())
+        .child(part(ratio).fill(t::accent()))
+        .child(part(1.0 - ratio))
 }
 
 fn set_document(m: &mut Model, f: usize, h: usize, rendered: bool) {
@@ -1389,7 +1389,7 @@ fn set_document(m: &mut Model, f: usize, h: usize, rendered: bool) {
     m.rows_version = m.rows_version.wrapping_add(1);
 }
 
-fn presentation(s: &State, item: &HunkItem, inert: bool) -> Option<El> {
+fn presentation(s: &State, item: &HunkItem) -> Option<El> {
     let m = &s.review;
     let &(f, h) = m.painted_at.get(&item.id)?;
     let file = &m.painted[f];
@@ -1398,7 +1398,7 @@ fn presentation(s: &State, item: &HunkItem, inert: bool) -> Option<El> {
             &s.pills,
             &format!("document-{}", item.index),
             file.hunks[h].rendering,
-            !inert,
+            true,
             move |s, on| set_document(&mut s.review, f, h, on),
         )
     })
@@ -1418,7 +1418,6 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             .and_then(|i| s.review.painted_at.get(&i.id))
         && s.review.painted[f].markdown()
     {
-        finalize_leaving(s, tx, false);
         let on = !s.review.painted[f].hunks[h].rendering;
         set_document(&mut s.review, f, h, on);
         return true;
@@ -1427,15 +1426,11 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     let command = command.to_string();
-    // A slide still running when anything else happens lands first: the
-    // press is never blocked or queued behind it, and the state it acts
-    // on is the settled one. A mark then starts the next slide at once.
-    finalize_leaving(s, tx, false);
     // A mark or a group change puts the reader on a new hunk: its header
     // takes the top of the viewport, the place the last one sat. `view.down`
     // and `view.up` only reveal the neighbouring hunk, scrolling just far
     // enough to show it. The mark arm places its own card (see
-    // `begin_mark`) and returns ahead of the shared placement below.
+    // `mark_reviewed`) and returns ahead of the shared placement below.
     let top = match command.as_str() {
         "review.next-group" => {
             s.review.move_group(1);
@@ -1475,9 +1470,8 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// `v` on the current hunk: marking it starts the slide (or the instant
-/// placement, below); unmarking it stays as it always was — the hunk
-/// reopens where the reader stands, header settled at the top.
+/// `v` on the current hunk. Unmarking reopens it where the reader stands,
+/// its header at the top.
 fn mark_pressed(s: &mut State, tx: &mut Tx) {
     let Some(id) = s.review.current_item().map(|item| item.id.clone()) else {
         return;
@@ -1486,142 +1480,30 @@ fn mark_pressed(s: &mut State, tx: &mut Tx) {
         s.review.toggle_current();
         scroll_current(s, tx, true);
     } else {
-        begin_mark(s, tx, id);
+        mark_reviewed(s, tx, id);
     }
 }
 
-/// Marks `id` reviewed and sets the slide in motion. The regroup happens
-/// now — rail row, counts and all — so nothing about the mark lingers
-/// while its card slides. What the slide is depends on where the card
-/// goes:
-///
-/// - It leaves the shown group (the usual `By::Kind` mark): its card
-///   stays mounted one extra row at its old place and height, sliding
-///   left and fading on fixed curves, while the next card keeps its
-///   place below it. No scroll in this commit: the snapshot holds the
-///   layout exactly, so nothing moves but the leaving card. When the
-///   slide lands (`finalize_leaving`), the row goes and the next header
-///   is placed at the top and rises.
-/// - It stays (by file, or a kind that wins over the reviewed state):
-///   there is no card to slide away — the reviewed stub stays to be
-///   read — so the mark folds it in place as before, settled, steps to
-///   the next hunk and places it at the top; that card rises.
-/// - Its whole group went with it (the last hunk of a kind): likewise
-///   settled placement of whatever group is now shown, rising.
-///
-/// Under Reduce Motion none of it slides or rises: the settled instant
-/// placement, exactly as before the slide existed. The slide's own
-/// landing also arrives at once under Reduce Motion through its
-/// animation completion, there being no travel left to run.
-fn begin_mark(s: &mut State, tx: &mut Tx, id: HunkId) {
-    let Some(group) = s.review.group() else {
+/// Marks `id` reviewed and puts the next hunk's header at the top, in the one
+/// frame: the reader's eyes are on these cards, so nothing travels. A card
+/// that leaves the shown group is replaced by the one after it; one that stays
+/// (by file, or a kind that wins over the reviewed state) folds, and the
+/// reader is stepped past it.
+fn mark_reviewed(s: &mut State, tx: &mut Tx, id: HunkId) {
+    let Some(group) = s.review.group().map(|g| g.key.clone()) else {
         return;
     };
-    let Some(pos) = group.items.iter().position(|item| item.id == id) else {
-        return;
-    };
-    let item = group.items[pos].clone();
-    let group_key = group.key.clone();
-    s.review.rise = None;
     s.review.toggle(id.clone());
     if let Some(key) = s.review.selected.clone() {
         s.review.expand(&key);
     }
-    let reduced = s.review.motion_reduced();
-    let shown_group = s.review.selected.as_ref() == Some(&group_key);
-    let stays = shown_group
-        && (s.review.by.stays_on_mark()
-            || s.review
-                .group()
-                .is_some_and(|g| g.items.iter().any(|i| i.id == id)));
-    if !reduced && shown_group && !stays {
-        s.review.mark_gen = s.review.mark_gen.wrapping_add(1);
-        let token = if s.review.mark_gen == 0 {
-            1
-        } else {
-            s.review.mark_gen
-        };
-        s.review.mark_gen = token;
-        s.review.leaving = Some(Leaving {
-            item,
-            pos,
-            group: group_key,
-            token,
-            due: tx.clock() + f64::from(t::motion::MARK_EXIT_S),
-        });
-        tx.wake_after_key(LEAVE_KEY, Duration::from_secs_f32(t::motion::MARK_EXIT_S));
-        return;
-    }
-    // The settled instant placement: a staying card steps the reader to
-    // the next hunk (as `toggle_current` always has), then the current
-    // header takes the top.
-    if stays
+    if s.review.selected.as_ref() == Some(&group)
         && let Some(group) = s.review.group()
         && let Some(pos) = group.items.iter().position(|item| item.id == id)
     {
         s.review.current = (pos + 1).min(group.items.len() - 1);
     }
-    let Some(current) = s
-        .review
-        .current_item()
-        .map(|item| (item.id.clone(), item.index))
-    else {
-        return;
-    };
-    tx.settle();
-    s.review.lay_to_current(&s.host);
-    tx.scroll_key_to(format!("hunk-{}", current.1), MAIN_PT);
-    if !reduced && current.0 != id {
-        place_rise(s, tx, current.0);
-    }
-}
-
-/// Holds `id`'s card at the rise's start pose for this frame; the flip to
-/// its place happens next frame (see `poll`).
-fn place_rise(s: &mut State, tx: &mut Tx, id: HunkId) {
-    s.review.rise = Some(Rise {
-        id,
-        going: false,
-        placed: tx.clock(),
-        due: 0.0,
-    });
-    tx.wake_after_key(RISE_KEY, Duration::ZERO);
-}
-
-/// Lands a running slide: its snapshot row goes and, when `rise` is set,
-/// the current card's header is placed at the top of the viewport and
-/// rises. The placement settles first, as it always has, so the header
-/// is exactly at the top in this frame however tall the leaving hunk
-/// was — the snapshot row's space pops with instant presence rather
-/// than gliding shut, and settling lands what fold might still be
-/// running elsewhere. Returns false when nothing was sliding.
-///
-/// With `rise` unset the caller is about to act (a rapid `v`, a
-/// navigation key, a selection change) and makes its own placement;
-/// the snapshot still goes now, so the press is never queued behind
-/// the slide.
-fn finalize_leaving(s: &mut State, tx: &mut Tx, rise: bool) -> bool {
-    let Some(leaving) = s.review.leaving.take() else {
-        return false;
-    };
-    s.review.rise = None;
-    s.review.rows_version = s.review.rows_version.wrapping_add(1);
-    s.review.estimates_version = s.review.estimates_version.wrapping_add(1);
-    tx.cancel_wake(LEAVE_KEY);
-    if rise
-        && let Some(current) = s
-            .review
-            .current_item()
-            .map(|item| (item.id.clone(), item.index))
-    {
-        tx.settle();
-        s.review.lay_to_current(&s.host);
-        tx.scroll_key_to(format!("hunk-{}", current.1), MAIN_PT);
-        if current.0 != leaving.item.id {
-            place_rise(s, tx, current.0);
-        }
-    }
-    true
+    scroll_current(s, tx, true);
 }
 
 fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
@@ -1630,29 +1512,12 @@ fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
         return;
     };
     let key = format!("hunk-{}", item.index);
+    // At once: the code under the reader's eyes is not to slide by.
+    tx.settle();
     if top {
-        // Put the current card's header at the top of the viewport, at
-        // once: a reveal would be computed against the heights of the
-        // commit that is leaving (the marked hunk still occupying its
-        // card's height), land mid-hunk, and keep following the row as
-        // its neighbours settle. Addressed to the card itself
-        // (`scroll_key_to`) so it lands whether or not the current card
-        // is mounted yet — the next hunk is usually below the window —
-        // and resolves from the layout this commit lays out, re-resolving
-        // against the settled heights once the rows it mounts are
-        // measured, at any window size or text scale. The commit settles
-        // first (`tx.settle()`): a leaving card's space closes on its
-        // fold spring over a span-dependent glide, and settling the
-        // tracks lands that space at its settled height in the same
-        // commit, so the header is at the top at once however tall the
-        // leaving hunk was, instead of sliding up as the space shuts.
-        // (The mark slide revisits this settle in `finalize_leaving` and
-        // `begin_mark`: its snapshot row pops with instant presence, so
-        // there is no glide left to land, and the settle there only
-        // lands the rise's start pose and any fold still running.) Where
-        // the whole group fits the viewport the offset clamps to 0 and
-        // every card simply shows.
-        tx.settle();
+        // Addressed to the card itself, so it lands whether or not that card
+        // is mounted yet. Where the whole group fits the
+        // viewport the offset clamps to 0 and every card simply shows.
         tx.scroll_key_to(key, MAIN_PT);
     } else {
         tx.scroll_into_view(key);
@@ -1671,76 +1536,99 @@ fn slug_of(key: &GroupKey) -> String {
     }
 }
 
-// -------------------------------------------------------------- left rail
+// ------------------------------------------------------------------ panel
 
-fn left_rail(s: &State) -> El {
+fn panel(s: &State) -> El {
+    let m = &s.review;
+    let cards = [facts::card(s, Some(base_row(s))), groups_card(s)];
+    let panel = ui::panel(
+        "review-panel",
+        m.panes.0.width(ui::Side::Right),
+        cards.into_iter().chain(notes_ui::comments_card(s)),
+    );
+    ui::side_slot(
+        &m.panes.0,
+        panes_of,
+        ui::Side::Right,
+        "review-side-slot",
+        "review-side-grip",
+        "Resize the panel",
+        panel,
+    )
+}
+
+/// The branch these are the changes since, which another can be picked for.
+fn base_row(s: &State) -> El {
+    let m = &s.review;
+    let fixed = m.candidates.is_empty() || branch(&m.loaded_head).is_none() || m.rx.is_some();
+    let name = ui::words(m.base_name().to_string(), t::ui(), t::text())
+        .min_w(0.0)
+        .truncate();
+    let counts = ui::words(ui::count(m.commits, "commit"), t::caption(), t::muted());
+    let row = facts::fact(
+        "review-into",
+        &ui::ICON_BRANCH,
+        row()
+            .gap(5.0)
+            .items_center()
+            .child(name)
+            .child(counts.shrink_by(0.0)),
+    );
+    if fixed {
+        return row;
+    }
+    row.child(
+        Button::new("review-base", "Change")
+            .medium()
+            .ghost()
+            .build()
+            .help("Compare with another branch")
+            .on_press(|s: &mut State, _: &mut Tx| s.review.menu = !s.review.menu),
+    )
+}
+
+/// The hunks by kind, file, commit or topic: which are shown, and how many
+/// there are of each.
+fn groups_card(s: &State) -> El {
     let m = &s.review;
     m.sync_rail();
     let (count, version) = {
         let cache = m.rail.borrow();
         (cache.rows.len(), cache.version)
     };
-    // The list's 10 pt inset rides inside the scroll viewport, so the
-    // viewport itself spans the rail edge to edge and its scroll bar
-    // hugs the pane's border instead of sitting inside the padding.
     let list = col()
         .key("review-group-rows")
         .w_full()
-        .px(10.0)
         .growth(GrowthSpec::default())
-        .virtual_rows::<State>(count, 32.0, rail_key, rail_row)
+        .virtual_rows::<State>(count, t::PANEL_ROW_H, rail_key, rail_row)
         .virtual_row_estimates(rail_estimate)
         .virtual_row_estimates_version(version)
         .virtual_rows_version(version)
         .virtual_overscan(0.5, 0.25);
-    let viewport = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(Default::default())
-        .child(list);
-    let mut rail = ui::rail("review-groups", m.panes.0.width(ui::Side::Left), true)
-        .py(12.0)
-        .child(el().w_full().px(10.0).child(kind_switcher(s)));
-    let mut content = ui::bar(viewport);
-    if m.by == By::Topic {
-        let status = col().w_full().px(16.0).py(10.0).gap(8.0);
-        let button = |label| {
-            Button::new("review-topics-run", label)
-                .small()
-                .build()
-                .on_press(|s: &mut State, _: &mut Tx| start_topics(s))
-        };
-        if m.topic_rx.is_some() || (m.topics_at.is_none() && m.topic_error.is_none()) {
-            content =
-                status
-                    .grow(1.0)
-                    .child(ui::words("Generating topics", t::caption(), t::muted()));
-        } else if let Some(error) = &m.topic_error {
-            content = status
-                .grow(1.0)
-                .child(
-                    ui::words(error.clone(), t::caption(), t::muted())
-                        .w_full()
-                        .wrap_anywhere(),
-                )
-                .child(button("Retry"));
-        } else if m.topics_at != Some(m.fingerprint) {
-            rail = rail.child(status.child(button("Regenerate")));
-        }
+    let card = ui::panel_card("review-groups").child(kind_switcher(s));
+    if m.by != By::Topic {
+        return card.child(list);
     }
-    let rail = rail
-        .child(content)
-        .child(el().w_full().px(10.0).child(hints(s)));
-    ui::side_slot(
-        &s.review.panes.0,
-        panes_of,
-        ui::Side::Left,
-        "review-groups-slot",
-        "review-groups-grip",
-        "Resize groups",
-        rail,
-    )
+    let status = col().w_full().px(10.0).py(8.0).gap(8.0);
+    let button = |label| {
+        Button::new("review-topics-run", label)
+            .medium()
+            .build()
+            .on_press(|s: &mut State, _: &mut Tx| start_topics(s))
+    };
+    if m.topic_rx.is_some() || (m.topics_at.is_none() && m.topic_error.is_none()) {
+        card.child(status.child(ui::muted("Generating topics")))
+    } else if let Some(error) = &m.topic_error {
+        card.child(
+            status
+                .child(ui::muted(error.clone()).w_full().wrap_anywhere())
+                .child(button("Retry")),
+        )
+    } else if m.topics_at != Some(m.fingerprint) {
+        card.child(status.child(button("Regenerate"))).child(list)
+    } else {
+        card.child(list)
+    }
 }
 
 /// The rail row `i`'s key, read from the flattened cache.
@@ -1748,7 +1636,7 @@ fn rail_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
     let m = &s.review;
     let cache = m.rail.borrow();
     match cache.rows.get(i) {
-        Some(RailRow::Group(gi, _)) => match m.groups.get(*gi) {
+        Some(RailRow::Group(gi)) => match m.groups.get(*gi) {
             Some(group) => format!("group-{}", slug_of(&group.key)).into(),
             None => Cow::Borrowed("group-?"),
         },
@@ -1769,15 +1657,14 @@ fn rail_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
 fn rail_estimate(s: &State, i: usize) -> f32 {
     let cache = s.review.rail.borrow();
     match cache.rows.get(i) {
-        Some(RailRow::Group(..) | RailRow::Folder { .. } | RailRow::File { .. }) => 34.0,
-        Some(RailRow::Hunk(..)) => 33.0,
+        Some(RailRow::Group(..) | RailRow::Folder { .. } | RailRow::File { .. }) => t::PANEL_ROW_H,
+        Some(RailRow::Hunk(..)) => t::PANEL_ROW_H,
         Some(RailRow::Detail { .. }) => 23.0,
         None => 32.0,
     }
 }
 
-/// Builds rail row `i` from the flattened cache; the 2 pt gap the plain
-/// column used to space rows with rides inside the row.
+/// Builds rail row `i` from the flattened cache.
 fn rail_row(s: &State, i: usize) -> El {
     let m = &s.review;
     let entry = {
@@ -1818,17 +1705,12 @@ fn rail_row(s: &State, i: usize) -> El {
                 m.selected.as_ref() == Some(&group.key),
             )
         }
-        RailRow::Group(gi, has_detail) => {
+        RailRow::Group(gi) => {
             let Some(group) = m.groups.get(gi) else {
                 return el().w_full().h(32.0);
             };
             let selected = m.selected.as_ref() == Some(&group.key);
-            let folded = m.collapsed.contains(&slug_of(&group.key));
-            // The chevron says whether this group's rows are actually
-            // showing under it: its hunks when it is the selected group,
-            // its detail lines whenever they were flattened in. A group
-            // that is neither shows neither, chevron right.
-            let showing = !folded && (selected || has_detail);
+            let showing = m.unfolded.contains(&slug_of(&group.key));
             group_row(group, &m.topics, selected, showing)
         }
         RailRow::Hunk(gi, pos, indent) => {
@@ -1836,19 +1718,18 @@ fn rail_row(s: &State, i: usize) -> El {
                 return el().w_full().h(32.0);
             };
             match group.items.get(pos) {
-                Some(item) => hunk_row(group.key.clone(), item, pos == m.current, indent),
+                Some(item) => {
+                    let current = pos == m.current && m.selected.as_ref() == Some(&group.key);
+                    hunk_row(group.key.clone(), item, current, indent)
+                }
                 None => return el().w_full().h(32.0),
             }
         }
     };
-    // No presence fade here either, for the same reason as the cards: the
-    // marked row leaves this list in the commit the next row takes the
-    // selection, and a fading exit would read as the old selection lingering.
-    // The row's space still folds on the fold spring, as the cards' does,
-    // so a group folding away (or a marked row leaving) closes smoothly
-    // instead of snapping the rows below up.
+    // No presence fade: a marked row leaves this list in the commit the next
+    // one takes the selection, and a fading exit would read as the old
+    // selection lingering. A group folding still closes on the fold spring.
     el().w_full()
-        .pb(2.0)
         .fold_glide(t::motion::FOLD)
         .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .child(inner)
@@ -1897,12 +1778,10 @@ fn kind_switcher(s: &State) -> El {
         BY.iter().position(|by| *by == m.by),
     )
     .fill()
-    .build(&s.pills, |s, i, tx| {
-        finalize_leaving(s, tx, false);
-        s.review.group_by(BY[i])
-    })
+    .build(&s.pills, |s, i, _tx| s.review.group_by(BY[i]))
     .mx(2.0)
-    .mb(10.0)
+    .mt(2.0)
+    .mb(6.0)
 }
 
 fn marker(kind: Kind) -> El {
@@ -1980,23 +1859,15 @@ fn group_row(group: &Group, topics: &[Topic], selected: bool, showing: bool) -> 
     let chevron = ui::disclosure(format!("group-{slug}-toggle"), showing)
         .focusable(true)
         .help(if showing { "Fold" } else { "Expand" })
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            // Showing, or selected-but-folded: flipping the fold flips
-            // what shows. Otherwise nothing of the group's is showing
-            // because it is not chosen, so the chevron chooses it (which
-            // also unfolds it) rather than folding a state already shut.
-            if showing || selected {
-                s.review.toggle_collapsed(toggle_key.clone());
-            } else {
-                finalize_leaving(s, tx, false);
-                s.review.select_group(toggle_key.clone());
-            }
+        .on_press(move |s: &mut State, _: &mut Tx| {
+            s.review.toggle_unfolded(toggle_key.clone());
         });
     row()
         .key(format!("group-{slug}"))
         .w_full()
         .px(10.0)
-        .py(7.0)
+        .min_h(t::PANEL_ROW_H)
+        .py(5.0)
         .gap(8.0)
         .items_center()
         .radius(t::RADIUS_ROW)
@@ -2007,13 +1878,10 @@ fn group_row(group: &Group, topics: &[Topic], selected: bool, showing: bool) -> 
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            finalize_leaving(s, tx, false);
-            s.review.select_group(key.clone())
-        })
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(key.clone()))
         .child(chevron)
         .child(label)
-        .child(ui::words(group.items.len().to_string(), t::caption(), t::key_text()).shrink_by(0.0))
+        .child(ui::words(group.items.len().to_string(), t::caption(), t::muted()).shrink_by(0.0))
 }
 
 /// A File-view folder heading: chevron, the (compacted) folder name and
@@ -2043,14 +1911,15 @@ fn tree_folder_row(
         } else {
             format!("{done}/{total}")
         };
-        ui::words(text, t::caption(), t::key_text()).shrink_by(0.0)
+        ui::words(text, t::caption(), t::muted()).shrink_by(0.0)
     };
     row()
         .key(format!("tree-folder-{id}"))
         .w_full()
         .pl(10.0 + depth as f32 * t::TREE_INDENT)
         .pr(10.0)
-        .py(7.0)
+        .min_h(t::PANEL_ROW_H)
+        .py(5.0)
         .gap(8.0)
         .items_center()
         .radius(t::RADIUS_ROW)
@@ -2088,7 +1957,7 @@ fn tree_file_row(
     let trailing = if total > 0 && done == total {
         marker(Kind::Reviewed)
     } else {
-        ui::words(total.to_string(), t::caption(), t::key_text()).shrink_by(0.0)
+        ui::words(total.to_string(), t::caption(), t::muted()).shrink_by(0.0)
     };
     row()
         .key(format!("group-file-{path}"))
@@ -2097,7 +1966,8 @@ fn tree_file_row(
         // with the folder names at this depth.
         .pl(10.0 + depth as f32 * t::TREE_INDENT + 26.0)
         .pr(10.0)
-        .py(7.0)
+        .min_h(t::PANEL_ROW_H)
+        .py(5.0)
         .gap(8.0)
         .items_center()
         .radius(t::RADIUS_ROW)
@@ -2108,12 +1978,9 @@ fn tree_file_row(
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            finalize_leaving(s, tx, false);
-            s.review.select_group(key.clone())
-        })
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(key.clone()))
         .child(
-            ui::words(name.to_string(), t::mono_small(), t::text())
+            ui::words(name.to_string(), t::ui(), t::text())
                 .min_w(0.0)
                 .truncate()
                 .help(path.to_string()),
@@ -2122,78 +1989,41 @@ fn tree_file_row(
         .child(trailing)
 }
 
+/// One hunk, named by its file and line, or by its line alone under a
+/// heading that already names the file.
 fn hunk_row(group: GroupKey, item: &HunkItem, current: bool, indent: f32) -> El {
-    let path_color = if current {
-        t::selected_text()
-    } else {
-        t::text()
+    let label = match (&group, item.line_start) {
+        (_, 0) => ui::name_and_dir(&item.path, current),
+        (GroupKey::File(_), line) => {
+            let ink = if current { t::text_strong() } else { t::text() };
+            ui::words(format!("Line {line}"), t::ui(), ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+        }
+        (_, line) => ui::name_and_dir(&format!("{}:{line}", item.path), current),
     };
-    // The file name and line are what tell two rows apart, so a narrow rail
-    // cuts the directory first: `desktop/src/scr… review.rs :12`.
-    let (dir, name) = match item.path.rfind('/') {
-        Some(i) => item.path.split_at(i + 1),
-        None => ("", item.path.as_str()),
-    };
-    let mut label = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .help(item.path.clone())
-        .items_center()
-        .child(
-            ui::words(dir.to_string(), t::mono_small(), t::muted())
-                .shrink_by(60000.0)
-                .truncate(),
-        )
-        .child(ui::words(name.to_string(), t::mono_small(), path_color).truncate());
-    if item.line_start > 0 {
-        label = label.child(
-            ui::words(format!(":{}", item.line_start), t::mono_small(), t::muted()).shrink_by(0.0),
-        );
-    }
-    let stat_color = if current {
-        t::selected_text()
-    } else {
-        t::key_text()
-    };
-    let mut stats = row().gap(4.0).items_center().shrink_by(0.0);
-    if item.added > 0 {
-        stats = stats.child(ui::words(
-            format!("+{}", item.added),
-            t::caption(),
-            stat_color,
-        ));
-    }
-    if item.removed > 0 {
-        stats = stats.child(ui::words(
-            format!("−{}", item.removed),
-            t::caption(),
-            stat_color,
-        ));
-    }
+    let stats = crate::screens::changes::card::stats(item.added, item.removed, 0);
     let id = item.id.clone();
     row()
         .key(format!("hunk-row-{}", item.index))
         // Marking it reviewed moves the row to the Reviewed group.
-        .matched(format!("hunk-row-{}", item.index))
-        .matched_motion(t::motion::MOVE)
         .w_full()
         .pl(indent)
         .pr(10.0)
-        .py(7.0)
+        .min_h(t::PANEL_ROW_H)
+        .py(5.0)
         .gap(8.0)
         .items_center()
         .radius(t::RADIUS_ROW)
         .fill(if current {
-            t::selected()
+            t::row_on()
         } else {
             rune::Color::TRANSPARENT
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            finalize_leaving(s, tx, false);
-            s.review.select_item(group.clone(), &id)
-        })
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_item(group.clone(), &id))
         .child(label)
         .child(stats)
 }
@@ -2207,37 +2037,6 @@ fn detail_line(text: String) -> El {
     )
 }
 
-fn hints(s: &State) -> El {
-    let cap = |command| crate::keys::cap(s, "review", command);
-    col()
-        .w_full()
-        .gap(6.0)
-        .px(10.0)
-        .pt(8.0)
-        .pb(8.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t::line())
-        .child(hint_row(
-            "Next / previous group",
-            &[cap("review.next-group"), cap("review.prev-group")],
-        ))
-        .child(hint_row("Mark hunk reviewed", &[cap("review.mark")]))
-        .child(hint_row("Comment", &[cap("review.comment")]))
-        .child(hint_row("AI notes", &[cap("review.notes")]))
-}
-
-fn hint_row(label: &str, keys: &[String]) -> El {
-    let mut r = row()
-        .w_full()
-        .gap(4.0)
-        .items_center()
-        .child(ui::words(label, t::caption(), t::muted()))
-        .child(ui::spring());
-    for key in keys.iter().filter(|k| !k.is_empty()) {
-        r = r.child(ui::kbd(key));
-    }
-    r
-}
-
 // -------------------------------------------------------------- main pane
 
 /// The cards viewport scrolled: the current hunk follows, so `v`, `c`,
@@ -2246,20 +2045,13 @@ fn hint_row(label: &str, keys: &[String]) -> El {
 ///
 /// Only a hand scroll moves the selection — wheel and trackpad input
 /// (`Direct`) and its coasting (`Momentum`). A `Programmatic` move is a
-/// placement the keyboard asked for (`scroll_current`'s top placements
-/// and reveals, the mark slide's landing in `finalize_leaving`): it
-/// glides to the selection those keys already set, and following it
-/// mid-glide would flip the selection to whatever card the glide is
-/// passing through. The landing agrees for a top placement, and for a
-/// reveal the keyboard's hunk stays current even though it lands at
-/// the viewport's edge — the next hand scroll takes over from there.
+/// placement the keyboard asked for (`scroll_current`): it goes to the
+/// selection those keys already set. The landing agrees for a top
+/// placement, and for a reveal the keyboard's hunk stays current even
+/// though it lands at the viewport's edge — the next hand scroll takes
+/// over from there.
 /// `None` (first layout, a resize) and `EdgeReturn` (rubber-band
 /// settling back into range) likewise leave the selection alone.
-///
-/// While a marked card's leaving snapshot is mounted the rows are
-/// shifted by one and the scroll itself is held by the slide, so
-/// following is ignored outright; the landing placement that removes
-/// the snapshot is programmatic and settles the selection itself.
 ///
 /// Commits only when the in-view card actually changes: a frame the
 /// probe stays inside the current card changes nothing the view reads
@@ -2274,10 +2066,6 @@ fn cards_scrolled(s: &mut State, pos: ScrollPos, tx: &mut Tx) {
         return;
     }
     let m = &mut s.review;
-    if m.leaving_here().is_some() {
-        tx.live_only();
-        return;
-    }
     let Some(candidate) = m.in_view_pos(pos.offset[1]) else {
         tx.live_only();
         return;
@@ -2317,11 +2105,12 @@ fn main_pane(s: &State) -> El {
                 m.reflow(&s.host);
             }
         })
-        .grow(1.0)
-        .min_w(0.0)
+        .w_full()
         .h_full()
-        .px(20.0)
-        .py(MAIN_PT);
+        .pl(t::PAGE_PL)
+        .pr(t::PAGE_PR)
+        .pt(MAIN_PT)
+        .pb(t::PAGE_PB);
     // Only laying cards out can leave some behind: with none shown, asking
     // for frames would never end.
     m.pending.set(false);
@@ -2341,9 +2130,7 @@ fn main_pane(s: &State) -> El {
             }));
     } else if let Some(group) = m.group() {
         m.lay_shown(&s.host);
-        // One extra row while a marked card slides away: the snapshot
-        // holds its old place (see `card_row`).
-        let count = group.items.len() + usize::from(m.leaving_here().is_some());
+        let count = group.items.len();
         let version = m.heights_version();
         let rows_version = m.rows_version;
         // One virtual row per item of the current group: only the cards near
@@ -2368,114 +2155,27 @@ fn main_pane(s: &State) -> El {
 }
 
 /// Row `i` of the cards column is the current group's `i`-th hunk, keyed as
-/// `scroll_current` already addressed it — plus, while a marked card is
-/// sliding away, that card's snapshot one row at its old position, every
-/// row after it shifted one place down. The keys per position are exactly
-/// what they were before the mark, so every mounted row keeps its node
-/// (and its slide wrapper keeps its track) across the regroup.
+/// `scroll_current` addresses it.
 fn card_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
-    match row_item(&s.review, i) {
+    match s.review.group().and_then(|g| g.items.get(i)) {
         Some(item) => format!("hunk-{}", item.index).into(),
         None => Cow::Borrowed("hunk-?"),
     }
 }
 
-/// The hunk row `i` draws: the leaving snapshot at its old position,
-/// else the shown group's item at `i` (shifted past the snapshot).
-fn row_item(m: &Model, i: usize) -> Option<&HunkItem> {
-    if let Some(leaving) = m.leaving_here() {
-        if i == leaving.pos {
-            return Some(&leaving.item);
-        }
-        let j = if i > leaving.pos { i - 1 } else { i };
-        return m.group()?.items.get(j);
-    }
-    m.group()?.items.get(i)
-}
-
-/// Wraps a card in the element that carries its slide and rise: present
-/// on every card at identity, so a mark or a placement only changes this
-/// element's offset and opacity on the same node, and the change travels
-/// on the motions set here. The leaving card's travel carries the
-/// completion token that lands it (see `begin_mark`). Full width, or
-/// the wrapper would size to the widest line and carry the card's head
-/// (and its Reviewed button) off the pane's right edge.
-fn card_wrapper(m: &Model, item: &HunkItem, leaving_token: Option<u64>, inner: El) -> El {
-    if let Some(token) = leaving_token {
-        return el()
-            .w_full()
-            .offset(t::motion::MARK_EXIT_X, 0.0)
-            .offset_motion(t::motion::MARK_EXIT.completion(token))
-            .opacity(0.0)
-            .opacity_motion(t::motion::MARK_EXIT_OPACITY)
-            .on_anim_complete(
-                move |s: &mut State, token: u64, _finished: bool, tx: &mut Tx| {
-                    if s.review.leaving.as_ref().is_some_and(|l| l.token == token) {
-                        finalize_leaving(s, tx, true);
-                    }
-                },
-            )
-            .child(inner);
-    }
-    match &m.rise {
-        Some(rise) if !rise.going && rise.id == item.id => el()
-            .w_full()
-            .offset(0.0, t::motion::MARK_RISE_Y)
-            .offset_motion(Anim::INSTANT)
-            .opacity(t::motion::MARK_RISE_OPACITY_FROM)
-            .opacity_motion(Anim::INSTANT)
-            .child(inner),
-        _ => el()
-            .w_full()
-            .offset(0.0, 0.0)
-            .offset_motion(t::motion::MARK_RISE)
-            .opacity(1.0)
-            .opacity_motion(t::motion::MARK_RISE_OPACITY)
-            .child(inner),
-    }
-}
-
 /// Row `i`: that hunk's card, with the gap to the next card in its padding.
+/// It comes, goes and folds at once.
 fn card_row(s: &State, i: usize) -> El {
     let m = &s.review;
     let mark = crate::keys::cap(s, "review", "review.mark");
-    // The leaving snapshot: the marked card as it was drawn the frame
-    // before the mark (unreviewed, inert), one extra row at its old
-    // place and height, sliding away inside `card_wrapper`. No
-    // `fold_glide` here: when the slide lands the row's space pops with
-    // instant presence, in the same commit that places the next header
-    // at the top, so no card ever draws over another's lines.
-    if let Some(leaving) = m.leaving_here()
-        && i == leaving.pos
-    {
-        let inner = hunk_card(s, &leaving.item, &mark, false, true);
-        return el()
-            .w_full()
-            .pb(12.0)
-            .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
-            .child(card_wrapper(m, &leaving.item, Some(leaving.token), inner));
-    }
-    let Some(item) = row_item(m, i) else {
+    let Some(item) = m.group().and_then(|g| g.items.get(i)) else {
         return el().w_full();
     };
-    // Presence is instant and the row folds on the fold spring. Marking a
-    // hunk regroups it out of this list; where it leaves, its snapshot
-    // row above keeps this row's place until the slide lands, and where
-    // it stays (by file, or a kind group) its body folds on the same
-    // spring, ink clipped inside it. Rune's default exit/enter crossfade
-    // would paint both cards' lines in the one place for a few frames,
-    // and its growth-stack closing pace would hold a leaving row's
-    // space, empty, for over a second; instant presence leaves no ghost.
-    // A placement lands the tracks at their settled heights (see
-    // `scroll_current` and `finalize_leaving`), so the next card is at
-    // the top at once.
     let reviewed = m.reviewed.contains(&item.id);
-    let inner = hunk_card(s, item, &mark, reviewed, false);
     el().w_full()
-        .pb(12.0)
-        .fold_glide(t::motion::FOLD)
+        .pb(t::CARD_GAP)
         .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
-        .child(card_wrapper(m, item, None, inner))
+        .child(hunk_card(s, item, &mark, reviewed))
 }
 
 /// What row `i` will measure, before it mounts ([`Model::card_height`]).
@@ -2483,26 +2183,17 @@ fn card_row(s: &State, i: usize) -> El {
 /// for the scrollbar and for jumps to land near the card.
 fn card_estimate(s: &State, i: usize) -> f32 {
     let m = &s.review;
-    // The snapshot measures unreviewed, at the height it held its place
-    // by the frame before the mark.
-    if let Some(leaving) = m.leaving_here()
-        && i == leaving.pos
-    {
-        return m.height_of(&leaving.item, false);
-    }
-    match row_item(m, i) {
+    match m.group().and_then(|g| g.items.get(i)) {
         Some(item) => m.card_height(item),
         None => 180.0,
     }
 }
 
-/// A hunk's card drawn in the given reviewed state. The leaving
-/// snapshot passes `reviewed = false, inert = true`: it is the card as
-/// it was drawn before the mark, sliding away, and nothing on it acts.
-fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool, inert: bool) -> El {
+/// A hunk's card drawn in the given reviewed state.
+fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
     let (m, theme) = (&s.review, &s.host.theme);
     if item.kind == Kind::Moved {
-        return moved_card(s, item, reviewed, mark, inert);
+        return moved_card(s, item, reviewed, mark);
     }
     // One shrinking row for the path and its range, the rail's hunk row
     // flattened the same way: the directory truncates first, then the
@@ -2520,6 +2211,7 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool, inert: bool
     if let Some(text) = range_text(item) {
         label = label.child(ui::muted(text).truncate().shrink_by(1000.0).ml(10.0));
     }
+    let open = m.open(item, reviewed);
     let card = ui::card(format!("hunk-{}", item.index)).child(
         // The head sticks while its card scrolls through the viewport: a
         // card taller than the pane keeps its path, range, tag and
@@ -2529,26 +2221,43 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool, inert: bool
         // lines pass under it, not through it.
         ui::card_head()
             .sticky_top(0.0)
+            .child(fold_chevron(item, open))
             .child(label)
-            .child(ui::tag(item.kind.tag(), tone(item.kind)))
+            .children(
+                (item.kind != Kind::Unreviewed).then(|| ui::tag(item.kind.tag(), tone(item.kind))),
+            )
             .child(ui::spring())
-            .children(presentation(s, item, inert))
-            .child(reviewed_button(item, reviewed, mark, inert)),
+            .children(presentation(s, item))
+            .child(stats(item.added, item.removed, 0))
+            .child(reviewed_button(item, reviewed, mark)),
     );
-    // The lines fold away rather than vanish, so the card shrinks to its
-    // head where the eye already is.
+    if !open {
+        return card;
+    }
     card.child(
         col()
             .key(format!("hunk-{}-body", item.index))
             .w_full()
-            .animated_height_auto(!reviewed || m.peek(item), t::motion::FOLD)
-            .children(painted_lines(m, item, theme, inert)),
+            .pb(t::CARD_PB)
+            .children(m.band(item).map(diff::band))
+            .children(painted_lines(m, item, theme)),
     )
 }
 
-fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str, inert: bool) -> El {
+fn fold_chevron(item: &HunkItem, open: bool) -> El {
+    let id = item.id.clone();
+    ui::disclosure(format!("hunk-{}-fold", item.index), open)
+        .focusable(true)
+        .help(if open { "Fold" } else { "Expand" })
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.settle();
+            s.review.toggle_card(&id);
+        })
+}
+
+fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str) -> El {
     let (m, theme) = (&s.review, &s.host.theme);
-    let expanded = m.shown.contains(&item.id) && (!reviewed || m.peek(item));
+    let expanded = m.shown.contains(&item.id) && m.open(item, reviewed);
     let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
     // The hunk card's flattened row, with the detail and the line count as
@@ -2572,30 +2281,22 @@ fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str, inert: boo
     label = label.child(ui::muted(lines_text).truncate().shrink_by(1000.0).ml(10.0));
     // Stuck like a hunk card's head, and filled like it so the lines
     // scrolling under it stay covered.
-    let head = row()
-        .w_full()
-        .fill(t::card_head())
+    let head = ui::card_head()
         .sticky_top(0.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(10.0)
-        .items_center()
         .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
         .child(label)
         .child(ui::spring())
-        .children(presentation(s, item, inert))
+        .children(presentation(s, item))
         .child(
             Button::new(
                 format!("hunk-{}-show", item.index),
                 if expanded { "Hide" } else { "Show" },
             )
-            .small()
+            .medium()
+            .ghost()
             .build()
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                // Inert on a leaving snapshot, like its Reviewed button.
-                if s.review.leaving.as_ref().is_some_and(|l| l.item.id == id) {
-                    return;
-                }
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.settle();
                 if !s.review.shown.remove(&id) {
                     s.review.shown.insert(id.clone());
                 }
@@ -2603,43 +2304,37 @@ fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str, inert: boo
                 s.review.estimates_version = s.review.estimates_version.wrapping_add(1);
             }),
         )
-        .child(reviewed_button(item, reviewed, mark, inert));
-    // The lines fold like a hunk card's body rather than appearing: the body
-    // is always in the tree, keyed, and its height animates.
-    ui::card(format!("hunk-{}", item.index)).child(head).child(
+        .child(reviewed_button(item, reviewed, mark));
+    let card = ui::card(format!("hunk-{}", item.index)).child(head);
+    if !expanded {
+        return card;
+    }
+    card.child(
         col()
             .key(format!("hunk-{}-body", item.index))
             .w_full()
-            .animated_height_auto(expanded, t::motion::FOLD)
-            .children(painted_lines(m, item, theme, inert)),
+            .pb(t::CARD_PB)
+            .children(painted_lines(m, item, theme)),
     )
 }
 
-fn reviewed_button(item: &HunkItem, reviewed: bool, mark: &str, inert: bool) -> El {
+fn reviewed_button(item: &HunkItem, reviewed: bool, mark: &str) -> El {
     let id = item.id.clone();
-    let mut button = Button::new(format!("hunk-{}-reviewed", item.index), "Reviewed").small();
+    let mut button = Button::new(format!("hunk-{}-reviewed", item.index), "Reviewed").medium();
     if !mark.is_empty() {
         button = button.keys(mark);
     }
-    let button = if reviewed { button.primary() } else { button };
-    let button = button.build();
-    if inert {
-        // The leaving snapshot: drawn as it was, acted on by nothing.
-        return button.focusable(false);
-    }
-    button.on_press(move |s: &mut State, tx: &mut Tx| {
-        // The same slide as `v`, from the card itself. A slide already
-        // running lands first (this card's own snapshot is inert, so
-        // that branch is only a guard); unmarking stays as it was.
-        if s.review.leaving.as_ref().is_some_and(|l| l.item.id == id) {
-            finalize_leaving(s, tx, true);
-            return;
-        }
-        finalize_leaving(s, tx, false);
+    let button = if reviewed {
+        button.ghost().icon(&ui::ICON_TICK, t::accent())
+    } else {
+        button
+    };
+    button.build().on_press(move |s: &mut State, tx: &mut Tx| {
         if s.review.reviewed.contains(&id) {
+            tx.settle();
             s.review.toggle(id.clone());
         } else {
-            begin_mark(s, tx, id.clone());
+            mark_reviewed(s, tx, id.clone());
         }
     })
 }
@@ -2653,93 +2348,6 @@ fn range_text(item: &HunkItem) -> Option<String> {
     } else {
         Some(format!("lines {}–{}", item.line_start, item.line_end))
     }
-}
-
-// -------------------------------------------------------------- right rail
-
-fn right_rail(s: &State) -> El {
-    let m = &s.review;
-    let mut rail = ui::rail("review-side", m.panes.0.width(ui::Side::Right), false)
-        .px(16.0)
-        .py(14.0);
-    rail = rail.child(notes_ui::rail(s));
-    rail = rail.child(row().w_full().pb(8.0).child(ui::section("Send to")));
-    let mut options = col().w_full().gap(6.0);
-    options = options
-        .child(option_card(m.target, Target::Claude, "Claude", "its desk"))
-        .child(option_card(
-            m.target,
-            Target::GitHub,
-            "GitHub",
-            "pull request",
-        ))
-        .child(option_card(
-            m.target,
-            Target::Merge,
-            &format!(
-                "Merge into {}",
-                m.base_name()
-                    .strip_prefix("origin/")
-                    .unwrap_or(m.base_name())
-            ),
-            "undoable",
-        ));
-    rail = rail.child(options);
-    let send_label = format!(
-        "Send {}",
-        ui::count(
-            m.discussion.threads.iter().filter(|t| t.pending).count(),
-            "comment"
-        )
-    );
-    let rail = rail.child(
-        row().w_full().pt(10.0).child(
-            Button::new("review-send", send_label)
-                .primary()
-                .unavailable("Not built yet")
-                .build()
-                .w_full()
-                .h(32.0),
-        ),
-    );
-    ui::side_slot(
-        &s.review.panes.0,
-        panes_of,
-        ui::Side::Right,
-        "review-side-slot",
-        "review-side-grip",
-        "Resize threads",
-        rail,
-    )
-}
-
-fn option_card(chosen: Target, target: Target, title: &str, subtitle: &str) -> El {
-    let on = chosen == target;
-    row()
-        .key(format!("send-to-{}", target.slug()))
-        .w_full()
-        .px(10.0)
-        .py(9.0)
-        .gap(9.0)
-        .items_center()
-        .radius(t::RADIUS_CONTROL)
-        .fill(if on {
-            t::accent_well()
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .border(1.0, if on { t::accent_line() } else { t::line_card() })
-        .hover_fill(if on { t::accent_well() } else { t::row_on() })
-        .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.target = target)
-        .child(if on {
-            ui::dot(t::accent(), 14.0)
-        } else {
-            ui::ring(t::line_control(), 14.0)
-        })
-        .child(ui::ui(title).min_w(0.).truncate())
-        .child(ui::spring())
-        .child(ui::words(subtitle, t::caption(), t::muted()))
 }
 
 #[cfg(test)]
@@ -2787,25 +2395,25 @@ mod tests {
 
     #[test]
     fn in_view_hands_over_when_only_a_headful_remains() {
-        // No painted lines, so each card measures its head plus the
-        // 12 pt gap: 52 pt a row, tops at 0, 52, 104 in prefix points.
-        // The probe sits a head (40) below the offset, less the pane's
-        // 16 pt top padding, so it crosses into row 1 at offset 28 —
-        // exactly when row 0 has a headful left above the fold.
+        // No painted lines, so each card measures its head, its foot and the
+        // gap: 60 pt a row, tops at 0, 60, 120 in prefix points. The probe
+        // sits a head (40) below the offset, less the pane's 2 pt top
+        // padding, so it crosses into row 1 at offset 22 — exactly when row
+        // 0 has a headful left above the fold.
         let m = model(vec![item(0, 0), item(1, 0), item(2, 0)]);
         assert_eq!(m.in_view_pos(0.0), Some(0));
-        assert_eq!(m.in_view_pos(27.0), Some(0));
-        assert_eq!(m.in_view_pos(28.0), Some(1));
-        assert_eq!(m.in_view_pos(80.0), Some(2));
+        assert_eq!(m.in_view_pos(21.0), Some(0));
+        assert_eq!(m.in_view_pos(22.0), Some(1));
+        assert_eq!(m.in_view_pos(82.0), Some(2));
     }
 
     #[test]
     fn in_view_stays_inside_a_tall_card_and_clamps_at_the_bottom() {
-        // A 10-line card measures 40 + 10*22 + 12 = 272 pt.
+        // A 10-line card measures 40 + 10*21 + 8 + 12 = 270 pt.
         let m = model(vec![item(0, 10), item(1, 0)]);
         assert_eq!(m.in_view_pos(0.0), Some(0));
-        assert_eq!(m.in_view_pos(247.0), Some(0));
-        assert_eq!(m.in_view_pos(248.0), Some(1));
+        assert_eq!(m.in_view_pos(231.0), Some(0));
+        assert_eq!(m.in_view_pos(232.0), Some(1));
         assert_eq!(m.in_view_pos(999_999.0), Some(1));
         assert_eq!(m.in_view_pos(-50.0), Some(0));
     }

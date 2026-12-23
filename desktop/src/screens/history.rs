@@ -22,7 +22,7 @@ use rune::{
 
 use crate::diff;
 use crate::notice::run;
-use crate::screens::changes::{Cards, file_card};
+use crate::screens::changes::card::{self, Cards};
 use crate::shell;
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -31,7 +31,7 @@ use crate::ui::{self, Button, Tone};
 // ------------------------------------------------------------------- the row
 
 /// The fixed height of one commit row.
-const ROW_H: f32 = 28.0;
+const ROW_H: f32 = 34.0;
 
 /// Lane geometry, copied from `gui/src/graph.rs` / the Rune spike.
 const LANE_W: f32 = 14.0;
@@ -44,25 +44,13 @@ const OVERSHOOT: f32 = 0.5;
 // ----------------------------------------------------------------- the strip
 
 pub fn strip(s: &State) -> El {
-    let strip = shell::strip(s);
-    let loaded = s.commits.commits().len();
-    let strip = strip.child(ui::muted(if loaded == 0 && !s.answered("commits") {
-        "loading".to_string()
-    } else {
-        ui::count(loaded, "commit")
-    }));
-    let strip = strip.child(ui::spring());
-    let strip = match &s.history.open {
-        Some(_) => strip.child(diff::controls(s)),
-        None => strip,
-    };
-    strip.child(ui::pane_toggle(
+    shell::strip(s).child(ui::pane_toggle(
         &s.history.panes,
         panes_of,
         ui::Side::Right,
         "toggle-commit-detail",
-        "Commit detail",
-        "Toggle commit detail",
+        "Panel",
+        "Toggle the panel",
     ))
 }
 
@@ -90,8 +78,6 @@ pub struct Model {
     open: Option<Open>,
     rows: usize,
     focus_pending: bool,
-    /// The detail rail's Files section folded away to its heading.
-    files_collapsed: bool,
     /// The commit-detail rail on the right; the commit list is the main
     /// pane, so there is no left pane to toggle.
     panes: ui::SidePanes,
@@ -109,14 +95,9 @@ impl Default for Model {
             open: None,
             rows: 30,
             focus_pending: true,
-            files_collapsed: false,
             panes: ui::SidePanes::new(
                 None,
-                Some(ui::side_pane(
-                    t::HISTORY_RAIL_RIGHT_W,
-                    t::HISTORY_RAIL_RIGHT_MIN_W,
-                    t::HISTORY_RAIL_RIGHT_MAX_W,
-                )),
+                Some(ui::side_pane(t::PANEL_W, t::PANEL_MIN_W, t::PANEL_MAX_W)),
             ),
         }
     }
@@ -164,14 +145,24 @@ struct Open {
     width: f32,
 }
 
-/// How [`file_card`] finds the open file.
+/// How the card finds the open file.
 const OPEN: Cards = Cards {
     key: "history",
     get: |s, _| s.history.open.as_ref()?.painted.as_ref(),
     get_mut: |s, _| s.history.open.as_mut()?.painted.as_mut(),
+    over: |s, i, h| match (OPEN.get)(s, i).and_then(|file| file.hunks.get(h)) {
+        Some(hunk) => diff::band(&hunk.band),
+        None => el(),
+    },
+    wash: |_, _, _| None,
 };
 
 impl Model {
+    /// A file's diff stands where the commits were.
+    pub fn shows_file(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Lays the open file out again, for a layout or a wrap that changed.
     pub fn reflow(&mut self, host: &gitten_core::host::Host) {
         if let Some(open) = &mut self.open
@@ -368,10 +359,10 @@ pub fn body(s: &State) -> El {
         .h_full()
         .fill(t::bg())
         .child(match &s.history.open {
-            Some(open) => file_pane(s, open),
-            None => commit_list(s),
+            Some(open) => shell::page(s, "history-file-page", file_pane(s, open), None),
+            None => shell::page(s, "history-page", commit_list(s), None),
         })
-        .child(detail_rail(s))
+        .child(panel(s))
 }
 
 // -------------------------------------------------------------- open file
@@ -415,7 +406,19 @@ fn file_pane(s: &State, open: &Open) -> El {
         .child(step("history-next-file", "Next", 1));
     let card = match &open.painted {
         Some(file) if file.hunks.is_empty() => ui::muted(format!("{} · no text", open.path)),
-        Some(file) => file_card(s, 0, file, OPEN, None),
+        Some(file) => {
+            let stats = card::stats(file.adds, file.dels, file.moved);
+            ui::card("history-file-0")
+                .child(
+                    ui::card_head()
+                        .sticky_top(0.0)
+                        .child(ui::path(&file.path))
+                        .child(ui::spring())
+                        .children(card::document(s, 0, file, OPEN))
+                        .child(stats),
+                )
+                .child(card::rows(s, 0, file, card::bands(file), OPEN))
+        }
         None => ui::muted("loading").enter_delay(t::motion::LOADING_DELAY),
     };
     let pane = col()
@@ -424,8 +427,9 @@ fn file_pane(s: &State, open: &Open) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(20.0)
-        .pb(16.0)
+        .pl(t::PAGE_PL)
+        .pr(t::PAGE_PR)
+        .pb(24.0)
         .child(card)
         .scroll(ScrollSpec::default());
     col()
@@ -450,7 +454,14 @@ fn file_pane(s: &State, open: &Open) -> El {
                 s.history.reflow(&s.host);
             }
         })
-        .child(el().w_full().px(20.0).py(12.0).child(bar))
+        .child(
+            el().w_full()
+                .pl(t::PAGE_PL)
+                .pr(t::PAGE_PR)
+                .pt(t::PAGE_PT)
+                .pb(12.0)
+                .child(bar),
+        )
         .child(ui::bar(pane))
 }
 
@@ -473,7 +484,8 @@ fn commit_list(s: &State) -> El {
     let list = col()
         .key("history-rows")
         .w_full()
-        .px(6.0)
+        .pl(10.0)
+        .pr(8.0)
         .growth(GrowthSpec::default())
         .virtual_rows_key_with::<State>(
             count,
@@ -543,8 +555,9 @@ fn commit_row(s: &State, shown: usize) -> El {
         .key(format!("history-row-{}", c.short))
         .w_full()
         .h(ROW_H)
-        .px(8.0)
-        .gap(8.0)
+        .pl(5.0)
+        .pr(10.0)
+        .gap(10.0)
         .items_center()
         .radius(t::RADIUS_ROW)
         .fill(fill)
@@ -563,7 +576,7 @@ fn commit_row(s: &State, shown: usize) -> El {
                 t::mono_small(),
                 t::muted(),
             )
-            .w(56.0),
+            .shrink_by(0.0),
         );
     let more = refs.len().saturating_sub(MAX_TAGS);
     for name in refs.into_iter().take(MAX_TAGS) {
@@ -578,17 +591,11 @@ fn commit_row(s: &State, shown: usize) -> El {
             .min_w(0.0)
             .truncate(),
     )
-    .child(
-        ui::words(c.author.to_string(), t::ui(), t::muted())
-            .w(140.0)
-            .truncate(),
-    )
-    .child(
-        row()
-            .w(48.0)
-            .justify_end()
-            .child(ui::words(date, t::ui(), t::muted())),
-    )
+    .child(row().w(36.0).shrink_by(0.0).justify_end().child(ui::words(
+        date,
+        t::caption(),
+        t::muted(),
+    )))
 }
 
 /// Branch tags a row shows before folding the rest into `+N`, so the subject
@@ -726,197 +733,156 @@ fn graph_shape(d: &Draw, theme: &Theme) -> Shape {
     shape
 }
 
-// --------------------------------------------------------------- detail rail
+// ------------------------------------------------------------------ panel
 
-fn detail_rail(s: &State) -> El {
-    // The 16 pt inset rides on the scroll content (and the fixed rows),
-    // so the viewport spans the rail edge to edge and its bar hugs the
-    // pane's border instead of sitting inside the padding.
-    let mut rail = ui::rail(
+fn panel(s: &State) -> El {
+    let cards = match s.commits.current() {
+        Some(commit) => vec![commit_card(s, commit), files_card(s, commit)],
+        None => {
+            let empty = if s.answered("commits") {
+                "No commits"
+            } else {
+                "loading"
+            };
+            vec![ui::panel_card("commit-empty").child(ui::muted(empty).mx(10.0).my(8.0))]
+        }
+    };
+    let panel = ui::panel(
         "commit-detail",
         s.history.panes.width(ui::Side::Right),
-        false,
-    )
-    .pt(16.0)
-    .pb(16.0)
-    .gap(12.0);
-    let wrap = |rail: El| {
-        ui::side_slot(
-            &s.history.panes,
-            panes_of,
-            ui::Side::Right,
-            "commit-detail-slot",
-            "commit-detail-grip",
-            "Resize commit detail",
-            rail,
-        )
-    };
-    let Some(commit) = s.commits.current() else {
-        let empty = if s.answered("commits") {
-            "no commits"
-        } else {
-            "loading"
-        };
-        return wrap(rail.child(el().px(16.0).child(ui::muted(empty))));
-    };
-    let sha = commit.sha.clone();
-    let parents = if commit.parents.is_empty() {
-        "—".to_string()
-    } else {
-        commit
-            .parents
-            .iter()
-            .map(|p| gitten_core::short_sha(p).to_string())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let facts = ui::facts(
-        &[
-            (
-                "Sha",
-                ui::words(commit.sha.clone(), t::mono(), t::text_soft()).truncate(),
-            ),
-            ("Author", ui::ui(commit.author.to_string())),
-            (
-                "Date",
-                ui::ui(gitten_core::time::date_time(
-                    commit.timestamp,
-                    gitten_app::clock::local_offset(commit.timestamp),
-                )),
-            ),
-            (
-                "Parents",
-                ui::words(parents, t::mono_small(), t::text_soft()),
-            ),
-        ],
-        58.0,
+        cards,
     );
-    let files_collapsed = s.history.files_collapsed;
-    let loaded = s.history.files_for.as_deref() == Some(sha.as_str());
-    let mut content = col()
-        .key("commit-detail-content")
-        .w_full()
+    ui::side_slot(
+        &s.history.panes,
+        panes_of,
+        ui::Side::Right,
+        "commit-detail-slot",
+        "commit-detail-grip",
+        "Resize the panel",
+        panel,
+    )
+}
+
+fn loaded(s: &State, commit: &Commit) -> bool {
+    s.history.files_for.as_deref() == Some(commit.sha.as_str())
+}
+
+/// The commit under the cursor: what it says, who made it and when, and what
+/// can be done with it.
+fn commit_card(s: &State, commit: &Commit) -> El {
+    let short = |sha: &str| gitten_core::short_sha(sha).to_string();
+    let when = gitten_core::time::date_time(
+        commit.timestamp,
+        gitten_app::clock::local_offset(commit.timestamp),
+    );
+    let mut card = ui::panel_card("commit")
         .px(16.0)
-        .gap(12.0)
+        .py(16.0)
+        .gap(8.0)
         .child(
             ui::words(commit.subject.clone(), t::heading(), t::text_strong())
                 .key("commit-subject")
-                .w_full(),
-        )
-        .children((loaded && !s.history.body.is_empty()).then(|| {
-            ui::words(s.history.body.clone(), t::ui(), t::text_soft())
-                .key("commit-body")
                 .w_full()
-                .wrap()
-        }))
-        .child(facts.key("commit-facts"))
+                .wrap(),
+        )
         .child(
             row()
-                .key("commit-files-head")
+                .key("commit-facts")
                 .w_full()
-                .gap(4.0)
+                .gap(5.0)
                 .items_center()
-                .child(
-                    ui::disclosure("history-files-toggle", !files_collapsed)
-                        .focusable(true)
-                        .help(if files_collapsed { "Expand" } else { "Fold" })
-                        .on_press(|s: &mut State, _tx: &mut Tx| {
-                            s.history.files_collapsed = !s.history.files_collapsed;
-                        }),
-                )
-                .child(ui::section("Files")),
+                .child(ui::mono_muted(short(&commit.sha)).shrink_by(0.0))
+                .child(ui::muted("·"))
+                .child(ui::muted(commit.author.to_string()).min_w(0.0).truncate())
+                .child(ui::muted("·"))
+                .child(ui::muted(when).shrink_by(0.0)),
         );
-    if files_collapsed {
-        // Folded to its heading: loading, error and file rows alike wait
-        // under the chevron.
-    } else if !loaded {
-        content = content.child(ui::muted("loading"));
-    } else if let Some(error) = &s.history.files_error {
-        content = content
-            .child(ui::muted("unavailable"))
-            .child(ui::muted(error.clone()));
-    } else if let Some(files) = &s.history.files {
-        if files.is_empty() {
-            content = content.child(ui::muted("no files"));
-        } else {
-            let open = s.history.open.as_ref().map(|o| o.path.as_str());
-            // A list of rows, not of the rail's sections: closer together.
-            let mut list = col().key("commit-files").w_full().gap(1.0);
-            for file in files {
-                list = list.child(file_row(file, open == Some(file.diff.path.as_str())));
-            }
-            content = content.child(list);
-        }
+    if commit.parents.len() > 1 {
+        let parents: Vec<String> = commit.parents.iter().map(|p| short(p)).collect();
+        card = card.child(ui::mono_muted(format!("merge of {}", parents.join(" "))));
     }
-    let scroll = col()
-        .key("commit-detail-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(Default::default())
-        .child(content);
-    rail = rail.child(ui::bar(scroll));
-
-    let actions = row()
-        .key("commit-actions")
-        .w_full()
-        .gap(8.0)
-        .child(Button::new("copy-sha", "Copy sha").build().on_press(
-            |s: &mut State, tx: &mut Tx| {
-                let Some(commit) = s.commits.current() else {
-                    return;
-                };
-                let sha = commit.sha.clone();
-                let short = commit.short.clone();
-                tx.copy(sha);
-                s.say_done(&format!("{short} copied"));
-            },
-        ))
-        .child(
-            Button::new("revert", "Revert")
-                .build()
-                .on_press(|s: &mut State, _tx: &mut Tx| run(s, "commits.revert")),
-        )
-        .child(
-            Button::new("cherry-pick", "Cherry-pick")
-                .build()
-                .on_press(|s: &mut State, _tx: &mut Tx| run(s, "commits.cherry-pick")),
+    if loaded(s, commit) && !s.history.body.is_empty() {
+        card = card.child(
+            ui::words(s.history.body.clone(), t::prose(), t::text_soft())
+                .key("commit-body")
+                .w_full()
+                .wrap(),
         );
-    wrap(rail.child(el().w_full().px(16.0).child(actions)))
+    }
+    let act = |key: &str, label: &str| Button::new(key, label).medium().build();
+    card.child(
+        row()
+            .key("commit-actions")
+            .w_full()
+            .pt(4.0)
+            .gap(6.0)
+            .child(
+                act("revert", "Revert")
+                    .on_press(|s: &mut State, _tx: &mut Tx| run(s, "commits.revert")),
+            )
+            .child(
+                act("cherry-pick", "Cherry-pick")
+                    .on_press(|s: &mut State, _tx: &mut Tx| run(s, "commits.cherry-pick")),
+            )
+            .child(
+                act("copy-sha", "Copy sha").on_press(|s: &mut State, tx: &mut Tx| {
+                    let Some(commit) = s.commits.current() else {
+                        return;
+                    };
+                    let sha = commit.sha.clone();
+                    let short = commit.short.clone();
+                    tx.copy(sha);
+                    s.say_done(&format!("{short} copied"));
+                }),
+            ),
+    )
+}
+
+fn files_card(s: &State, commit: &Commit) -> El {
+    let files = s.history.files.as_deref().filter(|_| loaded(s, commit));
+    let count = files.map_or(String::new(), |files| files.len().to_string());
+    let card = ui::panel_card("commit-files").child(ui::panel_head("Files", count));
+    let line = |text: String| ui::muted(text).mx(10.0).mb(8.0).wrap_anywhere();
+    let Some(files) = files else {
+        return card.child(line("loading".into()));
+    };
+    if let Some(error) = &s.history.files_error {
+        return card.child(line(error.clone()));
+    }
+    if files.is_empty() {
+        return card.child(line("No files".into()));
+    }
+    let open = s.history.open.as_ref().map(|o| o.path.as_str());
+    let rows = files
+        .iter()
+        .map(|file| file_row(file, open == Some(file.diff.path.as_str())));
+    card.children(rows)
 }
 
 /// One of the commit's files: pressing it opens its diff.
 fn file_row(file: &CommitFile, current: bool) -> El {
     let path = file.diff.path.clone();
+    let (fill, hover) = if current {
+        (t::row_on(), t::row_on())
+    } else {
+        (Color::TRANSPARENT, t::row_hover())
+    };
     row()
         .key(format!("commit-file-{path}"))
-        .fold_glide(t::motion::FOLD)
-        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
         .w_full()
-        .h(28.0)
-        .px(8.0)
+        .h(32.0)
+        .shrink_by(0.0)
+        .px(10.0)
         .gap(8.0)
         .items_center()
         .radius(t::RADIUS_ROW)
-        .fill(if current {
-            t::row_on()
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(if current { t::row_on() } else { t::row_hover() })
+        .fill(fill)
+        .hover_fill(hover)
         .focusable(true)
+        .focus_ring(2.0, -2.0, t::accent())
+        .child(ui::name_and_dir(&path, current))
+        .child(card::stats(file.added, file.removed, 0))
         .on_press(move |s: &mut State, _tx: &mut Tx| open_file(s, &path))
-        .child(ui::path(&file.diff.path).grow(1.0).min_w(0.0))
-        .child(if file.added > 0 {
-            ui::words(format!("+{}", file.added), t::caption(), t::good())
-        } else {
-            el()
-        })
-        .child(if file.removed > 0 {
-            ui::words(format!("−{}", file.removed), t::caption(), t::bad())
-        } else {
-            el()
-        })
 }
 
 #[cfg(test)]

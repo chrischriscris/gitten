@@ -308,9 +308,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 |---|---|---|---|---|---|---|
 | `stashes.new-worktree` | `stashes: w` | yes | — | [main.rs](../tui/src/main.rs) | — | check the selected entry's commit out into a new worktree |
 | `stashes.focus` | `global: 5` |  | — | [main.rs](../tui/src/main.rs) | — | focus the stash list |
-| `stashes.apply` | `stashes: space` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
-| `stashes.pop` | `stashes: g` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
-| `stashes.drop` | `stashes: d` | yes | [screens/changes.rs](../desktop/src/screens/changes.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
+| `stashes.apply` | `stashes: space` | yes | [screens/changes/panel.rs](../desktop/src/screens/changes/panel.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash, keeping it |
+| `stashes.pop` | `stashes: g` | yes | [screens/changes/panel.rs](../desktop/src/screens/changes/panel.rs) | [main.rs](../tui/src/main.rs) | — | apply this stash and drop it when the apply is clean |
+| `stashes.drop` | `stashes: d` | yes | [screens/changes/panel.rs](../desktop/src/screens/changes/panel.rs) | [main.rs](../tui/src/main.rs) | — | drop this stash, asked twice |
 | `stashes.search` | `stashes: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the stash stack |
 | `stashes.open-diff` | `stashes: enter` |  | — | [main.rs](../tui/src/main.rs) | — | show the diff pane, loaded with this stash's changes |
 | `stashes.rename` | `stashes: r` | yes | — | [main.rs](../tui/src/main.rs) | — | give this stash a new message — it moves to the top of the stack |

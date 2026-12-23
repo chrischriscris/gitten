@@ -14,7 +14,7 @@ fn note_tone(kind: NoteKind) -> Tone {
 use gitten_app::threads as storage;
 use gitten_core::markdown::{Block, ProseRow};
 use gitten_core::syntax::{Kind, Token};
-use rune::{Span, Transition, rich_shared};
+use rune::{Span, rich_shared};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -373,7 +373,6 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return changed;
     }
     let mut done = false;
-    let mut landed = false;
     d.jobs.retain(|&k, j| {
         match j.rx.try_recv() {
             Ok(Ok(body)) => {
@@ -381,7 +380,6 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     author: Author::Ai,
                     body,
                 });
-                landed = true;
             }
             Err(TryRecvError::Empty) => return true,
             Ok(Err(e)) => {
@@ -397,12 +395,6 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if done {
         m.save()
     }
-    if landed {
-        // A poll commit nothing in the window prompted mounts at once;
-        // the answer landing is the one arrival the reader is watching
-        // for, so it means its entrance.
-        tx.animated();
-    }
     changed || done
 }
 pub(super) fn follow(m: &mut Model, tx: &mut Tx) {
@@ -417,7 +409,6 @@ pub(super) fn follow(m: &mut Model, tx: &mut Tx) {
     m.discussion.active = active;
 }
 fn jump(s: &mut State, k: usize, tx: &mut Tx) {
-    finalize_leaving(s, tx, false);
     let m = &mut s.review;
     if m.by == By::Commit
         && !m
@@ -581,15 +572,15 @@ fn button(key: String, label: &str) -> El {
     Button::new(key, label).small().ghost().build()
 }
 fn panel(inner: El, flash: bool) -> El {
-    col().w_full().pl(106.).pr(14.).py(6.).child(
+    col().w_full().pl(t::CODE_X - 6.).pr(14.).py(8.).child(
         inner
             .w_full()
             .min_w(0.)
             .px(12.)
             .py(9.)
             .gap(7.)
-            .radius(10.)
-            .fill(t::card_head())
+            .radius(t::RADIUS_CARD)
+            .fill(t::control())
             .border(
                 1.,
                 if flash {
@@ -871,21 +862,11 @@ fn card(d: &Discussion, k: usize) -> El {
                     }),
                 )
         }
-        // One keyed element per message, so Rune can tell the arrival from
-        // everything already on screen: this is the element that rises and
-        // fades in. Its exit is instant — a message leaves only with its
-        // card, and instant presence is what keeps a collapse from painting
-        // a fading ghost over the summary.
         box_ = box_.child(
             el().key(format!("msg-{k}-{i}"))
                 .w_full()
                 .min_w(0.)
-                .transition(
-                    Transition::offset(0.0, t::motion::MESSAGE_ENTER_Y)
-                        .combined(Transition::opacity()),
-                )
-                .transition_motion(t::motion::MESSAGE_ENTER, Anim::INSTANT)
-                .transition_opacity_motion(t::motion::MESSAGE_ENTER_OPACITY, Anim::INSTANT)
+                .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
                 .child(
                     col()
                         .w_full()
@@ -897,8 +878,6 @@ fn card(d: &Discussion, k: usize) -> El {
         )
     }
     if d.jobs.contains_key(&k) {
-        // Keyed, and instant both ways: when the answer lands this row is
-        // gone the same frame the message rises, never fading underneath it.
         box_ = box_.child(
             row()
                 .key(format!("thinking-{k}"))
@@ -979,7 +958,6 @@ struct Lines {
     inserts: Vec<(usize, Option<usize>)>,
     marks: Vec<(Anchor, rune::Color)>,
     selection: Option<Anchor>,
-    inert: bool,
 }
 
 impl Lines {
@@ -1003,18 +981,11 @@ impl Lines {
     fn build(&self, m: &Model, theme: &Theme, n: usize) -> El {
         match self.at(n) {
             Ok(row) => self.line(m, theme, row),
-            Err(what) => {
-                let inserted = match (what, &self.selection) {
-                    (Some(k), _) if k < m.discussion.threads.len() => card(&m.discussion, k),
-                    (None, Some(a)) => composer(m, a),
-                    _ => el(),
-                };
-                if self.inert {
-                    inserted.inert()
-                } else {
-                    inserted
-                }
-            }
+            Err(what) => match (what, &self.selection) {
+                (Some(k), _) if k < m.discussion.threads.len() => card(&m.discussion, k),
+                (None, Some(a)) => composer(m, a),
+                _ => el(),
+            },
         }
     }
 
@@ -1054,54 +1025,52 @@ impl Lines {
         } {
             line = line.child(el().absolute(0., 0.).w(3.).h(t::LINE_H).fill(color))
         }
-        if !self.inert {
-            for (j, n) in nums.into_iter().enumerate() {
-                let Some(n) = n else { continue };
-                let side = if j == 0 { Face::Old } else { Face::New };
-                let x = if j == 1 && matches!(*r, diff::Row::Unified(_)) {
-                    44.
-                } else {
-                    0.
-                };
-                let gutter = el()
-                    .w(44.)
-                    .h(t::LINE_H)
-                    .items_center()
-                    .child(ui::words("+", t::ui_strong(), t::accent()).group_opacity(0., 1.))
-                    .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
-                        let m = &mut s.review;
-                        let hunk = &m.painted[f].hunks[h];
-                        let to = idx
-                            .saturating_add_signed((e.dy / t::LINE_H).round() as isize)
-                            .min(hunk.len() - 1);
-                        let end = (0..=to)
-                            .rev()
-                            .find_map(|i| hunk.number(i, side == Face::Old))
-                            .unwrap_or(n);
-                        let path = m.painted[f].path.clone();
-                        let start = m
-                            .discussion
-                            .selection
-                            .as_ref()
-                            .filter(|a| tx.mods().shift && a.path == path && a.side == side)
-                            .map_or(n, |a| a.start);
-                        m.discussion.selection = Some(Anchor {
-                            path,
-                            side,
-                            start: start.min(end),
-                            end: start.max(end),
-                        });
-                        if matches!(e.phase, rune::Phase::Up) {
-                            m.resize();
-                            tx.focus("review-comment", true)
-                        }
+        for (j, n) in nums.into_iter().enumerate() {
+            let Some(n) = n else { continue };
+            let side = if j == 0 { Face::Old } else { Face::New };
+            let x = if j == 1 && matches!(*r, diff::Row::Unified(_)) {
+                t::NUMBER_W
+            } else {
+                0.
+            };
+            let gutter = el()
+                .w(t::NUMBER_W)
+                .h(t::LINE_H)
+                .items_center()
+                .child(ui::words("+", t::ui_strong(), t::accent()).group_opacity(0., 1.))
+                .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
+                    let m = &mut s.review;
+                    let hunk = &m.painted[f].hunks[h];
+                    let to = idx
+                        .saturating_add_signed((e.dy / t::LINE_H).round() as isize)
+                        .min(hunk.len() - 1);
+                    let end = (0..=to)
+                        .rev()
+                        .find_map(|i| hunk.number(i, side == Face::Old))
+                        .unwrap_or(n);
+                    let path = m.painted[f].path.clone();
+                    let start = m
+                        .discussion
+                        .selection
+                        .as_ref()
+                        .filter(|a| tx.mods().shift && a.path == path && a.side == side)
+                        .map_or(n, |a| a.start);
+                    m.discussion.selection = Some(Anchor {
+                        path,
+                        side,
+                        start: start.min(end),
+                        end: start.max(end),
                     });
-                line = line.child(if j == 1 && matches!(*r, diff::Row::Split(_)) {
-                    gutter.absolute_frac(0.5, 0.)
-                } else {
-                    gutter.absolute(x, 0.)
-                })
-            }
+                    if matches!(e.phase, rune::Phase::Up) {
+                        m.resize();
+                        tx.focus("review-comment", true)
+                    }
+                });
+            line = line.child(if j == 1 && matches!(*r, diff::Row::Split(_)) {
+                gutter.absolute_frac(0.5, 0.)
+            } else {
+                gutter.absolute(x, 0.)
+            })
         }
         line
     }
@@ -1109,14 +1078,14 @@ impl Lines {
 
 /// The hunk's lines with its threads between them: every one of them, or for
 /// a long hunk a list that builds those near the viewport.
-pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bool) -> Vec<El> {
+pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme) -> Vec<El> {
     let Some(&(f, h)) = m.painted_at.get(&item.id) else {
         return vec![];
     };
     let hunk = &m.painted[f].hunks[h];
     let rows = hunk.len();
     let d = &m.discussion;
-    let selection = d.selection.as_ref().filter(|a| !inert && here(a, item));
+    let selection = d.selection.as_ref().filter(|a| here(a, item));
     let notes: Vec<_> = m.visible(item).collect();
     let mut inserts: Vec<_> = notes
         .iter()
@@ -1143,7 +1112,6 @@ pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme, inert: bo
             .map(|(_, t)| (t.anchor.clone(), label(t).1.fg()))
             .collect(),
         selection: selection.cloned(),
-        inert,
     };
     if rows <= diff::VIRTUAL_ABOVE {
         return (0..lines.len()).map(|n| lines.build(m, theme, n)).collect();
@@ -1184,49 +1152,55 @@ fn matches_filter(t: &Thread, f: usize) -> bool {
         _ => t.state == Status::Open && label(t).0.eq_ignore_ascii_case(FILTERS[f]),
     }
 }
-pub(super) fn rail(s: &State) -> El {
+/// The button that has the notes command read the branch, where there is one.
+pub(super) fn notes_button(s: &State) -> Option<El> {
+    let m = &s.review;
+    if s.host.notes.is_empty() {
+        return None;
+    }
+    let force = m.notes_at.is_some() || !m.discussion.threads.is_empty();
+    let (label, help) = match (&m.notes_error, force) {
+        _ if m.notes_rx.is_some() => ("Writing notes…", ""),
+        (Some(_), _) => ("Retry notes", "Notes failed"),
+        (None, true) => ("Notes", "Write the notes again"),
+        (None, false) => ("Notes", "Write notes on what is worth a look"),
+    };
+    let button = Button::new("review-notes-run", label)
+        .ghost()
+        .icon(&ui::ICON_SPARK, t::ai());
+    if m.notes_rx.is_some() {
+        return Some(button.unavailable("Writing notes").build());
+    }
+    Some(
+        button
+            .build()
+            .help(help)
+            .help_keys([crate::keys::cap(s, "review", "review.notes")])
+            .on_press(move |s: &mut State, _: &mut Tx| start_notes(s, force)),
+    )
+}
+
+/// Every thread, by file, where there is one.
+pub(super) fn comments_card(s: &State) -> Option<El> {
     let m = &s.review;
     let d = &m.discussion;
-    let mut head = row()
-        .w_full()
-        .items_center()
-        .child(ui::section("Threads"))
-        .child(ui::spring());
-    if m.notes_rx.is_some() {
-        head = head.child(ui::muted("✦ generating…"))
-    } else if !s.host.notes.is_empty() {
-        let force = m.notes_at.is_some() || !d.threads.is_empty();
-        head = head.child(
-            Button::new(
-                "review-notes-run",
-                if m.notes_error.is_some() {
-                    "Retry"
-                } else if force {
-                    "✦ Regenerate"
-                } else {
-                    "✦ Notes"
-                },
-            )
-            .small()
-            .ai()
-            .build()
-            .on_press(move |s: &mut State, _: &mut Tx| start_notes(s, force)),
-        )
+    if d.threads.is_empty() && m.notes_error.is_none() {
+        return None;
     }
-    let mut panel = col()
-        .w_full()
-        .min_w(0.)
-        .min_h(0.)
-        .grow(1.)
-        .gap(6.)
-        .pb(10.)
-        .child(head);
+    let open = d.threads.iter().filter(|t| t.state == Status::Open).count();
+    let mut panel = ui::panel_card("comments").child(
+        ui::panel_head("Comments", "")
+            .pr(10.)
+            .child(ui::spring())
+            .child(ui::muted(format!("{open} open"))),
+    );
     if let Some(e) = &m.notes_error {
         panel = panel.child(
             ui::words(e.clone(), t::caption(), t::bad())
                 .w_full()
-                .truncate()
-                .help(e.clone()),
+                .px(10.)
+                .pb(6.)
+                .wrap_anywhere(),
         )
     }
     // Only the filters with something behind them, and the one that is on.
@@ -1237,16 +1211,15 @@ pub(super) fn rail(s: &State) -> El {
         })
         .filter(|&(f, count)| count > 0 || f == d.filter)
         .collect();
-    if d.threads.is_empty() {
-        panel = panel.child(ui::muted("no threads"))
-    }
-    let rows = if d.threads.is_empty() {
-        &[][..]
-    } else {
-        &counts
-    };
+    // One kind of thread needs no picking between.
+    let rows = if counts.len() < 2 { &[][..] } else { &counts };
     for (n, group) in rows.chunks(3).enumerate() {
-        let mut chips = row().key(format!("filters-{n}")).w_full().gap(4.);
+        let mut chips = row()
+            .key(format!("filters-{n}"))
+            .w_full()
+            .px(8.)
+            .pb(4.)
+            .gap(4.);
         for &(f, count) in group {
             chips = chips.child(
                 row()
@@ -1276,7 +1249,7 @@ pub(super) fn rail(s: &State) -> El {
         }
         panel = panel.child(chips)
     }
-    let mut list = col().key("thread-list").w_full().min_w(0.).gap(3.);
+    let mut list = col().key("thread-list").w_full().min_w(0.);
     let current = m.current_item().and_then(|i| {
         m.visible(i)
             .map(|(k, _)| k)
@@ -1295,7 +1268,9 @@ pub(super) fn rail(s: &State) -> El {
                 ui::words(a.path.clone(), t::mono_small(), t::text_soft())
                     .w_full()
                     .min_w(0.)
-                    .pt(7.)
+                    .px(10.)
+                    .pt(6.)
+                    .pb(2.)
                     .truncate()
                     .help(a.path.clone()),
             )
@@ -1324,9 +1299,9 @@ pub(super) fn rail(s: &State) -> El {
                 .w_full()
                 .min_w(0.)
                 .gap(7.)
-                .px(7.)
-                .py(6.)
-                .radius(7.)
+                .px(10.)
+                .py(7.)
+                .radius(t::RADIUS_ROW)
                 .fill(if current == Some(k) {
                     t::selected()
                 } else {
@@ -1356,7 +1331,7 @@ pub(super) fn rail(s: &State) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| jump(s, k, tx)),
         )
     }
-    panel.child(ui::bar(list.scroll(Default::default()).grow(1.).min_h(0.)))
+    Some(panel.child(list))
 }
 
 #[cfg(test)]
@@ -1372,7 +1347,6 @@ mod tests {
             inserts: vec![(1, Some(0)), (3, None)],
             marks: Vec::new(),
             selection: None,
-            inert: false,
         };
         let all: Vec<_> = (0..lines.len()).map(|n| lines.at(n)).collect();
         assert_eq!(all, [Ok(0), Err(Some(0)), Ok(1), Ok(2), Err(None)]);

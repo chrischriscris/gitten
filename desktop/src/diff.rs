@@ -15,7 +15,7 @@ use crate::state::State;
 use gitten_core::align::{Slot, align};
 use gitten_core::markdown::{Bar, DocRow, Document, Furniture, Layout};
 use gitten_core::wrap::{Word, Wrap, Wrapped};
-use rune::{Align, GrowthSpec, KeyEvent, Side, Tx, col};
+use rune::{GrowthSpec, KeyEvent, Tx, col};
 use std::rc::Rc;
 
 use gitten_core::host::Host;
@@ -58,6 +58,9 @@ pub struct File {
     pub dels: usize,
     pub moved: usize,
     pub hunks: Vec<Hunk>,
+    /// Shown in one column whatever the setting: a conflict's sides are
+    /// already one under the other.
+    unified: bool,
     spec: Spec,
     width: f32,
     markdown: bool,
@@ -77,9 +80,9 @@ impl Spec {
         let wrap = host.wrap.current();
         let split = host.layout == "split";
         let space = if split {
-            width * 0.5 - 62.
+            width * 0.5 - t::NUMBER_W - t::SIGN_W
         } else {
-            width - 106.
+            width - t::CODE_X
         };
         let cols = if width <= 0. || !wrap.breaks_lines() {
             0
@@ -103,6 +106,10 @@ struct Rendered {
 
 pub struct Hunk {
     pub header: String,
+    /// What the band over it says: the function it is in, or its first line.
+    pub band: String,
+    /// The band says more than a line number.
+    pub named: bool,
     raw: Vec<prepared::Line>,
     pub rendering: bool,
     laid: RefCell<Laid>,
@@ -201,6 +208,7 @@ pub fn adopt(prepared: Prepared, host: &Host, width: f32) -> Vec<File> {
                 .count();
             let markdown = is_markdown(&file.path);
             let mut adopted = File {
+                unified: false,
                 spec: Spec::default(),
                 width: 0.,
                 markdown,
@@ -212,12 +220,17 @@ pub fn adopt(prepared: Prepared, host: &Host, width: f32) -> Vec<File> {
                 hunks: file
                     .hunks
                     .into_iter()
-                    .map(|hunk| Hunk {
-                        header: hunk.header,
-                        raw: hunk.lines,
-                        rendering: markdown,
-                        laid: RefCell::default(),
-                        cells: RefCell::default(),
+                    .map(|hunk| {
+                        let (band, named) = band_of(&hunk.header, &hunk.lines);
+                        Hunk {
+                            band,
+                            named,
+                            header: hunk.header,
+                            raw: hunk.lines,
+                            rendering: markdown,
+                            laid: RefCell::default(),
+                            cells: RefCell::default(),
+                        }
                     })
                     .collect(),
             };
@@ -225,6 +238,17 @@ pub fn adopt(prepared: Prepared, host: &Host, width: f32) -> Vec<File> {
             adopted
         })
         .collect()
+}
+
+/// What a hunk's header says to a reader, and whether that is a name.
+fn band_of(header: &str, lines: &[prepared::Line]) -> (String, bool) {
+    let name = header.splitn(3, "@@").nth(2).unwrap_or("").trim();
+    if !name.is_empty() {
+        return (name.to_string(), true);
+    }
+    let first = lines.iter().find_map(|l| l.new_no.or(l.old_no));
+    let text = first.map_or(String::new(), |n| format!("Line {n}"));
+    (text, false)
 }
 
 /// A diff's layout made ahead of its files, which cannot leave the UI thread.
@@ -609,6 +633,12 @@ impl Line {
 }
 
 impl Hunk {
+    /// It starts where the file does.
+    pub fn at_the_top(&self) -> bool {
+        let first = self.raw.first().and_then(|l| l.new_no.or(l.old_no));
+        first.is_none_or(|n| n == 1)
+    }
+
     fn shown<R>(&self, read: impl FnOnce(&Shown) -> R) -> R {
         let laid = self.laid.borrow();
         read(if self.rendering {
@@ -660,11 +690,33 @@ impl File {
         self.markdown
     }
 
+    /// Shows a Markdown file as it reads, or as it is written.
+    pub fn render(&mut self, on: bool) {
+        for hunk in &mut self.hunks {
+            hunk.rendering = on;
+        }
+    }
+
     /// Records the width the file is shown at. No layout: a hunk is laid out
     /// when [`lay`] next asks for it.
     pub fn set_width(&mut self, width: f32, host: &Host) {
         self.width = width;
         self.spec = Spec::new(width, host);
+        if self.unified && self.spec.split {
+            let mut one = host.clone();
+            one.layout = "unified".into();
+            self.spec = Spec::new(width, &one);
+        }
+    }
+
+    /// Keeps it in one column, and as its source: how a conflict is shown.
+    pub fn keep_unified(&mut self, host: &Host) {
+        self.unified = true;
+        self.markdown = false;
+        for hunk in &mut self.hunks {
+            hunk.rendering = false;
+        }
+        self.set_width(self.width, host);
     }
 
     /// [`File::set_width`], and every hunk laid out at once in both
@@ -875,9 +927,9 @@ pub fn line(l: &Row, theme: &Theme, selected: bool) -> El {
 }
 fn cell(l: &Line, theme: &Theme, selected: bool, old: Option<bool>) -> El {
     let num = |n: &Option<Rc<str>>| {
-        el().w(44.0).pr(10.0).justify_end().children(
+        el().w(t::NUMBER_W).pr(6.0).justify_end().children(
             n.as_ref()
-                .map(|n| rune::text(n.clone()).font(t::code()).color(l.gutter)),
+                .map(|n| rune::text(n.clone()).font(t::number()).color(l.gutter)),
         )
     };
     let (glyph, ink) = sign(l.kind, theme);
@@ -914,7 +966,7 @@ fn cell(l: &Line, theme: &Theme, selected: bool, old: Option<bool>) -> El {
         .children((old != Some(false)).then(|| num(&l.old_no)))
         .children((old != Some(true)).then(|| num(&l.new_no)))
         .child(
-            el().w(18.).child(
+            el().w(t::SIGN_W).child(
                 rune::text(if l.continuation { "" } else { glyph })
                     .font(t::code())
                     .color(ink),
@@ -971,16 +1023,18 @@ pub fn numbered(prefix: &str, n: usize, emit: &mut dyn FnMut(&str)) {
     emit(std::str::from_utf8(&buf[..used]).unwrap_or(prefix));
 }
 
-/// A muted row between hunks: a hunk header.
-pub fn fold(text: &str, theme: &Theme) -> El {
+/// The band over a hunk, saying where in the file it is.
+pub fn band(text: &str) -> El {
     row()
         .w_full()
-        .h(t::LINE_H)
+        .h(t::BAND_H)
         .items_center()
-        .pl(106.0)
-        .pr(8.0)
+        .pl(t::CODE_X - 6.0)
+        .pr(6.0)
+        .gap(2.0)
+        .fill(t::card_head())
         .child(
-            ui::words(text.to_string(), t::code(), color(theme.diff.hunk_fg))
+            ui::words(text.to_string(), t::mono_small(), t::muted())
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -990,21 +1044,12 @@ pub fn fold(text: &str, theme: &Theme) -> El {
 fn refresh(s: &mut State) {
     s.review.reflow(&s.host);
     s.history.reflow(&s.host);
-    if let Some(d) = &mut s.diff {
-        for file in &mut d.painted {
-            file.reflow(s.changes.width, &s.host);
-        }
-    }
+    s.changes.page.reflow(&s.host);
 }
 
 pub fn reload(s: &mut State) {
     s.review.invalidate_paint();
-    s.redraw_diff();
-}
-
-fn layout(s: &mut State, i: usize) {
-    s.host.layout = if i == 1 { "split" } else { "unified" }.into();
-    refresh(s);
+    s.changes.page.forget();
 }
 
 pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
@@ -1020,7 +1065,11 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
 /// Moves the layout or the wrap on to its next value, by command name.
 pub fn cycle(s: &mut State, name: &str) {
     match name {
-        "diff.cycle-layout" => layout(s, usize::from(s.host.layout != "split")),
+        "diff.cycle-layout" => {
+            let split = s.host.layout == "split";
+            s.host.layout = if split { "unified" } else { "split" }.into();
+            refresh(s);
+        }
         "diff.cycle-wrap" => {
             let w = &mut s.host.wrap;
             w.select(w.names()[(w.selected_index() + 1) % w.len()]);
@@ -1030,92 +1079,19 @@ pub fn cycle(s: &mut State, name: &str) {
     }
 }
 
-pub fn controls(s: &State) -> El {
-    let on = s.host.wrap.current().breaks_lines();
-    row()
-        .key("diff-controls")
-        .shrink_by(0.0)
-        .items_center()
-        .gap(6.)
-        .child(ui::segmented(
-            &s.pills,
-            "diff-layout",
-            &["Unified", "Split"],
-            usize::from(s.host.layout == "split"),
-            layout,
-        ))
-        .child(
-            ui::toggle("diff-wrap", "Wrap", on).on_press(|s: &mut State, _: &mut Tx| {
-                let w = &mut s.host.wrap;
-                if w.current().breaks_lines() {
-                    s.changes.last_wrap = Some(w.selected());
-                    w.select("off");
-                } else {
-                    w.select(s.changes.last_wrap.unwrap_or("word"));
-                }
-                refresh(s);
-            }),
-        )
-        .child(
-            ui::Button::new("diff-algorithm", format!("{} ⌄", s.host.differ.selected()))
-                .ghost()
-                .build()
-                .help("Diff algorithm")
-                .on_press(|s: &mut State, _: &mut Tx| {
-                    s.changes.algorithm_menu = !s.changes.algorithm_menu
-                }),
-        )
-}
-
-pub fn overlay(root: El, s: &State) -> El {
-    if !s.changes.algorithm_menu {
-        return root;
-    }
-    let mut list = col().w_full();
-    for name in s.host.differ.names() {
-        list = list.child(
-            row()
-                .key(format!("diff-algorithm-{name}"))
-                .w_full()
-                .h(32.)
-                .px(8.)
-                .items_center()
-                .radius(t::RADIUS_ROW)
-                .hover_fill(t::row_on())
-                .focusable(true)
-                .child(ui::ui(name))
-                .child(ui::spring())
-                .children(
-                    (name == s.host.differ.selected())
-                        .then(|| ui::words("✓", t::ui(), t::accent_text())),
-                )
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    s.changes.algorithm_menu = false;
-                    if s.changes.overrides.algorithm.as_deref() != Some(name)
-                        && s.host.differ.select(name)
-                    {
-                        s.changes.overrides = gitten_core::differ::Overrides::algorithm(name);
-                        reload(s);
-                    }
-                }),
-        );
-    }
-    root.child(
-        el().key("diff-algorithm-backdrop")
-            .w_full()
-            .h_full()
-            .anchored_backdrop("diff-algorithm")
-            .on_press(|s: &mut State, _: &mut Tx| s.changes.algorithm_menu = false),
-    )
-    .child(
-        ui::floating("diff-algorithm-menu")
-            .anchored_fit("diff-algorithm", Side::Bottom, Align::Start, 6.)
-            .w(180.)
-            .px(6.)
-            .py(6.)
-            .on_escape(|s: &mut State, _: &mut Tx| s.changes.algorithm_menu = false)
-            .child(ui::bar(list.scroll(Default::default()).max_h(320.))),
-    )
+/// The header's one view option: a diff in one column or in two.
+pub fn layout_button(s: &State) -> El {
+    let split = s.host.layout == "split";
+    let (glyph, help) = if split {
+        (&ui::ICON_SPLIT, "Unified diff")
+    } else {
+        (&ui::ICON_UNIFIED, "Split diff")
+    };
+    ui::icon_button("diff-layout", glyph, false)
+        .help(help)
+        .help_keys([crate::keys::cap(s, "diff", "diff.cycle-layout")])
+        .label(help)
+        .on_press(|s: &mut State, _: &mut Tx| cycle(s, "diff.cycle-layout"))
 }
 
 #[cfg(test)]

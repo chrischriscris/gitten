@@ -81,7 +81,7 @@ fn reason(text: &str) -> &str {
 
 /// Whether a yes throws something away, which its button says in red.
 fn loses_work(command: &str) -> bool {
-    ["discard", "drop", "delete", "abort"]
+    ["discard", "drop", "delete", "abort", "remove"]
         .iter()
         .any(|word| command.contains(word))
 }
@@ -162,14 +162,17 @@ impl State {
         self.notice = Some(Notice::new(text, Kind::Failed));
     }
 
+    /// Whether a verb waits for its answer.
+    pub fn asking(&self) -> bool {
+        self.notice
+            .as_ref()
+            .is_some_and(|n| matches!(n.kind, Kind::Question { .. }))
+    }
+
     /// Takes a question down when what it asked about is no longer what is
     /// selected.
     pub fn drop_question(&mut self) {
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|n| matches!(n.kind, Kind::Question { .. }))
-        {
+        if self.asking() {
             self.notice = None;
         }
     }
@@ -192,7 +195,9 @@ impl State {
 /// is answered by running it again.
 pub fn run(s: &mut State, command: &str) {
     s.drop_question();
-    let mine = crate::screens::changes::hunk_verb(s, command);
+    let mine = crate::screens::changes::hunk_verb(s, command)
+        || crate::screens::facts::verb(s, command)
+        || crate::screens::worktrees::verb(s, command);
     if !mine
         && gitten_app::dispatch::dispatch(s, command) == gitten_app::dispatch::Dispatched::NotMine
     {
@@ -334,7 +339,7 @@ pub fn view(notice: &Notice) -> El {
             );
         }
     }
-    let notice = ui::floating("notice")
+    ui::floating("notice")
         .pl(14.0)
         .pr(10.0)
         .py(8.0)
@@ -343,7 +348,11 @@ pub fn view(notice: &Notice) -> El {
             s.arm = None;
             s.notice = None;
         })
-        .child(line);
+        .child(line)
+}
+
+/// The notice at the foot of a screen with no box to stand on.
+pub fn placed(notice: &Notice) -> El {
     // Held by the bottom edge, so a long error grows up into the window.
     row()
         .key("notice-place")
@@ -351,7 +360,7 @@ pub fn view(notice: &Notice) -> El {
         .justify_center()
         // Over the pane grips, which are raised themselves.
         .raise()
-        .child(notice)
+        .child(view(notice))
 }
 
 #[cfg(test)]

@@ -240,6 +240,14 @@ pub fn bad() -> Color {
 pub fn bad_well() -> Color {
     hex(palette().bad_well)
 }
+/// A conflict's lines, by whose they are: the side already there, and the
+/// one coming in.
+pub fn ours() -> Color {
+    hex(palette().ours)
+}
+pub fn theirs() -> Color {
+    hex(palette().theirs)
+}
 /// The main branch and anything neutral on the map.
 pub fn neutral() -> Color {
     hex(palette().neutral)
@@ -312,6 +320,8 @@ struct Palette {
     warn_line: Rgb,
     bad: Rgb,
     bad_well: Rgb,
+    ours: Rgb,
+    theirs: Rgb,
     neutral: Rgb,
     selected: Rgb,
     selected_bar: Rgb,
@@ -372,6 +382,8 @@ const CANVAS: Palette = Palette {
     warn_line: 0x5a4a2f,
     bad: 0xf0938a,
     bad_well: 0x452e2d,
+    ours: 0x18223a,
+    theirs: 0x241f3c,
     neutral: 0x6b7076,
     selected: 0x1b2c40,
     selected_bar: 0x6fa8ff,
@@ -454,6 +466,8 @@ impl Palette {
             warn_line: mix(k.bg, warn, 0.3498),
             bad: k.error,
             bad_well: mix(k.bg, k.error, 0.25),
+            ours: mix(k.bg, info, 0.14),
+            theirs: mix(k.bg, ai, 0.14),
             neutral: mix(k.bg, k.fg, 0.4557),
             selected: k.selected_bg,
             selected_bar: readable(0x6fa8ff, k.bg, 3.0),
@@ -532,45 +546,17 @@ pub mod motion {
 
     /// A presence change that lands at once: no enter or exit fade. For rows
     /// that swap in place, where a fade would paint the leaving row over the
-    /// arriving one (review's cards and rail rows when a mark regroups).
+    /// arriving one (review's rail rows when a mark regroups), and for everything on a
+    /// page of diffs.
     pub const INSTANT: Anim = Anim::INSTANT;
 
     /// A thumb or a list's highlight sliding to the place just picked.
     pub const SLIDE: Spring = m::SNAP;
     /// A row leaving one list for another: a staged file, a reviewed hunk.
     pub const MOVE: Spring = m::REFLOW;
-    /// A hunk's lines folding away once it is reviewed, or opening again.
+    /// A list's rows closing up when some fold away. Never a diff's: what is
+    /// being read changes at once.
     pub const FOLD: Spring = m::SNAP;
-    /// Marking a hunk reviewed: the card slides away (the owner's "slide"
-    /// mock). Fixed durations, never a function of the hunk's height: the
-    /// wait to read the next card must not grow with the card just marked.
-    /// Travel eases in `cubic-bezier(.4,0,1,1)`; opacity is linear, on its
-    /// own lane, as in the mock.
-    pub const MARK_EXIT_S: f32 = 0.14;
-    /// How far the leaving card travels left, in points.
-    pub const MARK_EXIT_X: f32 = -28.0;
-    pub const MARK_EXIT: Curve = Curve::tween(MARK_EXIT_S, Easing::cubic(0.4, 0.0, 1.0, 1.0));
-    pub const MARK_EXIT_OPACITY: Curve = Curve::tween(MARK_EXIT_S, Easing::LINEAR);
-    /// The next card, once the leaving one is gone and its header is at the
-    /// top: it starts this far low at this opacity and rises into place,
-    /// travel ease-out `cubic-bezier(0,0,.2,1)`, opacity linear.
-    pub const MARK_RISE_S: f32 = 0.16;
-    pub const MARK_RISE_Y: f32 = 8.0;
-    pub const MARK_RISE_OPACITY_FROM: f32 = 0.6;
-    pub const MARK_RISE: Curve = Curve::tween(MARK_RISE_S, Easing::cubic(0.0, 0.0, 0.2, 1.0));
-    pub const MARK_RISE_OPACITY: Curve = Curve::tween(MARK_RISE_S, Easing::LINEAR);
-    /// A conversation message arriving — a reply just sent, or the answer
-    /// just landed: it starts this far low at no opacity and rises into
-    /// place, travel ease-out `cubic-bezier(0,0,.2,1)` on its own lane and
-    /// opacity linear, as `MARK_RISE` but from nothing, since there was no
-    /// message here a frame ago to be part-visible. The exit is instant:
-    /// a message leaves only with its card, and a fading ghost of it over
-    /// the card's summary is paint over paint.
-    pub const MESSAGE_ENTER_S: f32 = 0.18;
-    pub const MESSAGE_ENTER_Y: f32 = 8.0;
-    pub const MESSAGE_ENTER: Curve =
-        Curve::tween(MESSAGE_ENTER_S, Easing::cubic(0.0, 0.0, 0.2, 1.0));
-    pub const MESSAGE_ENTER_OPACITY: Curve = Curve::tween(MESSAGE_ENTER_S, Easing::LINEAR);
     /// A popover opening out of its button, and closing back into it.
     pub const OPEN: Spring = m::MORPH;
     pub const CLOSE: Spring = m::MORPH_EXIT;
@@ -679,23 +665,49 @@ pub const TITLEBAR_LEADING: f32 = 88.0;
 /// A band under the header: an unfinished merge, a search.
 pub const STRIP_H: f32 = 40.0;
 /// A button.
-pub const BUTTON_H: f32 = 28.0;
+pub const BUTTON_H: f32 = 30.0;
+/// A button in a card's head or on a panel's row.
+pub const BUTTON_MD_H: f32 = 26.0;
 /// A small button inside a card or popover.
 pub const BUTTON_SM_H: f32 = 22.0;
 /// An icon button, and a field beside one.
 pub const TAB_H: f32 = 30.0;
 /// A segment inside a segmented control.
 pub const SEGMENT_H: f32 = 26.0;
-/// One diff line.
-pub const LINE_H: f32 = 22.0;
+/// One diff line, and the band over a hunk.
+pub const LINE_H: f32 = 21.0;
+pub const BAND_H: f32 = 28.0;
+/// The band over a conflict, with its answers.
+pub const CHOICE_H: f32 = 44.0;
+/// A diff's columns: a line number, the sign, and where the code starts.
+pub const NUMBER_W: f32 = 42.0;
+pub const SIGN_W: f32 = 16.0;
+pub const CODE_X: f32 = 2.0 * NUMBER_W + SIGN_W;
+/// Under the last line of a card, and between two cards of a page.
+pub const CARD_PB: f32 = 8.0;
+pub const CARD_GAP: f32 = 12.0;
+/// A page of cards: its left and right insets, and the room over the first.
+pub const PAGE_PL: f32 = 18.0;
+pub const PAGE_PR: f32 = 14.0;
+pub const PAGE_PT: f32 = 2.0;
+/// The room a page leaves under its last card for the box floating over it.
+pub const PAGE_PB: f32 = 150.0;
+pub const PAGE_PB_TALL: f32 = 230.0;
+/// A row of a panel's card.
+pub const PANEL_ROW_H: f32 = 34.0;
+/// The floating box at its widest.
+pub const DOCK_W: f32 = 720.0;
 /// A card header band.
 pub const CARD_HEAD_H: f32 = 40.0;
 
 pub const RADIUS_CARD: f32 = 12.0;
 pub const RADIUS_POPOVER: f32 = 12.0;
-pub const RADIUS_CONTROL: f32 = 8.0;
-pub const RADIUS_SEGMENT: f32 = 7.0;
-pub const RADIUS_ROW: f32 = 7.0;
+/// A card of a side panel, and the floating box.
+pub const RADIUS_PANEL: f32 = 14.0;
+pub const RADIUS_DOCK: f32 = 16.0;
+pub const RADIUS_CONTROL: f32 = 9.0;
+pub const RADIUS_SEGMENT: f32 = 8.0;
+pub const RADIUS_ROW: f32 = 9.0;
 pub const RADIUS_TAG: f32 = 5.0;
 pub const RADIUS_KEY: f32 = 4.0;
 
@@ -703,33 +715,14 @@ pub const RADIUS_KEY: f32 = 4.0;
 pub const SIDEBAR_W: f32 = 292.0;
 pub const SIDEBAR_MIN_W: f32 = 220.0;
 pub const SIDEBAR_MAX_W: f32 = 440.0;
-/// The left rail on Changes (files).
-pub const RAIL_LEFT_W: f32 = 264.0;
-/// The right rail on Changes (draft commits).
-pub const RAIL_RIGHT_W: f32 = 330.0;
-/// How far the Changes files rail can be dragged.
-pub const RAIL_LEFT_MIN_W: f32 = 200.0;
-pub const RAIL_LEFT_MAX_W: f32 = 560.0;
-/// How far the Changes draft rail can be dragged.
-pub const RAIL_RIGHT_MIN_W: f32 = 260.0;
-pub const RAIL_RIGHT_MAX_W: f32 = 640.0;
+/// The panel of cards on the right of Changes, Review and History.
+pub const PANEL_W: f32 = 320.0;
+pub const PANEL_MIN_W: f32 = 270.0;
+pub const PANEL_MAX_W: f32 = 640.0;
 /// A rail's resize grip: its hit width, straddling the rail's border
 /// (half over the rail, half over its neighbour), so it costs neither
 /// pane any width.
 pub const RAIL_GRIP_W: f32 = 6.0;
-/// The Review groups rail, and how far it can be dragged (min the width
-/// its Kind / File / Commit / Topic switcher needs, max twice the default).
-pub const REVIEW_RAIL_LEFT_W: f32 = 286.0;
-pub const REVIEW_RAIL_LEFT_MIN_W: f32 = 270.0;
-pub const REVIEW_RAIL_LEFT_MAX_W: f32 = 572.0;
-/// The Review threads rail, and how far it can be dragged.
-pub const REVIEW_RAIL_RIGHT_W: f32 = 300.0;
-pub const REVIEW_RAIL_RIGHT_MIN_W: f32 = 225.0;
-pub const REVIEW_RAIL_RIGHT_MAX_W: f32 = 600.0;
-/// The History commit-detail rail, and how far it can be dragged.
-pub const HISTORY_RAIL_RIGHT_W: f32 = 330.0;
-pub const HISTORY_RAIL_RIGHT_MIN_W: f32 = 248.0;
-pub const HISTORY_RAIL_RIGHT_MAX_W: f32 = 660.0;
 /// The Map filters rail, and how far it can be dragged.
 pub const MAP_RAIL_LEFT_W: f32 = 220.0;
 pub const MAP_RAIL_LEFT_MIN_W: f32 = 165.0;
@@ -764,11 +757,23 @@ pub fn body() -> TextStyle {
 }
 /// Button and tab text.
 pub fn ui() -> TextStyle {
-    TextStyle::new(12.5, 400.0)
+    TextStyle::new(13.0, 400.0)
 }
 /// `ui` at the weight of a title or a primary button.
 pub fn ui_strong() -> TextStyle {
-    TextStyle::new(12.5, 600.0)
+    TextStyle::new(13.0, 600.0)
+}
+/// The letter on a repository's tile.
+pub fn tile() -> TextStyle {
+    TextStyle::new(10.5, 700.0)
+}
+/// A card's own heading in a side panel.
+pub fn caption_strong() -> TextStyle {
+    TextStyle::new(12.0, 600.0)
+}
+/// Prose to be read: a commit's message.
+pub fn prose() -> TextStyle {
+    TextStyle::new(13.0, 400.0).lh(20.0)
 }
 /// Captions under a value, counts.
 pub fn caption() -> TextStyle {
@@ -784,11 +789,14 @@ pub fn section() -> TextStyle {
 }
 /// A screen or popover title.
 pub fn title() -> TextStyle {
-    TextStyle::new(13.5, 600.0)
+    TextStyle::new(14.0, 600.0)
 }
-/// What a title is of, beside it.
-pub fn title_quiet() -> TextStyle {
-    TextStyle::new(13.5, 400.0)
+/// The header's repository and branch.
+pub fn place() -> TextStyle {
+    TextStyle::new(14.0, 400.0)
+}
+pub fn place_strong() -> TextStyle {
+    TextStyle::new(14.0, 500.0)
 }
 /// The large title on a detail rail.
 pub fn heading() -> TextStyle {
@@ -803,6 +811,14 @@ pub fn mono() -> TextStyle {
 pub fn mono_small() -> TextStyle {
     TextStyle::new(12.0, 400.0).family(face().family)
 }
+/// A diff's line numbers: the host's family, small enough that five digits
+/// fit [`NUMBER_W`] whatever size the code is.
+pub fn number() -> TextStyle {
+    let face = face();
+    TextStyle::new(face.size.min(12.0), 400.0)
+        .family(face.family)
+        .lh(LINE_H)
+}
 /// One diff line: the host's family at the host's point size, at the
 /// line's own height.
 pub fn code() -> TextStyle {
@@ -816,9 +832,9 @@ pub fn key() -> TextStyle {
     TextStyle::new(10.5, 400.0).mono()
 }
 
-pub const DIFF_INSET: f32 = 40.;
+pub const DIFF_INSET: f32 = PAGE_PL + PAGE_PR;
 pub const MD_STEP: f32 = 16.;
-pub const MD_GUTTER: f32 = 106.;
+pub const MD_GUTTER: f32 = CODE_X;
 pub const MD_BAR: f32 = 2.;
 pub fn md_fill() -> Color {
     well()

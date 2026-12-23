@@ -6,6 +6,7 @@
 //! around them, so switching screens never moves the chrome.
 
 use gitten_core::operation::Operation;
+use gitten_core::refs;
 use rune::{Cx, El, Tx, col, row};
 
 use crate::screens;
@@ -57,11 +58,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(crate::palette::backdrop())
             .child(crate::palette::overlay(s));
     }
+    root = root.children(screens::preview::overlay(s));
     if s.screen == Screen::Review {
-        root = screens::review::base_overlay(root, &s.review);
-    }
-    if matches!(s.screen, Screen::Review | Screen::Changes) {
-        root = crate::diff::overlay(root, s);
+        root = screens::review::menus(root, &s.review);
     }
     let mut page = col()
         .key("page")
@@ -69,70 +68,91 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.0)
         .h_full()
         .child(screens::strip(s));
-    if let Some(operation) = s.operation.filter(|_| Screen::VIEWS.contains(&s.screen)) {
-        page = page.child(operation_bar(operation));
-    }
     page = page.child(screens::body(s).grow(1.0).min_h(0.0));
     let mut frame = row().key("frame").w_full().grow(1.0).min_h(0.0);
     if s.project.is_some() {
         frame = frame.child(crate::sidebar::view(s));
     }
     root = root.child(frame.child(page));
-    if let Some(notice) = &s.notice {
-        root = root.child(crate::notice::view(notice));
+    if let Some(notice) = &s.notice
+        && !Screen::VIEWS.contains(&s.screen)
+        && s.screen != Screen::Worktrees
+    {
+        root = root.child(crate::notice::placed(notice));
     }
     root
 }
 
-/// The band under the header while a merge, rebase, cherry-pick or revert is
-/// unfinished: what it waits for, and the ways out of it.
-fn operation_bar(operation: Operation) -> El {
-    let word = operation.kind.word();
-    let left = match operation.conflicts {
-        0 => "no conflicts left".to_string(),
-        n => format!("{} left", ui::count(n, "conflict")),
+/// The main column of a view: its scroll, and floating over the end of it
+/// what the page is for (`dock`) under whatever the window has to say. An
+/// unfinished merge or rebase comes before anything else that could be done
+/// there.
+pub fn page(s: &State, key: &str, view: El, dock: Option<El>) -> El {
+    let dock = match s.operation {
+        Some(operation) => Some(operation_box(operation)),
+        None => dock,
     };
-    let act = |key: &str, label: &str, command: &'static str| {
-        Button::new(key, label)
+    let fade = dock.is_some();
+    let notice = s.notice.as_ref().map(crate::notice::view);
+    ui::docked(key, view, fade, notice.into_iter().chain(dock).collect())
+}
+
+/// An unfinished merge, rebase, cherry-pick or revert: how far it got, what
+/// it waits for, and the ways out of it.
+fn operation_box(operation: Operation) -> El {
+    let word = operation.kind.word();
+    let title = format!("{}{}", word[..1].to_uppercase(), &word[1..]);
+    let mut sub = row().gap(5.0).items_center();
+    if let Some((at, of)) = operation.steps {
+        sub = sub.child(ui::muted(format!("{at} of {of} commits ·")));
+    }
+    sub = sub.child(match operation.conflicts {
+        0 => ui::muted("no conflicts left"),
+        n => ui::words(ui::count(n, "conflict"), t::caption(), t::warn()),
+    });
+    let act = |key: &str, label: &str, command: &'static str, ghost: bool| {
+        let button = Button::new(key, label);
+        let button = if ghost { button.ghost() } else { button };
+        button
             .build()
             .on_press(move |s: &mut State, tx: &mut Tx| crate::desks::command(s, command, tx))
     };
     let go_on = Button::new("operation-continue", "Continue").primary();
-    row()
-        .key("operation-bar")
-        .w_full()
-        .h(t::STRIP_H)
-        .shrink_by(0.0)
-        .px(16.0)
-        .gap(8.0)
-        .items_center()
-        .fill(t::warn_well())
-        .border_sides([0.0, 0.0, 1.0, 0.0], t::warn_line())
-        .child(ui::dot(t::warn(), 7.0))
-        .child(ui::words(
-            format!("{}{} in progress", word[..1].to_uppercase(), &word[1..]),
-            t::ui_strong(),
-            t::text_strong(),
-        ))
-        .child(ui::muted(left))
-        .child(ui::spring())
-        .child(act("operation-abort", "Abort", "operation.abort"))
-        .children(
-            operation
-                .can_skip()
-                .then(|| act("operation-skip", "Skip commit", "operation.skip")),
-        )
-        .child(match operation.conflicts {
-            0 => go_on.build().on_press(|s: &mut State, _tx: &mut Tx| {
-                crate::notice::run(s, "operation.continue")
+    ui::dock_box("operation").child(
+        row()
+            .w_full()
+            .pl(18.0)
+            .pr(12.0)
+            .py(12.0)
+            .gap(8.0)
+            .items_center()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(ui::words(title, t::ui_strong(), t::text_strong()))
+                    .child(sub),
+            )
+            .child(act("operation-abort", "Abort", "operation.abort", true))
+            .children(
+                operation
+                    .can_skip()
+                    .then(|| act("operation-skip", "Skip commit", "operation.skip", false)),
+            )
+            .child(match operation.conflicts {
+                0 => go_on.build().on_press(|s: &mut State, _tx: &mut Tx| {
+                    crate::notice::run(s, "operation.continue")
+                }),
+                _ => go_on.unavailable("Unresolved conflicts").build(),
             }),
-            _ => go_on.unavailable("Unresolved conflicts").build(),
-        })
+    )
 }
 
-/// The header: which worktree this is, and the view switch. A screen chains
-/// its own items onto it. While the sidebar is hidden it starts past the
-/// window's own controls, with the button that brings the sidebar back.
+/// The header: which worktree this is, the view switch, and for a view how
+/// its diffs are laid out and Push. A screen chains its own items onto it.
+/// While the sidebar is hidden it starts past the window's own controls,
+/// with the button that brings the sidebar back.
 pub fn strip(s: &State) -> El {
     let mut strip = row()
         .key("strip")
@@ -142,8 +162,6 @@ pub fn strip(s: &State) -> El {
         .pr(12.0)
         .gap(12.0)
         .items_center()
-        .fill(t::strip())
-        .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
         .window_drag();
     if s.project.is_none() {
         return strip
@@ -158,32 +176,100 @@ pub fn strip(s: &State) -> El {
             .pl(s.sidebar.leading.get())
             .child(crate::sidebar::toggle(s));
     }
-    strip.child(place(s)).child(view_switch(s))
+    let strip = strip.child(place(s));
+    if s.screen == Screen::Worktrees {
+        return strip;
+    }
+    let strip = strip.child(view_switch(s));
+    if !Screen::VIEWS.contains(&s.screen) {
+        return strip;
+    }
+    let diffs = s.screen != Screen::History || s.history.shows_file();
+    strip
+        .child(ui::spring())
+        .children(diffs.then(|| crate::diff::layout_button(s)))
+        .child(push(s))
 }
 
-/// The repository and the branch checked out here.
+/// Push, with how much there is to. Its popover says what.
+fn push(s: &State) -> El {
+    use screens::preview::{self, Kind};
+    let upstream = s.head_branch().map(|b| b.upstream.as_ref());
+    let ahead = upstream.flatten().and_then(|up| up.ahead);
+    let button = Button::new("push", "Push");
+    let button = match ahead {
+        Some(n) if n > 0 => button.detail(refs::ahead_text(n)),
+        _ => button,
+    };
+    let why = match upstream {
+        None if s.answered("branches") => Some("No branch"),
+        None => Some("Loading"),
+        Some(Some(_)) if ahead == Some(0) => Some("Nothing to push"),
+        _ if s.operation.is_some() => Some("Unfinished operation"),
+        _ => None,
+    };
+    if let Some(why) = why {
+        return button.unavailable(why).build();
+    }
+    preview::wire(
+        button
+            .halo(preview::is_open(s, Kind::Push))
+            .build()
+            .help_keys(["⇧⌘P"])
+            .on_press(|s: &mut State, _tx: &mut Tx| preview::start(s, Kind::Push)),
+        Kind::Push,
+    )
+}
+
+/// The repository, which leads to its page, and the branch checked out here.
 fn place(s: &State) -> El {
-    let project = s.project.as_ref().map_or("", |p| p.name.as_str());
-    let branch = crate::sidebar::here_name(s);
+    let (project, branch) = match s.screen {
+        Screen::Worktrees => screens::worktrees::heading(s),
+        _ => (
+            s.project.as_ref().map_or(String::new(), |p| p.name.clone()),
+            crate::sidebar::here_name(s).to_string(),
+        ),
+    };
+    let project = ui::words(project, t::place(), t::muted())
+        .key("place-project")
+        .shrink_by(0.0);
+    let project = match &s.project {
+        Some(p) if s.screen != Screen::Worktrees => {
+            let root = p.root.clone();
+            project
+                .px(4.0)
+                .radius(t::RADIUS_TAG)
+                .hover_fill(t::row_on())
+                .focusable(true)
+                .focus_ring(2.0, 2.0, t::accent())
+                .help("Worktrees")
+                .on_press(move |s: &mut State, _: &mut Tx| screens::worktrees::open(s, &root))
+        }
+        _ => project.px(4.0),
+    };
     row()
         .key("place")
         .min_w(40.0)
         .shrink_by(1.0)
-        .gap(6.0)
+        .gap(9.0)
         .items_center()
-        .child(ui::words(project.to_string(), t::title_quiet(), t::muted()).shrink_by(0.0))
-        .child(ui::words("/", t::title_quiet(), t::faint()).shrink_by(0.0))
+        .child(project)
+        .child(ui::words("/", t::place(), t::muted()).shrink_by(0.0))
         .child(
-            ui::words(branch.to_string(), t::title(), t::text_strong())
+            ui::words(branch, t::place_strong(), t::text_strong())
                 .min_w(0.0)
                 .truncate(),
         )
 }
 
-/// The Changes / Review / History switch. On a screen that is none of them,
-/// the way back to each.
+/// The Changes / Review / History switch, with what waits behind each. On a
+/// screen that is none of them, the way back to each.
 fn view_switch(s: &State) -> El {
-    let segments = ["Changes", "Review", "History"].map(ui::Segment::new);
-    ui::Segmented::new("views", segments.into(), s.screen.view_index())
+    let segments = vec![
+        ui::Segment::new("Changes").count(s.changed_files().unwrap_or(0)),
+        ui::Segment::new("Review").count(s.review.unreviewed()),
+        ui::Segment::new("History"),
+    ];
+    ui::Segmented::new("views", segments, s.screen.view_index())
         .build(&s.pills, |s, i, _| s.show(Screen::VIEWS[i]))
 }

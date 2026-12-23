@@ -6,6 +6,7 @@
 //! per repository, and draws them. A repository is read once it is unfolded,
 //! never before; one left folded costs nothing.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use gitten_app::checkouts::{self, Depth};
 use gitten_app::clock;
 use gitten_core::checkouts::{Checkout, IDLE_AFTER_DAYS, State as Standing, list};
 use gitten_core::{refs, time};
-use rune::{Color, El, Tx, col, el, row};
+use rune::{Color, El, Tx, col, el, icon, row};
 
 use crate::state::{Screen, State};
 use crate::tokens as t;
@@ -126,6 +127,38 @@ fn ask(s: &mut State, root: &Path, depth: Depth, now: f64) {
     }
 }
 
+/// The repositories to keep read: those unfolded, and the one whose page is
+/// showing.
+fn watched(s: &State) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = s.sidebar.unfolded.iter().cloned().collect();
+    if s.screen == Screen::Worktrees
+        && let Some(root) = crate::screens::worktrees::root_of(s)
+        && !all.contains(&root)
+    {
+        all.push(root);
+    }
+    all
+}
+
+/// Reads all of `root`'s worktrees again, now.
+pub fn read_again(s: &mut State, root: &Path, tx: &mut Tx) {
+    ask(s, root, Depth::Everything, tx.clock());
+    tx.request_poll();
+}
+
+/// `root`'s worktrees as last read, and whether they were: before that, the
+/// repository on screen has at least its listing.
+pub fn checkouts<'a>(s: &'a State, root: &Path) -> (Cow<'a, [Checkout]>, bool) {
+    match s.sidebar.trees.get(root).filter(|tree| tree.read) {
+        Some(tree) => (Cow::Borrowed(&tree.project.checkouts), true),
+        None if s.project.as_ref().is_some_and(|p| p.root == root) => (
+            Cow::Owned(list(&s.worktrees, s.trunk.as_deref(), &[])),
+            false,
+        ),
+        None => (Cow::Borrowed(&[]), false),
+    }
+}
+
 /// Every poll. True when something it shows changed.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let Some(here) = s.project.as_ref().map(|p| p.root.clone()) else {
@@ -171,7 +204,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             ask(s, &root, depth, now);
         }
     }
-    let unfolded: Vec<PathBuf> = s.sidebar.unfolded.iter().cloned().collect();
+    let unfolded = watched(s);
     for root in unfolded {
         let Some(tree) = s.sidebar.trees.get(&root) else {
             // The page is read first: this runs a `git status` per worktree.
@@ -195,7 +228,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 
 /// The window came to the front: whatever moved meanwhile was not watched.
 pub fn focused(s: &mut State, now: f64) {
-    let unfolded: Vec<PathBuf> = s.sidebar.unfolded.iter().cloned().collect();
+    let unfolded = watched(s);
     for root in unfolded {
         let old = s
             .sidebar
@@ -220,7 +253,7 @@ fn fold(set: &mut HashSet<PathBuf>, root: &Path) {
 }
 
 /// Shows `path`, a worktree of the repository at `root`, from its top.
-fn open(s: &mut State, root: &Path, path: &[u8], tx: &mut Tx) {
+pub fn open(s: &mut State, root: &Path, path: &[u8], tx: &mut Tx) {
     if s.project.as_ref().is_some_and(|p| p.root == root) {
         s.open_desk(path);
         tx.request_poll();
@@ -291,8 +324,8 @@ fn jump(s: &State) -> El {
         .w_full()
         .shrink_by(0.0)
         .px(10.0)
-        .pb(8.0)
-        .gap(4.0)
+        .pb(10.0)
+        .gap(2.0)
         .items_center()
         .child(ui::goto_field().grow(1.0).min_w(0.0))
         .child(
@@ -335,35 +368,11 @@ fn projects(s: &State) -> El {
     // By name: the order they were opened in moves with every press here.
     lines.sort_by_cached_key(|l| (l.name.to_lowercase(), l.root));
     let now = clock::now();
-    let mut out = col()
-        .key("projects")
-        .w_full()
-        .px(8.0)
-        .pb(12.0)
-        .child(heading(s));
+    let mut out = col().key("projects").w_full().gap(1.0).px(8.0).pb(12.0);
     for line in &lines {
         out = project(s, out, line, now);
     }
     out
-}
-
-fn heading(s: &State) -> El {
-    row()
-        .key("projects-heading")
-        .w_full()
-        .h(30.0)
-        .shrink_by(0.0)
-        .pl(8.0)
-        .items_center()
-        .child(ui::words("Projects", t::caption(), t::label()))
-        .child(ui::spring())
-        .child(
-            ui::icon_button("repo", &ui::ICON_FOLDER, crate::repos::is_open(s))
-                .help("Open a repository")
-                .help_keys(["⌘O"])
-                .label("Repositories")
-                .on_press(|s: &mut State, tx: &mut Tx| crate::repos::toggle(s, tx)),
-        )
 }
 
 /// One repository: its heading, and its worktrees while it is unfolded.
@@ -371,36 +380,44 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
     let m = &s.sidebar;
     let on = s.project.as_ref().is_some_and(|p| p.root == line.root);
     let unfolded = m.unfolded.contains(line.root);
-    let tree = m.trees.get(line.root).filter(|tree| tree.read);
-    // Before its first read, the one on screen has at least its listing.
-    let listed;
-    let rows: &[Checkout] = match tree {
-        Some(tree) => &tree.project.checkouts,
-        None if on => {
-            listed = list(&s.worktrees, s.trunk.as_deref(), &[]);
-            &listed
-        }
-        None => &[],
-    };
+    let (rows, read) = checkouts(s, line.root);
+    let rows: &[Checkout] = &rows;
     let count = match rows.len() {
         0 => line.worktrees,
         n => n,
     };
+    let fold_root = line.root.to_path_buf();
+    let shown = s.screen == Screen::Worktrees
+        && crate::screens::worktrees::root_of(s).as_deref() == Some(line.root);
     let mut head = row()
         .key(format!("project:{}", line.root.display()))
         .w_full()
-        .h(34.0)
+        .h(36.0)
         .shrink_by(0.0)
-        .pl(4.0)
-        .pr(8.0)
-        .gap(6.0)
+        .pl(3.0)
+        .pr(10.0)
+        .gap(9.0)
         .items_center()
         .radius(t::RADIUS_ROW)
+        .fill(if shown {
+            t::row_on()
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(t::row_on())
         .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
         .focusable(true)
         .focus_ring(2.0, -2.0, t::accent())
-        .child(ui::disclosure("project-fold", unfolded))
+        .child(
+            ui::disclosure("project-fold", unfolded)
+                .focusable(true)
+                .help(if unfolded { "Fold" } else { "Expand" })
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.animated();
+                    fold(&mut s.sidebar.unfolded, &fold_root);
+                    tx.request_poll();
+                }),
+        )
         .child(tile(line.name))
         .child(
             ui::words(line.name.to_string(), t::ui_strong(), t::text_strong())
@@ -413,10 +430,10 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
     }
     let root = line.root.to_path_buf();
     head = head
-        .child(ui::words(count.to_string(), t::small(), t::muted()).shrink_by(0.0))
+        .child(ui::words(count.to_string(), t::caption(), t::muted()).shrink_by(0.0))
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            tx.animated();
-            fold(&mut s.sidebar.unfolded, &root);
+            tx.color_motion(t::motion::EASE);
+            crate::screens::worktrees::open(s, &root);
             tx.request_poll();
         });
     let mut out = out.child(head);
@@ -428,7 +445,7 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
     for c in rows {
         if is_here(c) || c.trunk {
             out = out.child(worktree(s, line.root, c, is_here(c), now));
-        } else if tree.is_none() {
+        } else if !read {
             // Whether it is idle is not known yet: it waits, rather than
             // showing now and folding away a moment later.
         } else if c.idle(now) {
@@ -448,7 +465,7 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
     }
     out.child(
         el().key(format!("project-gap:{}", line.root.display()))
-            .h(8.0)
+            .h(2.0)
             .shrink_by(0.0),
     )
 }
@@ -462,11 +479,7 @@ fn tile(name: &str) -> El {
         .items_center()
         .justify_center()
         .fill(t::chip())
-        .child(ui::words(
-            initial.to_string(),
-            t::section().tracking(0.0),
-            t::text_soft(),
-        ))
+        .child(ui::words(initial.to_string(), t::tile(), t::idle()))
 }
 
 /// What a folded repository holds, a dot for each kind.
@@ -495,11 +508,11 @@ fn idle_head(root: &Path, count: usize, shown: bool) -> El {
     row()
         .key(key)
         .w_full()
-        .h(30.0)
+        .h(32.0)
         .shrink_by(0.0)
-        .pl(22.0)
-        .pr(8.0)
-        .gap(3.0)
+        .pl(30.0)
+        .pr(10.0)
+        .gap(6.0)
         .items_center()
         .radius(t::RADIUS_ROW)
         .hover_fill(t::row_on())
@@ -512,11 +525,21 @@ fn idle_head(root: &Path, count: usize, shown: bool) -> El {
             t::muted(),
         ))
         .child(ui::spring())
-        .child(ui::words(count.to_string(), t::small(), t::muted()))
+        .child(ui::words(count.to_string(), t::caption(), t::muted()))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.animated();
             fold(&mut s.sidebar.idle_shown, &root);
         })
+}
+
+/// The colour of the dot before a worktree's name.
+pub fn dot(c: &Checkout, standing: Standing) -> Color {
+    match standing {
+        Standing::Stopped(_) => t::warn(),
+        Standing::Edited(_) | Standing::Ahead(_) if c.agent() => t::ai(),
+        Standing::Edited(_) | Standing::Ahead(_) => t::accent(),
+        Standing::Calm => t::faint(),
+    }
 }
 
 fn worktree(s: &State, root: &Path, c: &Checkout, here: bool, now: i64) -> El {
@@ -525,12 +548,7 @@ fn worktree(s: &State, root: &Path, c: &Checkout, here: bool, now: i64) -> El {
     let live = here.then(|| live(s, c));
     let c = live.as_ref().unwrap_or(c);
     let standing = c.state();
-    let dot = match standing {
-        Standing::Stopped(_) => t::warn(),
-        Standing::Edited(_) | Standing::Ahead(_) if c.agent() => t::ai(),
-        Standing::Edited(_) | Standing::Ahead(_) => t::accent(),
-        Standing::Calm => t::faint(),
-    };
+    let dot = dot(c, standing);
     let on = here && Screen::VIEWS.contains(&s.screen);
     let (quiet, own) = c.name_parts();
     let own_color = match (on, standing) {
@@ -558,30 +576,28 @@ fn worktree(s: &State, root: &Path, c: &Checkout, here: bool, now: i64) -> El {
                     .truncate(),
             ),
         )
-        .children(side.map(|text| ui::words(text, t::small(), t::muted()).shrink_by(0.0)));
+        .children(side.map(|text| ui::words(text, t::caption(), t::muted()).shrink_by(0.0)));
     let detail = detail(c, standing);
     let tall = detail.is_some();
     let open_root = root.to_path_buf();
     let path = c.path.clone();
-    row()
+    let row = row()
         .key(format!("worktree:{}", String::from_utf8_lossy(&c.path)))
         .w_full()
         .min_w(0.0)
-        .h(if tall { 48.0 } else { 30.0 })
-        .shrink_by(0.0)
-        .pl(28.0)
-        .pr(8.0)
+        .h(if tall { 53.0 } else { 32.0 })
+        .px(10.0)
         .gap(9.0)
         .items_center()
         .radius(t::RADIUS_ROW)
-        .fill(if on { t::on() } else { Color::TRANSPARENT })
-        .hover_fill(if on { t::on() } else { t::row_on() })
+        .fill(if on { t::row_on() } else { Color::TRANSPARENT })
+        .hover_fill(if on { t::row_on() } else { t::row_hover() })
         .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
         .focusable(true)
         .focus_ring(2.0, -2.0, t::accent())
         .label(c.name.clone())
         .on_press(move |s: &mut State, tx: &mut Tx| open(s, &open_root, &path, tx))
-        .child(ui::dot(dot, 7.0).shrink_by(0.0))
+        .child(ui::dot(dot, 8.0).shrink_by(0.0))
         .child(
             col()
                 .grow(1.0)
@@ -589,7 +605,23 @@ fn worktree(s: &State, root: &Path, c: &Checkout, here: bool, now: i64) -> El {
                 .gap(3.0)
                 .child(first)
                 .children(detail),
-        )
+        );
+    el().key(format!("place:{}", String::from_utf8_lossy(&c.path)))
+        .w_full()
+        .shrink_by(0.0)
+        .pl(24.0)
+        .child(row)
+}
+
+/// The worktree on screen, as last read, or as listed before that.
+pub fn checkout(s: &State) -> Option<Checkout> {
+    let root = &s.project.as_ref()?.root;
+    let find = |all: &[Checkout]| all.iter().find(|c| c.path == s.here_bytes).cloned();
+    s.sidebar
+        .trees
+        .get(root)
+        .and_then(|tree| find(&tree.project.checkouts))
+        .or_else(|| find(&list(&s.worktrees, s.trunk.as_deref(), &[])))
 }
 
 /// What the worktree on screen is called: its branch, also while a rebase has
@@ -622,7 +654,7 @@ fn live(s: &State, c: &Checkout) -> Checkout {
 
 /// The second line of a worktree with something to say.
 fn detail(c: &Checkout, standing: Standing) -> Option<El> {
-    let quiet = |text: String, color| ui::words(text, t::small(), color).shrink_by(0.0);
+    let quiet = |text: String, color| ui::words(text, t::caption(), color).shrink_by(0.0);
     let line = row().w_full().min_w(0.0).gap(7.0).items_center().clip_x();
     let line = match standing {
         Standing::Calm => return None,
@@ -631,7 +663,11 @@ fn detail(c: &Checkout, standing: Standing) -> Option<El> {
                 0 => "no conflicts left".to_string(),
                 n => ui::count(n, "conflict"),
             };
-            line.child(quiet(format!("{}, {left}", op.kind.word()), t::warn()))
+            let steps = op
+                .steps
+                .map_or(String::new(), |(at, of)| format!(" {at} of {of}"));
+            let text = format!("{}{steps}, {left}", op.kind.word());
+            line.child(quiet(text, t::warn()))
         }
         Standing::Ahead(n) => {
             let color = if c.agent() { t::ai() } else { t::muted() };
@@ -697,12 +733,30 @@ fn foot(s: &State) -> El {
             Screen::Operations,
             "Operations",
         ))
-        .child(ui::spring())
-        .children(fetched.map(|text| ui::words(text, t::small(), t::muted()).shrink_by(0.0)))
         .child(
-            ui::icon_button("fetch", &ui::ICON_FETCH, false)
+            ui::icon_button("repo", &ui::ICON_FOLDER, crate::repos::is_open(s))
+                .help("Open a repository")
+                .help_keys(["⌘O"])
+                .label("Repositories")
+                .on_press(|s: &mut State, tx: &mut Tx| crate::repos::toggle(s, tx)),
+        )
+        .child(ui::spring())
+        .child(
+            row()
+                .key("fetch")
+                .h(t::BUTTON_H)
+                .shrink_by(0.0)
+                .px(9.0)
+                .gap(7.0)
+                .items_center()
+                .radius(t::RADIUS_CONTROL)
+                .hover_fill(t::row_on())
+                .focusable(true)
+                .focus_ring(2.0, -2.0, t::accent())
                 .help("Fetch")
                 .label("Fetch")
+                .children(fetched.map(|text| ui::words(text, t::caption(), t::idle())))
+                .child(icon(&ui::ICON_FETCH, 15.0).color(t::idle()))
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     crate::desks::command(s, "repo.fetch", tx);
                 }),

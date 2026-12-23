@@ -101,18 +101,31 @@ task; match them.
 
 | screen | file | state |
 |---|---|---|
-| Changes | `changes.rs` | files, hunks, stashes, conflicts, one draft commit; reference |
-| History | `history.rs` | log, commit detail, a file's diff in place of the list |
+| Changes | `changes.rs` (+ `changes/`) | every changed file on one page, files and stashes in the panel, conflicts, one draft commit; reference |
+| History | `history.rs` | log, the commit and its files in the panel, a file's diff in place of the list |
+| Worktrees | `worktrees.rs` | a repository's worktrees in one table, several removed at once |
 | Operations | `operations.rs` | HEAD's reflog, Restore |
 | Map | `map.rs` | map and list; check out, worktree, merge, rebase, delete |
 | Review | `review/mod.rs` (+ `review/notes_ui.rs`) | task 4 |
 | Settings | `settings.rs` | every `gitten.toml` knob (registry in `gitten-app`), Motion, read-only Shortcuts |
-| Push / Pull previews | `changes.rs` strip | task 5 |
+| Push / Pull previews | `preview.rs`, hung off the header | task 5 |
 | Sidebar | `src/sidebar.rs` | repositories, their worktrees and the state of each; beside every screen |
 | Repositories | `src/repos.rs` | what a window outside any repository opens on |
 
 ### What every screen shares
 
+- **A view's shape** is `shell::page`: its scroll of cards, a panel of cards
+  at the right (`ui::panel`, `ui::panel_card`, led by `facts::card`), and
+  floating over the end of the scroll one box for what the page is for
+  (`ui::dock_box`: the commit, the review to send). An unfinished merge or
+  rebase takes that box's place, and a notice sits above it.
+- **A file's diff is a card** (`changes/card.rs`), the same on every view.
+  Changes reads its page of them in `changes/page.rs`, newest question wins.
+- **Nothing being read moves.** A diff, a card, marking one reviewed, folding it
+  and jumping to the next all happen at once (`tx.settle()`). Motion is for what
+  is around the code: tabs, the sidebar, the panel's lists, popovers.
+- **A popover** hangs off the root (`shell.rs`), mounted before what holds its
+  anchor. Mounted any deeper it is painted under the cards.
 - **The sidebar** (`sidebar.rs`, ⌘B) is how the window moves between
   worktrees and repositories; there are no tabs. What a row says is
   `gitten_core::checkouts`, read by `gitten_app::checkouts` off the UI thread:

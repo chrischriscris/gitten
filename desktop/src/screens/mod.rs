@@ -8,12 +8,14 @@ use rune::{El, Tx};
 use crate::state::{Screen, State};
 
 pub mod changes;
+pub mod facts;
 pub mod history;
 pub mod map;
 pub mod operations;
 pub mod preview;
 pub mod review;
 pub mod settings;
+pub mod worktrees;
 
 /// Every frame, each screen folds in its own background answers. True when
 /// one of them changed what it shows.
@@ -27,7 +29,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let d = operations::poll(s);
     let e = preview::poll(s);
     let f = settings::poll(s);
-    let g = changes::poll(s);
+    let g = changes::poll(s, tx);
     let h = changes::switch::tick(s, tx);
     a || b || c || d || e || f || g || h
 }
@@ -37,9 +39,11 @@ pub fn strip(s: &State) -> El {
         Screen::Changes => changes::strip(s),
         Screen::Review => review::strip(s),
         Screen::History => history::strip(s),
-        Screen::Map | Screen::Operations | Screen::Settings | Screen::Repositories => {
-            crate::shell::strip(s)
-        }
+        Screen::Map
+        | Screen::Operations
+        | Screen::Settings
+        | Screen::Repositories
+        | Screen::Worktrees => crate::shell::strip(s),
     }
 }
 
@@ -52,5 +56,6 @@ pub fn body(s: &State) -> El {
         Screen::Operations => operations::body(s),
         Screen::Settings => settings::body(s),
         Screen::Repositories => crate::repos::body(s),
+        Screen::Worktrees => worktrees::body(s),
     }
 }
