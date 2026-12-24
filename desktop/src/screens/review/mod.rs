@@ -2203,8 +2203,7 @@ fn card_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
     }
 }
 
-/// Row `i`: that hunk's card, with the gap to the next card in its padding.
-/// It comes, goes and folds at once.
+/// Row `i`: that hunk's card.
 fn card_row(s: &State, i: usize) -> El {
     let m = &s.review;
     let mark = crate::keys::cap(s, "review", "review.mark");
@@ -2212,10 +2211,7 @@ fn card_row(s: &State, i: usize) -> El {
         return el().w_full();
     };
     let reviewed = m.reviewed.contains(&item.id);
-    el().w_full()
-        .pb(t::CARD_GAP)
-        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
-        .child(hunk_card(s, item, &mark, reviewed))
+    ui::card_row(hunk_card(s, item, &mark, reviewed))
 }
 
 /// What row `i` will measure, before it mounts ([`Model::card_height`]).
@@ -2258,11 +2254,9 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
         // The head sticks while its card scrolls through the viewport: a
         // card taller than the pane keeps its path, range, tag and
         // Reviewed button at the viewport's top until the card's bottom
-        // pushes it off. Flush with the top, so no line sliver shows in
-        // the pane's padding above it; the head's own fill is opaque, so
-        // lines pass under it, not through it.
-        ui::card_head()
-            .sticky_top(0.0)
+        // pushes it off. Its fill is opaque, so lines pass under it, not
+        // through it.
+        ui::sticky_card_head()
             .child(fold_chevron(item, open))
             .child(label)
             .children(
@@ -2327,8 +2321,7 @@ fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str) -> El {
     label = label.child(ui::muted(lines_text).truncate().shrink_by(1000.0).ml(10.0));
     // Stuck like a hunk card's head, and filled like it so the lines
     // scrolling under it stay covered.
-    let head = ui::card_head()
-        .sticky_top(0.0)
+    let head = ui::sticky_card_head()
         .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
         .child(label)
         .child(ui::spring())

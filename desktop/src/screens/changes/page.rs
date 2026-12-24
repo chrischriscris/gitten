@@ -786,16 +786,13 @@ pub fn view(s: &State) -> El {
     )
 }
 
-/// Row `i`: a file's card, with the gap to the next one under it.
+/// Row `i`: a file's card.
 fn card_row(s: &State, i: usize) -> El {
     let page = &s.changes.page;
     let Some(card) = page.cards.get(i) else {
         return el();
     };
-    el().w_full()
-        .pb(t::CARD_GAP)
-        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
-        .child(file_card(s, i, card))
+    ui::card_row(file_card(s, i, card))
 }
 
 fn file_card(s: &State, i: usize, card: &Card) -> El {
@@ -803,8 +800,7 @@ fn file_card(s: &State, i: usize, card: &Card) -> El {
     let file = &page.painted[i];
     let folded = page.folded(i);
     let shown = card::pictured(&page.media, file, card.of.as_ref()).filter(|_| !folded);
-    let head = ui::card_head()
-        .sticky_top(0.0)
+    let head = ui::sticky_card_head()
         .child(
             ui::disclosure(format!("{}-fold", card.key), !folded)
                 .focusable(true)

@@ -1155,6 +1155,46 @@ pub fn card_head() -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
 }
 
+/// A [`card_head`] that stays at the top of the page while its card scrolls
+/// under it, where the first card's head rests. The card goes in a
+/// [`card_row`], which gives the stuck head its top edge.
+pub fn sticky_card_head() -> El {
+    card_head().sticky_top(t::PAGE_PT)
+}
+
+/// A card on a page of them, with the gap to the next one under it. It
+/// comes, goes and folds at once.
+///
+/// The card's own top edge scrolls away while its head is stuck, so the row
+/// draws that edge again over the head: the outline round its corners, and
+/// the page's colour outside of them. It is the row's and not the head's
+/// because a card clips what it holds inside its border, which would leave
+/// the sides standing above the corners.
+pub fn card_row(card: El) -> El {
+    const R: f32 = t::RADIUS_CARD;
+    let line = |out: f32, width: f32, color| {
+        // As tall as its corners need, short of the bottom ones: a card
+        // pushed off the page still ends in its own.
+        el().pin(Some(-out), Some(-out), Some(-out), None)
+            .h(2.0 * (R + out))
+            .corners([R + out, R + out, 0.0, 0.0])
+            .border_sides([width, width, 0.0, width], color)
+            .stuck_reveal(1.0)
+    };
+    let edge = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(t::CARD_HEAD_H)
+        .sticky_top(t::PAGE_PT)
+        .child(line(R, R, t::bg()))
+        .child(line(0.0, 1.0, t::line_card()))
+        .inert();
+    el().w_full()
+        .pb(t::CARD_GAP)
+        .transition_motion(t::motion::INSTANT, t::motion::INSTANT)
+        .child(card)
+        .child(edge)
+}
+
 /// A panel of cards on the page itself, on the right of a screen. It scrolls
 /// whole, and sits in its slot like any rail.
 pub fn panel(key: &str, width: f32, cards: impl IntoIterator<Item = El>) -> El {

@@ -199,8 +199,8 @@ impl Model {
         let named = (0, "history-file-0".to_string(), 0.0);
         Some(Stands {
             cards: vec![Stand::new(named, file, hunks, |h| over[h])],
-            scroll,
-            pad: 0.0,
+            scroll: scroll - t::PAGE_PT,
+            pad: t::PAGE_PT,
             view,
             end: t::CARD_HEAD_H + card::height(file, &over) + 24.0,
         })
@@ -447,8 +447,7 @@ fn file_pane(s: &State, open: &Open) -> El {
             let stats = card::stats(file.adds, file.dels, file.moved);
             ui::card("history-file-0")
                 .child(
-                    ui::card_head()
-                        .sticky_top(0.0)
+                    ui::sticky_card_head()
                         .child(ui::path(&file.path))
                         .child(ui::spring())
                         .children(card::document(s, 0, file, Some(&open.of), OPEN))
@@ -475,8 +474,9 @@ fn file_pane(s: &State, open: &Open) -> El {
         .min_h(0.0)
         .pl(t::PAGE_PL)
         .pr(t::PAGE_PR)
-        .pb(24.0)
-        .child(card)
+        .pt(t::PAGE_PT)
+        .pb(24.0 - t::CARD_GAP)
+        .child(ui::card_row(card))
         .scroll(ScrollSpec::default())
         .on_scroll_offset({
             let at = open.at.clone();
