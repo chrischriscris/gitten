@@ -97,6 +97,7 @@ pub fn command(s: &mut State, name: &str, tx: &mut Tx) {
         "workspace.toggle-sidebar" | "workspace.toggle-inspector" => {
             toggle_pane(s, name);
         }
+        name if crate::order::command(s, name, tx) => {}
         name => crate::notice::run(s, name),
     }
 }

@@ -142,8 +142,17 @@ task; match them.
   a repository only once it is unfolded, its worktrees in use every ten
   seconds while the window is in front, its idle ones (two days untouched) on
   coming back to it, once a minute at most. Those reads take no git lock,
-  since an agent may be writing there. Rows are in name order and never move
-  because of what happens in them.
+  since an agent may be writing there.
+- **The order of its rows** (`order.rs`) is what was touched last, the name, or
+  one laid out by hand, for the repositories and for each one's worktrees; what
+  an order is lives in `gitten_core::order`, and `gitten_app::order` keeps it in
+  a file beside the recent repositories. Agents change what was touched last
+  every few seconds, so a list sorted by it is sorted again only on coming back
+  to the window or unfolding it, and never under the pointer. Dragging a row, or
+  ⌥↑ and ⌥↓ on it, starts from what is on screen and makes the order manual; a
+  worktree the manual order does not know yet goes on top. Trunk's is always
+  first and the idle ones stay folded away. A repository in hand is its heading
+  alone, since with its rows it would cover the places it could go.
 - **Verbs** go through `notice::run(s, "command.name")`. It dispatches the
   shared command, and a question the command asks comes back as a notice with
   a button that says the verb. Never answer a click with "press again".

@@ -65,6 +65,7 @@ pub mod dispatch;
 pub mod env;
 pub mod jobs;
 pub mod notes;
+pub mod order;
 pub mod panes;
 pub mod patchwork;
 pub mod projects;

@@ -12,7 +12,8 @@ use std::rc::Rc;
 
 use rune::tok::TextStyle;
 use rune::{
-    Anim, Color, Cursor, Drag, El, Icon, KeyEvent, Phase, Transition, Tx, col, el, icon, row, text,
+    Align, Anim, Color, Cursor, Drag, El, Icon, KeyEvent, Phase, Side as Edge, Transition, Tx, col,
+    el, icon, row, text,
 };
 use rune_kit_core::PaneState;
 use rune_kit_core::shell::{INSPECTOR, SIDEBAR};
@@ -1324,6 +1325,56 @@ pub fn floating(key: impl Into<String>) -> El {
         .shadow(20.0, 48.0, Color::BLACK.alpha(0.6))
 }
 
+/// One choice of a [`menu`].
+pub fn menu_row(key: String, label: impl Into<String>, chosen: bool) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t::RADIUS_ROW)
+        .hover_fill(t::row_on())
+        .focusable(true)
+        .focus_ring(2.0, -2.0, t::accent())
+        .child(ui(label).min_w(0.0).truncate())
+        .child(spring())
+        .children(chosen.then(|| icon(&ICON_TICK, 14.0).color(t::accent_text())))
+}
+
+/// A menu hanging from `anchor`, over what closes it when pressed outside.
+pub fn menu(
+    anchor: &str,
+    side: Edge,
+    width: f32,
+    rows: impl IntoIterator<Item = El>,
+    close: fn(&mut State),
+) -> [El; 2] {
+    let list = col().w_full().children(rows);
+    [
+        el().key(format!("{anchor}-backdrop"))
+            .w_full()
+            .h_full()
+            .anchored_backdrop(anchor)
+            .on_press(move |s: &mut State, _: &mut Tx| close(s)),
+        floating(format!("{anchor}-menu"))
+            .anchored_fit(anchor, side, Align::Start, 6.0)
+            .w(width)
+            .px(6.0)
+            .py(6.0)
+            .on_escape(move |s: &mut State, _: &mut Tx| close(s))
+            .child(bar(list.scroll(Default::default()).max_h(320.0))),
+    ]
+}
+
+/// Rune's kit, for the parts of it that ask for one. None of its colours are
+/// drawn: what is on screen comes from the tokens.
+pub fn kit() -> Rc<rune_kit_core::Kit> {
+    thread_local!(static KIT: Rc<rune_kit_core::Kit> = Rc::new(rune_kit_core::Kit::neutral(true)));
+    KIT.with(Rc::clone)
+}
+
 /// A two-column `term  value` grid, as the popovers and detail rails use.
 pub fn facts(rows: &[(&str, El)], term_w: f32) -> El {
     let mut c = col().w_full().gap(5.0);
@@ -1484,6 +1535,12 @@ pub static ICON_CLOSE: Icon = Icon::svg(
 pub static ICON_GEAR: Icon = Icon::svg(
     "gitten-gear",
     r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6.17 3.24L6.72 1.42L9.28 1.42L9.83 3.24L10.07 3.34L11.75 2.45L13.55 4.25L12.66 5.93L12.76 6.17L14.58 6.72L14.58 9.28L12.76 9.83L12.66 10.07L13.55 11.75L11.75 13.55L10.07 12.66L9.83 12.76L9.28 14.58L6.72 14.58L6.17 12.76L5.93 12.66L4.25 13.55L2.45 11.75L3.34 10.07L3.24 9.83L1.42 9.28L1.42 6.72L3.24 6.17L3.34 5.93L2.45 4.25L4.25 2.45L5.93 3.34Z"/><circle cx="8" cy="8" r="2.1"/></svg>"#,
+);
+
+/// Puts a list in order: lines getting shorter.
+pub static ICON_SORT: Icon = Icon::svg(
+    "gitten-sort",
+    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.2h11M4.5 8h7M6.5 11.8h3"/></svg>"#,
 );
 
 /// The filter mark in the worktree picker's field.

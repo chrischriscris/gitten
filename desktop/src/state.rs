@@ -157,6 +157,8 @@ pub enum Popover {
     Desks,
     Repos,
     Palette,
+    /// A repository's sort menu, in the sidebar.
+    Sort,
 }
 
 /// What the worker derives from an answer before sending it: the expensive

@@ -58,6 +58,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(crate::palette::backdrop())
             .child(crate::palette::overlay(s));
     }
+    if crate::order::is_open(s) {
+        root = root.children(crate::order::menu(s));
+    }
     root = root.children(screens::preview::overlay(s));
     if s.screen == Screen::Review {
         root = screens::review::menus(root, &s.review);

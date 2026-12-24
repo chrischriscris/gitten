@@ -34,6 +34,7 @@ pub mod markdown;
 pub mod notes;
 pub mod operation;
 pub mod oplog;
+pub mod order;
 pub mod par;
 pub mod patch;
 pub mod patchclip;

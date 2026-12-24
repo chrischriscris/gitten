@@ -301,6 +301,16 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `worktrees.remove` | `worktrees: d` | yes | — | [main.rs](../tui/src/main.rs) | — | forget the selected checkout, asked twice — force on the third past dirt |
 | `worktrees.switch` | `worktrees: space` |  | — | [main.rs](../tui/src/main.rs) | — | open the selected checkout as a repository |
 | `worktrees.search` | `worktrees: /` |  | — | [main.rs](../tui/src/main.rs) | — | search the worktrees |
+| `worktrees.sort-recent` |  |  | [order.rs](../desktop/src/order.rs) | — | — | sort the worktrees by what was touched last |
+| `worktrees.sort-name` |  |  | [order.rs](../desktop/src/order.rs) | — | — | sort the worktrees by name |
+| `worktrees.sort-manual` |  |  | [order.rs](../desktop/src/order.rs) | — | — | keep the worktrees where they were put |
+
+## sidebar
+
+| command | keys | writes | desktop | tui | web | does |
+|---|---|---|---|---|---|---|
+| `sidebar.move-up` | `sidebar: alt-up` |  | [order.rs](../desktop/src/order.rs) | — | — | move the worktree up its list |
+| `sidebar.move-down` | `sidebar: alt-down` |  | [order.rs](../desktop/src/order.rs) | — | — | move the worktree down its list |
 
 ## stashes
 
@@ -361,6 +371,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `project.prev` |  |  | — | [main.rs](../tui/src/main.rs) | — | switch to the previous recent repository |
 | `project.open` | `global: O` |  | [desks.rs](../desktop/src/desks.rs) | [main.rs](../tui/src/main.rs) | — | open a repository by typing its path |
 | `project.browse` |  |  | [desks.rs](../desktop/src/desks.rs) | — | — | choose a repository in the file manager |
+| `project.sort-recent` |  |  | [order.rs](../desktop/src/order.rs) | — | — | sort the repositories by what was opened last |
+| `project.sort-name` |  |  | [order.rs](../desktop/src/order.rs) | — | — | sort the repositories by name |
+| `project.sort-manual` |  |  | [order.rs](../desktop/src/order.rs) | — | — | keep the repositories where they were put |
 
 ## workspace
 

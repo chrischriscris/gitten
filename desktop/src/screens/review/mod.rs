@@ -24,8 +24,8 @@ use gitten_core::status::PathBytes;
 use gitten_core::theme::Theme;
 use gitten_core::tree::{self, RowKind, Tree};
 use rune::{
-    Align, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, Side, TextEdit, Tx, WakeKey,
-    col, el, icon, row, text_input,
+    El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, Side, TextEdit, Tx, WakeKey, col, el,
+    icon, row, text_input,
 };
 
 use crate::diff;
@@ -1218,7 +1218,7 @@ pub fn menus(root: El, m: &Model) -> El {
         let rows = m.candidates.iter().enumerate().map(|(i, (base, count))| {
             let value = base.clone();
             let label = format!("{base} · {}", ui::count(*count as usize, "commit"));
-            menu_row(format!("review-base-{i}"), label, base == &m.base).on_press(
+            ui::menu_row(format!("review-base-{i}"), label, base == &m.base).on_press(
                 move |s: &mut State, _: &mut Tx| {
                     let m = &mut s.review;
                     m.menu = false;
@@ -1229,14 +1229,14 @@ pub fn menus(root: El, m: &Model) -> El {
                 },
             )
         });
-        return menu(root, "review-base", Side::Bottom, rows, |s| {
+        return root.children(ui::menu("review-base", Side::Bottom, 280.0, rows, |s| {
             s.review.menu = false
-        });
+        }));
     }
     if m.target_menu {
         let targets = [Target::Claude, Target::GitHub, Target::Merge];
         let rows = targets.into_iter().map(|target| {
-            menu_row(
+            ui::menu_row(
                 format!("send-to-{}", target.slug()),
                 target.name(m),
                 m.target == target,
@@ -1246,55 +1246,11 @@ pub fn menus(root: El, m: &Model) -> El {
                 s.review.target_menu = false;
             })
         });
-        return menu(root, "review-target", Side::Top, rows, |s| {
+        return root.children(ui::menu("review-target", Side::Top, 280.0, rows, |s| {
             s.review.target_menu = false
-        });
+        }));
     }
     root
-}
-
-fn menu_row(key: String, label: String, chosen: bool) -> El {
-    row()
-        .key(key)
-        .w_full()
-        .h(32.0)
-        .px(8.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t::RADIUS_ROW)
-        .hover_fill(t::row_on())
-        .focusable(true)
-        .focus_ring(2.0, -2.0, t::accent())
-        .child(ui::ui(label).min_w(0.0).truncate())
-        .child(ui::spring())
-        .children(chosen.then(|| icon(&ui::ICON_TICK, 14.0).color(t::accent_text())))
-}
-
-/// A menu hanging from `anchor`, closed by a press outside it.
-fn menu(
-    root: El,
-    anchor: &str,
-    side: Side,
-    rows: impl Iterator<Item = El>,
-    close: fn(&mut State),
-) -> El {
-    let list = col().w_full().children(rows);
-    root.child(
-        el().key(format!("{anchor}-backdrop"))
-            .w_full()
-            .h_full()
-            .anchored_backdrop(anchor)
-            .on_press(move |s: &mut State, _: &mut Tx| close(s)),
-    )
-    .child(
-        ui::floating(format!("{anchor}-menu"))
-            .anchored_fit(anchor, side, Align::Start, 6.0)
-            .w(280.0)
-            .px(6.0)
-            .py(6.0)
-            .on_escape(move |s: &mut State, _: &mut Tx| close(s))
-            .child(ui::bar(list.scroll(Default::default()).max_h(320.0))),
-    )
 }
 
 pub fn strip(s: &State) -> El {

@@ -3,7 +3,8 @@
 //!
 //! Pure: `gitten-app` reads the facts, this says what they come to, and a
 //! client draws the answer. The order never depends on the state, so a row
-//! stays where it was while an agent works in it.
+//! stays where it was while an agent works in it; a client that lets people
+//! pick one lays these out with [`crate::order`].
 
 use crate::branchlist::is_agent_branch;
 use crate::operation::Operation;

@@ -608,6 +608,11 @@ impl Keymap {
         bind("worktrees", "space", "worktrees.switch");
         bind("worktrees", "/", "worktrees.search");
 
+        // A row of the window's sidebar, a repository or a worktree, moved by
+        // key as it is by dragging.
+        bind("sidebar", "alt-up", "sidebar.move-up");
+        bind("sidebar", "alt-down", "sidebar.move-down");
+
         // The bisect question's answers, on the reset question's terms:
         // single letters reused contextually, above the pane's own
         // bindings and only while the question stands. `b` opens the
@@ -2235,6 +2240,26 @@ impl Commands {
             ),
             ("worktrees.search", "search the worktrees", Some("search"), false),
             (
+                "worktrees.sort-recent",
+                "sort the worktrees by what was touched last",
+                None,
+                false,
+            ),
+            ("worktrees.sort-name", "sort the worktrees by name", None, false),
+            (
+                "worktrees.sort-manual",
+                "keep the worktrees where they were put",
+                None,
+                false,
+            ),
+            ("sidebar.move-up", "move the worktree up its list", None, false),
+            (
+                "sidebar.move-down",
+                "move the worktree down its list",
+                None,
+                false,
+            ),
+            (
                 "commits.new-worktree",
                 "check the selected commit out into a new worktree",
                 Some("worktree"),
@@ -2469,6 +2494,19 @@ impl Commands {
             (
                 "project.browse",
                 "choose a repository in the file manager",
+                None,
+                false,
+            ),
+            (
+                "project.sort-recent",
+                "sort the repositories by what was opened last",
+                None,
+                false,
+            ),
+            ("project.sort-name", "sort the repositories by name", None, false),
+            (
+                "project.sort-manual",
+                "keep the repositories where they were put",
                 None,
                 false,
             ),

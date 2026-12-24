@@ -49,7 +49,7 @@ enum Go {
 
 /// The commands offered, by shared name, with the key the menu gives them
 /// where the keymap has none.
-const COMMANDS: [(&str, &str, &str); 18] = [
+const COMMANDS: [(&str, &str, &str); 26] = [
     ("project.browse", "Open repository…", "⌘O"),
     ("project.switch", "Switch repository", ""),
     ("desks.picker", "Open a worktree or branch", "⌘T"),
@@ -72,6 +72,14 @@ const COMMANDS: [(&str, &str, &str); 18] = [
     ("workspace.toggle-sidebar", "Sidebar", "⌘B"),
     ("workspace.toggle-inspector", "Right panel", "⌥⌘B"),
     ("repo.refresh", "Refresh", ""),
+    ("sidebar.move-up", "Move worktree up", ""),
+    ("sidebar.move-down", "Move worktree down", ""),
+    ("worktrees.sort-recent", "Sort worktrees by recent", ""),
+    ("worktrees.sort-name", "Sort worktrees by name", ""),
+    ("worktrees.sort-manual", "Sort worktrees manually", ""),
+    ("project.sort-recent", "Sort repositories by recent", ""),
+    ("project.sort-name", "Sort repositories by name", ""),
+    ("project.sort-manual", "Sort repositories manually", ""),
 ];
 
 pub fn is_open(s: &State) -> bool {
@@ -201,6 +209,8 @@ fn fill(s: &mut State) {
         let mode = name.split('.').next().unwrap_or("");
         let mut item = item("Commands", label.into(), String::new(), Go::Command(name));
         item.keys = match chord {
+            // Those keys are a focused row's, and here one is in the palette.
+            "" if mode == "sidebar" => String::new(),
             "" => crate::keys::cap(s, mode, name),
             chord => chord.into(),
         };

@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -16,9 +17,11 @@ use std::time::{Duration, Instant};
 use gitten_app::checkouts::{self, Depth};
 use gitten_app::clock;
 use gitten_core::checkouts::{Checkout, IDLE_AFTER_DAYS, State as Standing, list};
-use gitten_core::{refs, time};
+use gitten_core::{order as places, refs, time};
 use rune::{Color, El, Tx, col, el, icon, row};
+use rune_kit_core::sortable::SortableItem;
 
+use crate::order::{self, Known, List};
 use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui;
@@ -42,6 +45,7 @@ pub struct Model {
     /// Those whose idle worktrees are unfolded too.
     idle_shown: HashSet<PathBuf>,
     trees: HashMap<PathBuf, Tree>,
+    pub order: order::Model,
     /// The repository the window was on at the last poll, and how many times
     /// it had been read by then.
     on: Option<(PathBuf, u64)>,
@@ -78,6 +82,7 @@ impl Default for Model {
             unfolded: Default::default(),
             idle_shown: Default::default(),
             trees: Default::default(),
+            order: Default::default(),
             on: None,
         }
     }
@@ -189,6 +194,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    // Nothing lands under a row in hand.
+    if s.sidebar.order.held() {
+        order::wait(tx);
+        return changed;
+    }
+    let mut fresh = Vec::new();
     let mut landed: Vec<(PathBuf, Option<Depth>)> = Vec::new();
     for (root, tree) in &mut s.sidebar.trees {
         let Some(rx) = &tree.rx else { continue };
@@ -206,6 +217,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         {
             tree.project = project;
             tree.version += 1;
+            fresh.push(root.clone());
             changed = true;
         }
         landed.push((root.clone(), tree.again.take()));
@@ -215,6 +227,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             ask(s, &root, depth, now);
         }
     }
+    let read: Vec<(PathBuf, bool)> = (s.sidebar.trees.iter())
+        .filter(|(_, tree)| tree.read)
+        .map(|(root, tree)| (root.clone(), tree.rx.is_none()))
+        .collect();
+    changed |= order::poll(s, &read, &fresh, tx);
     let unfolded = watched(s);
     for root in unfolded {
         let Some(tree) = s.sidebar.trees.get(&root) else {
@@ -239,6 +256,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 
 /// The window came to the front: whatever moved meanwhile was not watched.
 pub fn focused(s: &mut State, now: f64) {
+    s.sidebar.order.come_back();
     let unfolded = watched(s);
     for root in unfolded {
         let old = s
@@ -283,9 +301,15 @@ pub fn view(s: &State) -> El {
         .child(top(s))
         .child(jump(s))
         .child(
-            ui::bar(projects(s).grow(1.0).min_h(0.0).scroll(Default::default()))
-                .grow(1.0)
-                .min_h(0.0),
+            ui::bar(
+                projects(s)
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(Default::default())
+                    .on_hover_change(order::pointed),
+            )
+            .grow(1.0)
+            .min_h(0.0),
         )
         .child(foot(s));
     ui::side_slot(
@@ -353,10 +377,12 @@ struct Line<'a> {
     root: &'a Path,
     name: &'a str,
     worktrees: usize,
+    /// When it was last opened.
+    when: Option<i64>,
 }
 
-fn projects(s: &State) -> El {
-    let here = s.project.as_ref();
+/// The repositories in the list, in no order.
+fn lines(s: &State) -> Vec<Line<'_>> {
     let mut lines: Vec<Line> = s
         .repos
         .rows
@@ -366,34 +392,149 @@ fn projects(s: &State) -> El {
             root: &r.root,
             name: &r.name,
             worktrees: r.worktrees,
+            when: r.when,
         })
         .collect();
     // The list is read on a thread: until it answers, the one on screen.
+    let here = s.project.as_ref();
     if let Some(p) = here.filter(|p| lines.iter().all(|l| l.root != p.root)) {
         lines.push(Line {
             root: &p.root,
             name: &p.name,
             worktrees: s.worktrees.iter().filter(|w| !w.bare).count(),
+            when: None,
         });
     }
-    // By name: the order they were opened in moves with every press here.
-    lines.sort_by_cached_key(|l| (l.name.to_lowercase(), l.root));
-    let now = clock::now();
-    let mut out = col().key("projects").w_full().gap(1.0).px(8.0).pb(12.0);
-    for line in &lines {
-        out = project(s, out, line, now);
-    }
-    out
+    lines
 }
 
-/// One repository: its heading, and its worktrees while it is unfolded.
-fn project(s: &State, out: El, line: &Line, now: i64) -> El {
+/// `root`'s worktrees where they stand, but for trunk's, which is always
+/// first.
+fn placed<'a>(s: &State, root: &Path, all: &'a [Checkout]) -> Vec<&'a Checkout> {
+    let mut rows: Vec<&Checkout> = all.iter().filter(|c| !c.trunk).collect();
+    let list = List::Worktrees(root.to_path_buf());
+    s.sidebar.order.place(&list, &mut rows, |c| places::Row {
+        path: &c.path,
+        name: &c.name,
+        when: c.when,
+    });
+    rows
+}
+
+/// Whether `c` is on the screen of the window.
+fn is_here(s: &State, root: &Path, c: &Checkout) -> bool {
+    s.project.as_ref().is_some_and(|p| p.root == root) && c.path == s.here_bytes
+}
+
+/// What each row of `list` is sorted by.
+pub fn rows_of(s: &State, list: &List) -> Vec<Known> {
+    match list {
+        List::Projects => lines(s)
+            .into_iter()
+            .map(|l| Known {
+                path: l.root.as_os_str().as_bytes().to_vec(),
+                name: l.name.to_string(),
+                when: l.when,
+            })
+            .collect(),
+        List::Worktrees(root) => (checkouts(s, root).0.iter())
+            .filter(|c| !c.trunk)
+            .map(|c| Known {
+                path: c.path.clone(),
+                name: c.name.clone(),
+                when: c.when,
+            })
+            .collect(),
+    }
+}
+
+/// The rows of `list` where they stand, the ones folded away with them.
+pub fn standing(s: &State, list: &List) -> Vec<Vec<u8>> {
+    match list {
+        List::Projects => projects_placed(s)
+            .iter()
+            .map(|l| l.root.as_os_str().as_bytes().to_vec())
+            .collect(),
+        List::Worktrees(root) => placed(s, root, &checkouts(s, root).0)
+            .iter()
+            .map(|c| c.path.clone())
+            .collect(),
+    }
+}
+
+/// The rows of `list` that can be moved, as they are on screen: an idle
+/// worktree is folded away with the others.
+pub fn movable(s: &State, list: &List) -> Vec<Vec<u8>> {
+    let List::Worktrees(root) = list else {
+        return standing(s, list);
+    };
+    let (all, read) = checkouts(s, root);
+    let now = clock::now();
+    placed(s, root, &all)
+        .into_iter()
+        .filter(|c| read && (is_here(s, root, c) || !c.idle(now)))
+        .map(|c| c.path.clone())
+        .collect()
+}
+
+fn projects_placed(s: &State) -> Vec<Line<'_>> {
+    let mut lines = lines(s);
+    (s.sidebar.order).place(&List::Projects, &mut lines, |l| places::Row {
+        path: l.root.as_os_str().as_bytes(),
+        name: l.name,
+        when: l.when,
+    });
+    lines
+}
+
+fn projects(s: &State) -> El {
+    let now = clock::now();
+    let lines = projects_placed(s);
+    let unfolded = (lines.iter())
+        .filter(|l| s.sidebar.unfolded.contains(l.root))
+        .map(|l| List::Worktrees(l.root.to_path_buf()));
+    let out = order::scrolls(
+        s,
+        col().key(order::SCROLL).w_full().px(8.0).pb(12.0),
+        std::iter::once(List::Projects).chain(unfolded).collect(),
+    );
+    let held = s.sidebar.order.dragging(&List::Projects);
+    let items = lines.iter().map(|line| {
+        let id = line.root.to_string_lossy().into_owned();
+        let in_hand = held == Some(id.as_str());
+        let (head, rows) = project(s, line, in_hand, now);
+        let head = order::keyed(
+            head,
+            List::Projects,
+            line.root.as_os_str().as_bytes().to_vec(),
+        );
+        // It is dragged by its heading.
+        SortableItem::with_handle(id, line.name, move |handle| {
+            let whole = col()
+                .w_full()
+                .gap(1.0)
+                .child(handle.bind(head))
+                .children(rows);
+            if in_hand {
+                order::in_hand(whole)
+            } else {
+                whole
+            }
+        })
+    });
+    let items = items.collect();
+    out.child(order::sortable(s, &List::Projects, items))
+}
+
+/// One repository: its heading, and its worktrees while it is unfolded. In
+/// hand it is its heading alone: with all its rows it would cover the places
+/// it could go.
+fn project(s: &State, line: &Line, in_hand: bool, now: i64) -> (El, Vec<El>) {
     let m = &s.sidebar;
-    let on = s.project.as_ref().is_some_and(|p| p.root == line.root);
-    let unfolded = m.unfolded.contains(line.root);
-    let (rows, read) = checkouts(s, line.root);
-    let rows: &[Checkout] = &rows;
-    let count = match rows.len() {
+    let unfolded = m.unfolded.contains(line.root) && !in_hand;
+    let (all, read) = checkouts(s, line.root);
+    let all: &[Checkout] = &all;
+    let count = match all.len() {
         0 => line.worktrees,
         n => n,
     };
@@ -410,7 +551,7 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
         .gap(9.0)
         .items_center()
         .radius(t::RADIUS_ROW)
-        .fill(if shown {
+        .fill(if shown || order::is_open_on(s, line.root) {
             t::row_on()
         } else {
             Color::TRANSPARENT
@@ -419,6 +560,7 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
         .token_hover_motion(t::motion::HOVER, t::motion::HOVER_EXIT)
         .focusable(true)
         .focus_ring(2.0, -2.0, t::accent())
+        .hover_group_pointer()
         .child(
             ui::disclosure("project-fold", unfolded)
                 .focusable(true)
@@ -426,6 +568,8 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.animated();
                     fold(&mut s.sidebar.unfolded, &fold_root);
+                    // Its rows are about to appear, or to go: none is moved.
+                    order::settle(s, &List::Worktrees(fold_root.clone()));
                     tx.request_poll();
                 }),
         )
@@ -437,7 +581,7 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
                 .truncate(),
         );
     if !unfolded {
-        head = head.children(marks(rows));
+        head = head.children(marks(all));
     }
     let root = line.root.to_path_buf();
     head = head
@@ -446,39 +590,66 @@ fn project(s: &State, out: El, line: &Line, now: i64) -> El {
             tx.color_motion(t::motion::EASE);
             crate::screens::branches::open(s, &root);
             tx.request_poll();
-        });
-    let mut out = out.child(head);
+        })
+        .child(order::button(s, line.root));
     if !unfolded {
-        return out;
+        return (head, Vec::new());
     }
-    let is_here = |c: &Checkout| on && c.path == s.here_bytes;
+    let mut out = Vec::new();
+    if let Some(trunk) = all.iter().find(|c| c.trunk) {
+        let here = is_here(s, line.root, trunk);
+        out.push(indented(worktree(s, line.root, trunk, here, now)));
+    }
+    let list = List::Worktrees(line.root.to_path_buf());
+    let held = m.order.dragging(&list);
+    let mut items = Vec::new();
     let mut idle = Vec::new();
-    for c in rows {
-        if is_here(c) || c.trunk {
-            out = out.child(worktree(s, line.root, c, is_here(c), now));
-        } else if !read {
-            // Whether it is idle is not known yet: it waits, rather than
-            // showing now and folding away a moment later.
-        } else if c.idle(now) {
-            idle.push(c);
-        } else {
-            out = out.child(worktree(s, line.root, c, false, now));
+    for c in placed(s, line.root, all) {
+        let here = is_here(s, line.root, c);
+        // Whether it is idle is not known before it is read: it waits, rather
+        // than showing now and folding away a moment later.
+        if !here && !read {
+            continue;
         }
+        if !here && c.idle(now) {
+            idle.push(c);
+            continue;
+        }
+        let id = String::from_utf8_lossy(&c.path).into_owned();
+        let row = worktree(s, line.root, c, here, now);
+        let row = order::keyed(row, list.clone(), c.path.clone());
+        let row = if held == Some(id.as_str()) {
+            order::in_hand(row)
+        } else {
+            row
+        };
+        items.push(
+            SortableItem::with_handle(id, c.name.clone(), move |handle| indented(handle.bind(row)))
+                .draggable(read),
+        );
+    }
+    if !items.is_empty() {
+        out.push(order::sortable(s, &list, items));
     }
     if !idle.is_empty() {
         let shown = m.idle_shown.contains(line.root);
-        out = out.child(idle_head(line.root, idle.len(), shown));
+        out.push(idle_head(line.root, idle.len(), shown));
         if shown {
-            for c in idle {
-                out = out.child(worktree(s, line.root, c, false, now));
-            }
+            let rows = idle.into_iter();
+            out.extend(rows.map(|c| indented(worktree(s, line.root, c, false, now))));
         }
     }
-    out.child(
+    out.push(
         el().key(format!("project-gap:{}", line.root.display()))
             .h(2.0)
             .shrink_by(0.0),
-    )
+    );
+    (head, out)
+}
+
+/// A worktree's row, under its repository's name.
+fn indented(row: El) -> El {
+    el().w_full().shrink_by(0.0).pl(24.0).child(row)
 }
 
 /// A repository's initial, where an app would have its icon.
@@ -592,7 +763,7 @@ fn worktree(s: &State, root: &Path, c: &Checkout, here: bool, now: i64) -> El {
     let tall = detail.is_some();
     let open_root = root.to_path_buf();
     let path = c.path.clone();
-    let row = row()
+    row()
         .key(format!("worktree:{}", String::from_utf8_lossy(&c.path)))
         .w_full()
         .min_w(0.0)
@@ -616,12 +787,7 @@ fn worktree(s: &State, root: &Path, c: &Checkout, here: bool, now: i64) -> El {
                 .gap(3.0)
                 .child(first)
                 .children(detail),
-        );
-    el().key(format!("place:{}", String::from_utf8_lossy(&c.path)))
-        .w_full()
-        .shrink_by(0.0)
-        .pl(24.0)
-        .child(row)
+        )
 }
 
 /// The worktree on screen, as last read, or as listed before that.
