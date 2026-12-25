@@ -766,6 +766,10 @@ pub const BRANCH_WHEN_MIN_W: f32 = 100.0;
 /// Under this the table leaves its uncommitted column out.
 pub const BRANCH_TIGHT_W: f32 = 500.0;
 pub const BRANCH_PANEL_W: f32 = 330.0;
+/// The author column of a commit in History.
+pub const HISTORY_AUTHOR_W: f32 = 120.0;
+/// Under this the list leaves the author to the panel.
+pub const HISTORY_TIGHT_W: f32 = 560.0;
 /// The Operations detail rail, and how far it can be dragged.
 pub const OPERATIONS_RAIL_RIGHT_W: f32 = 360.0;
 pub const OPERATIONS_RAIL_RIGHT_MIN_W: f32 = 270.0;

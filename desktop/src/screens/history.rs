@@ -83,6 +83,8 @@ pub struct Model {
     open: Option<Open>,
     media: Media,
     rows: usize,
+    /// Too narrow for the author column.
+    tight: bool,
     focus_pending: bool,
     /// The commit-detail rail on the right; the commit list is the main
     /// pane, so there is no left pane to toggle.
@@ -101,6 +103,7 @@ impl Default for Model {
             open: None,
             media: Default::default(),
             rows: 30,
+            tight: false,
             focus_pending: true,
             panes: ui::SidePanes::new(
                 None,
@@ -562,6 +565,7 @@ fn commit_list(s: &State) -> El {
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             let rows = ((rect[3] / ROW_H).floor() as usize).max(1);
             s.history.rows = rows;
+            s.history.tight = rect[2] < t::HISTORY_TIGHT_W;
             s.commits.set_height(rows);
             if s.screen == Screen::History && s.history.focus_pending {
                 s.history.focus_pending = false;
@@ -635,12 +639,20 @@ fn commit_row(s: &State, shown: usize) -> El {
     if more > 0 {
         r = r.child(ui::tag(format!("+{more}"), Tone::Plain));
     }
+    let author = (!s.history.tight).then(|| {
+        ui::words(c.author.to_string(), t::caption(), t::muted())
+            .w(t::HISTORY_AUTHOR_W)
+            .shrink_by(0.0)
+            .truncate()
+            .help_when_truncated(c.author.to_string())
+    });
     r.child(
         ui::words(c.subject.clone(), t::ui(), subject_color)
             .grow(1.0)
             .min_w(0.0)
             .truncate(),
     )
+    .children(author)
     .child(row().w(36.0).shrink_by(0.0).justify_end().child(ui::words(
         date,
         t::caption(),
@@ -843,7 +855,12 @@ fn commit_card(s: &State, commit: &Commit) -> El {
                 .items_center()
                 .child(ui::mono_muted(short(&commit.sha)).shrink_by(0.0))
                 .child(ui::muted("·"))
-                .child(ui::muted(commit.author.to_string()).min_w(0.0).truncate())
+                .child(
+                    ui::muted(commit.author.to_string())
+                        .min_w(0.0)
+                        .truncate()
+                        .help_when_truncated(commit.author.to_string()),
+                )
                 .child(ui::muted("·"))
                 .child(ui::muted(when).shrink_by(0.0)),
         );
