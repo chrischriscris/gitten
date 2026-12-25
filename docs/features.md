@@ -344,6 +344,9 @@ Every command, the keys the shipped keymap binds to it (`mode: chord`), whether 
 | `review.next-thread` | `review: ]` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | next thread |
 | `review.prev-thread` | `review: [` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | previous thread |
 | `review.comment` | `review: c` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | write a comment on the hunk |
+| `review.extend-down` | `review: shift-down` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | move the free end of the commented lines down one |
+| `review.extend-up` | `review: shift-up` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | move the free end of the commented lines up one |
+| `review.select-block` |  |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | comment on the whole block of changes |
 | `review.notes` | `review: n` |  | [screens/review/mod.rs](../desktop/src/screens/review/mod.rs) | — | — | generate AI notes on this branch |
 
 ## history

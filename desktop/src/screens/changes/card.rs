@@ -125,7 +125,7 @@ fn diff_row(s: &State, file: &diff::File, i: usize, rows: &Rows, cards: Cards, n
     match row {
         Some(row) if file.hunks.get(h).is_some_and(|hunk| row < hunk.len()) => {
             let theme = &s.host.theme;
-            let line = diff::line(&file.row(h, row, theme), theme, false);
+            let line = diff::line(&file.row(h, row, theme), theme, [false; 2]);
             match (cards.wash)(s, i, h) {
                 Some(wash) => line.fill(wash),
                 None => line,

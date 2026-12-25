@@ -14,7 +14,7 @@ fn note_tone(kind: NoteKind) -> Tone {
 use gitten_app::threads as storage;
 use gitten_core::markdown::{Block, ProseRow};
 use gitten_core::syntax::{Kind, Token};
-use rune::{Span, rich_shared};
+use rune::{Cursor, Span, rich_shared};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -40,14 +40,22 @@ impl From<ProseRow> for MsgRow {
     }
 }
 /// The composer's estimated height, and its row's name in a windowed hunk.
-const COMPOSER_H: f32 = 134.;
+const COMPOSER_H: f32 = 125.;
+/// Above and below a thread's box, and the composer's.
+const PANEL_PY: f32 = 8.;
 const COMPOSER_ROW: &str = "composer-row";
+/// The selection's edges, named so a step can bring one into view.
+const FIRST_EDGE: &str = "selection-first";
+const LAST_EDGE: &str = "selection-last";
 
 #[derive(Default)]
 pub(super) struct Discussion {
     pub threads: Vec<Thread>,
     edit: Vec<TextEdit>,
-    selection: Option<Anchor>,
+    /// The lines a comment is being written on.
+    selection: Option<Selection>,
+    /// The press that is choosing them, while it lasts.
+    held: Option<Held>,
     active: Option<usize>,
     pub(super) peek: Option<HunkId>,
     initial: String,
@@ -72,6 +80,28 @@ pub(super) struct Discussion {
     parsed: HashMap<(usize, usize), ParsedBody>,
 }
 
+/// A press on a line number, a `+` or an edge of the selection.
+struct Held {
+    /// The row it started on, which keeps the element the drag belongs to.
+    row: usize,
+    /// The edge it took hold of: the first line's, or the last's.
+    edge: Option<Edge>,
+    /// Where the composer was. It stays there, so that nothing moves under
+    /// the pointer, until the drag needs the lines it stands in front of.
+    composer: Option<Anchor>,
+    /// What a cancelled drag goes back to.
+    before: Option<Selection>,
+    /// The threads on screen and how tall each is, since a drag past one
+    /// has to know and [`Model::thread_height`] only guesses.
+    heights: Vec<(usize, f32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    First,
+    Last,
+}
+
 /// One parsed body: the string it came from, and the rows it made.
 struct ParsedBody {
     body: String,
@@ -79,6 +109,18 @@ struct ParsedBody {
 }
 
 impl Discussion {
+    /// The lines the composer is under, while it shows.
+    fn composer(&self) -> Option<&Anchor> {
+        match &self.held {
+            Some(held) => held.composer.as_ref(),
+            None => self.selection.as_ref().map(Selection::anchor),
+        }
+    }
+    /// Lets the selection go, and the composer with it.
+    fn deselect(&mut self) -> Option<Selection> {
+        self.held = None;
+        self.selection.take()
+    }
     /// Brings [`Discussion::parsed`] up to date with the threads: parse the
     /// bodies that are new or changed, keep the rest, drop what is gone.
     /// Called on every save and on restore — the same moments the threads
@@ -116,6 +158,12 @@ fn here(a: &Anchor, i: &HunkItem) -> bool {
     a.path == i.id.path && i.lines.iter().any(|l| a.side.number(l) == Some(a.end))
 }
 impl Model {
+    /// The hunk `a` is in: the shown group's, before any other's.
+    fn item_with(&self, a: &Anchor) -> Option<&HunkItem> {
+        let shown = self.group().into_iter().flat_map(|g| &g.items);
+        let all = self.groups.iter().flat_map(|g| &g.items);
+        shown.chain(all).find(|i| here(a, i))
+    }
     pub(super) fn peek(&self, i: &HunkItem) -> bool {
         self.discussion.peek.as_ref() == Some(&i.id)
     }
@@ -190,7 +238,7 @@ impl Model {
     }
     pub(super) fn notes_height(&self, i: &HunkItem) -> f32 {
         let d = &self.discussion;
-        let mut height = if d.selection.as_ref().is_some_and(|a| here(a, i)) {
+        let mut height = if d.composer().is_some_and(|a| here(a, i)) {
             COMPOSER_H
         } else {
             0.
@@ -493,12 +541,8 @@ pub(super) fn compose(s: &mut State, tx: &mut Tx) {
     };
     let mut ns = i.lines.iter().filter_map(|l| side.number(l));
     let Some(start) = ns.next() else { return };
-    let a = Anchor {
-        path: i.id.path.clone(),
-        side,
-        start,
-        end: ns.next_back().unwrap_or(start),
-    };
+    let end = ns.next_back().unwrap_or(start);
+    let selection = Selection::range(i.id.path.clone(), side, start, end);
     let id = i.id.clone();
     // In a windowed hunk the input is not built until its row is near.
     let windowed = m
@@ -507,7 +551,8 @@ pub(super) fn compose(s: &mut State, tx: &mut Tx) {
         .is_some_and(|&(f, h)| m.painted[f].hunks[h].len() > diff::VIRTUAL_ABOVE);
     m.discussion.peek = Some(id.clone());
     m.shown.insert(id);
-    m.discussion.selection = Some(a);
+    m.discussion.held = None;
+    m.discussion.selection = Some(selection);
     m.resize();
     if windowed {
         tx.scroll_center_in_instant("review-main", COMPOSER_ROW);
@@ -517,16 +562,49 @@ pub(super) fn compose(s: &mut State, tx: &mut Tx) {
         tx.focus("review-comment", true)
     }
 }
+/// The commands that change which lines are being commented on. False with
+/// none chosen, or none to add.
+pub(super) fn select(s: &mut State, tx: &mut Tx, command: &str) -> bool {
+    let m = &mut s.review;
+    let Some(old) = &m.discussion.selection else {
+        return false;
+    };
+    let Some(item) = m.item_with(old.anchor()) else {
+        return false;
+    };
+    let mut selection = old.clone();
+    let changed = match command {
+        "review.extend-down" => selection.step(&item.lines, true),
+        "review.extend-up" => selection.step(&item.lines, false),
+        "review.select-block" => match selection.block(&item.lines) {
+            Some(block) => {
+                selection = block;
+                true
+            }
+            None => false,
+        },
+        _ => return false,
+    };
+    if changed {
+        let up = selection.to() < old.to();
+        m.discussion.selection = Some(selection);
+        m.resize();
+        tx.settle();
+        tx.scroll_into_view(if up { FIRST_EDGE } else { "review-comment" });
+    }
+    tx.focus("review-comment", true);
+    true
+}
 fn submit(s: &mut State, query: bool) {
     let m = &mut s.review;
     let body = m.comment.text.trim().to_owned();
     if body.is_empty() || query && s.host.ask.is_empty() {
         return;
     }
-    let Some(a) = m.discussion.selection.take() else {
+    let Some(selection) = m.discussion.deselect() else {
         return;
     };
-    let mut t = Thread::new(a, Origin::You, body, &m.files);
+    let mut t = Thread::new(selection.into_anchor(), Origin::You, body, &m.files);
     t.pending = !query;
     let k = m.discussion.threads.len();
     m.discussion.threads.push(t);
@@ -572,35 +650,45 @@ fn button(key: String, label: &str) -> El {
     Button::new(key, label).small().ghost().build()
 }
 fn panel(inner: El, flash: bool) -> El {
-    col().w_full().pl(t::CODE_X - 6.).pr(14.).py(8.).child(
-        inner
-            .w_full()
-            .min_w(0.)
-            .px(12.)
-            .py(9.)
-            .gap(7.)
-            .radius(t::RADIUS_CARD)
-            .fill(t::control())
-            .border(
-                1.,
-                if flash {
-                    t::selected_bar()
-                } else {
-                    t::line_card()
-                },
-            ),
-    )
+    col()
+        .w_full()
+        .pl(t::CODE_X - 6.)
+        .pr(14.)
+        .py(PANEL_PY)
+        .child(
+            inner
+                .w_full()
+                .min_w(0.)
+                .px(12.)
+                .py(9.)
+                .gap(7.)
+                .radius(t::RADIUS_CARD)
+                .fill(t::control())
+                .border(
+                    1.,
+                    if flash {
+                        t::selected_bar()
+                    } else {
+                        t::line_card()
+                    },
+                ),
+        )
 }
-fn composer(m: &Model, a: &Anchor) -> El {
+fn composer(m: &Model, a: &Anchor, block: bool) -> El {
     let mut actions = row()
         .w_full()
         .items_center()
         .gap(6.)
         .child(ui::mono_muted(range(a)))
+        .children(block.then(|| {
+            button("select-block".into(), "Whole block").on_press(|s: &mut State, tx: &mut Tx| {
+                select(s, tx, "review.select-block");
+            })
+        }))
         .child(ui::spring())
         .child(
             button("cancel-comment".into(), "Cancel").on_press(|s: &mut State, _: &mut Tx| {
-                s.review.discussion.selection = None;
+                s.review.discussion.deselect();
                 s.review.comment.clear();
                 s.review.resize()
             }),
@@ -629,12 +717,20 @@ fn composer(m: &Model, a: &Anchor) -> El {
                     .w_full()
                     .h(62.)
                     .color(t::text_strong())
-                    .on_input_key(|s: &mut State, e: &KeyEvent, _: &mut Tx| {
+                    .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
                         if e.key == Key::Enter && e.mods.cmd {
                             submit(s, true);
-                            true
-                        } else {
-                            false
+                            return true;
+                        }
+                        // With nothing typed there is no text for these to
+                        // select, so they are the lines'.
+                        if !s.review.comment.text.is_empty() {
+                            return false;
+                        }
+                        match crate::keys::command(s, "review", e) {
+                            Some("review.extend-down") => select(s, tx, "review.extend-down"),
+                            Some("review.extend-up") => select(s, tx, "review.extend-up"),
+                            _ => false,
                         }
                     }),
             )
@@ -958,6 +1054,12 @@ struct Lines {
     inserts: Vec<(usize, Option<usize>)>,
     marks: Vec<(Anchor, rune::Color)>,
     selection: Option<Anchor>,
+    /// A run of changes goes on past the selection.
+    block: bool,
+    /// The selection's first and last rows.
+    edges: Option<(usize, usize)>,
+    /// The row and the edge a drag holds. `Some(None)` when it holds a line.
+    held: Option<Option<(usize, Edge)>>,
 }
 
 impl Lines {
@@ -981,12 +1083,53 @@ impl Lines {
     fn build(&self, m: &Model, theme: &Theme, n: usize) -> El {
         match self.at(n) {
             Ok(row) => self.line(m, theme, row),
-            Err(what) => match (what, &self.selection) {
-                (Some(k), _) if k < m.discussion.threads.len() => card(&m.discussion, k),
-                (None, Some(a)) => composer(m, a),
-                _ => el(),
+            Err(Some(k)) if k < m.discussion.threads.len() => card(&m.discussion, k),
+            Err(None) => match &m.discussion.selection {
+                Some(selection) => composer(m, selection.anchor(), self.block),
+                None => el(),
             },
+            Err(_) => el(),
         }
+    }
+
+    /// The row the composer comes before.
+    fn composer_row(&self) -> Option<usize> {
+        self.inserts.iter().find(|i| i.1.is_none()).map(|i| i.0)
+    }
+
+    /// The row `y` below the top of `row`. A thread belongs to the row above
+    /// it, and a composer further down takes no room: a drag that way is
+    /// about to put it aside.
+    fn row_at(&self, m: &Model, row: usize, mut y: f32) -> usize {
+        let height = |n| {
+            let held = m.discussion.held.as_ref();
+            match self.at(n) {
+                Err(Some(k)) => held.and_then(|h| h.heights.iter().find(|t| t.0 == k)),
+                _ => None,
+            }
+            .map(|t| t.1)
+            .or_else(|| self.height(m, n))
+            .unwrap_or(t::LINE_H)
+        };
+        let mut n = row + self.inserts.iter().filter(|i| i.0 <= row).count();
+        let down = y >= 0.;
+        while y < 0. && n > 0 {
+            n -= 1;
+            y += height(n);
+        }
+        // Going up ends inside an entry already.
+        while down && n + 1 < self.len() {
+            let below = match self.at(n) {
+                Err(None) => 0.,
+                _ => height(n),
+            };
+            if y < below {
+                break;
+            }
+            y -= below;
+            n += 1;
+        }
+        (0..=n).rev().find_map(|n| self.at(n).ok()).unwrap_or(0)
     }
 
     fn height(&self, m: &Model, n: usize) -> Option<f32> {
@@ -1015,106 +1158,384 @@ impl Lines {
             .unwrap_or_default();
         let hit =
             |a: &Anchor| last[usize::from(a.side == Face::New)].is_some_and(|n| a.contains(n));
-        let selected = self.selection.as_ref().is_some_and(hit);
         let r = file.row(h, idx, theme);
-        let mut line = diff::line(&r, theme, selected).hover_group_pointer();
-        if let Some(color) = if selected {
-            Some(t::selected_bar())
-        } else {
-            self.marks.iter().find(|(a, _)| hit(a)).map(|m| m.1)
+        let split = matches!(*r, diff::Row::Split(_));
+        let selection = self.selection.as_ref().filter(|a| hit(a));
+        let selected = [Face::Old, Face::New].map(|f| selection.is_some_and(|a| a.side == f));
+        // A split row's sides are apart, and so is what is drawn over each.
+        let pane = |side: Face| match (split, side) {
+            (false, _) => el().absolute(0., 0.).w_full().h_full(),
+            (true, Face::Old) => el().absolute(0., 0.).w_frac(0.5).h_full(),
+            (true, Face::New) => el().absolute_frac(0.5, 0.).w_frac(0.5).h_full(),
+        };
+        // Each is keyed: they come and go with the selection, and the drag
+        // choosing it belongs to one of them.
+        let mut line = diff::line(&r, theme, selected);
+        if let Some((side, color)) = match selection {
+            Some(a) => Some((a.side, t::selected_bar())),
+            None => self
+                .marks
+                .iter()
+                .find(|(a, _)| hit(a))
+                .map(|(a, color)| (a.side, *color)),
         } {
-            line = line.child(el().absolute(0., 0.).w(3.).h(t::LINE_H).fill(color))
+            line = line.child(pane(side).key("bar").child(el().w(3.).h_full().fill(color)))
         }
-        for (j, n) in nums.into_iter().enumerate() {
-            let Some(n) = n else { continue };
-            let side = if j == 0 { Face::Old } else { Face::New };
-            let x = if j == 1 && matches!(*r, diff::Row::Unified(_)) {
-                t::NUMBER_W
-            } else {
-                0.
+        let at = At { f, h, row: idx };
+        match nums {
+            [None, None] => {}
+            [old, new] if split => {
+                if old.is_some() {
+                    line = line.child(gutter(pane(Face::Old), at, Some(Face::Old)).key("old"))
+                }
+                if new.is_some() {
+                    line = line.child(gutter(pane(Face::New), at, Some(Face::New)).key("new"))
+                }
+            }
+            _ => line = line.child(gutter(pane(Face::New), at, None).key("both")),
+        }
+        for edge in [Edge::First, Edge::Last] {
+            let shown = self.edges.is_some_and(|(first, last)| match edge {
+                Edge::First => first == idx,
+                Edge::Last => last == idx,
+            });
+            let held = match self.held {
+                Some(held) => held == Some((idx, edge)),
+                None => shown,
             };
-            let gutter = el()
-                .w(t::NUMBER_W)
-                .h(t::LINE_H)
-                .items_center()
-                .child(ui::words("+", t::ui_strong(), t::accent()).group_opacity(0., 1.))
-                .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
-                    let m = &mut s.review;
-                    let hunk = &m.painted[f].hunks[h];
-                    let to = idx
-                        .saturating_add_signed((e.dy / t::LINE_H).round() as isize)
-                        .min(hunk.len() - 1);
-                    let end = (0..=to)
-                        .rev()
-                        .find_map(|i| hunk.number(i, side == Face::Old))
-                        .unwrap_or(n);
-                    let path = m.painted[f].path.clone();
-                    let start = m
-                        .discussion
-                        .selection
-                        .as_ref()
-                        .filter(|a| tx.mods().shift && a.path == path && a.side == side)
-                        .map_or(n, |a| a.start);
-                    m.discussion.selection = Some(Anchor {
-                        path,
-                        side,
-                        start: start.min(end),
-                        end: start.max(end),
-                    });
-                    if matches!(e.phase, rune::Phase::Up) {
-                        m.resize();
-                        tx.focus("review-comment", true)
-                    }
-                });
-            line = line.child(if j == 1 && matches!(*r, diff::Row::Split(_)) {
-                gutter.absolute_frac(0.5, 0.)
-            } else {
-                gutter.absolute(x, 0.)
-            })
+            let Some(a) = self.selection.as_ref().filter(|_| shown || held) else {
+                continue;
+            };
+            let key = match edge {
+                Edge::First => "first",
+                Edge::Last => "last",
+            };
+            let mark = shown.then(|| edge_mark(edge, split));
+            let hit = held.then(|| edge_hit(edge, at));
+            // Over the rows on both sides of it.
+            line = line
+                .paint_order(1)
+                .child(pane(a.side).key(key).children(mark).children(hit))
         }
         line
+    }
+}
+
+/// A row of a hunk, by its file's and its hunk's place in the painted diff.
+#[derive(Clone, Copy)]
+struct At {
+    f: usize,
+    h: usize,
+    row: usize,
+}
+
+/// What starts a comment on a row: its line numbers, which take the side
+/// pressed, and a `+` on hover, which takes the side that has the change.
+/// `side` is a split pane's own; a unified row is both.
+fn gutter(pane: El, at: At, side: Option<Face>) -> El {
+    let numbers = match side {
+        Some(_) => t::NUMBER_W,
+        None => 2. * t::NUMBER_W,
+    };
+    let pressed = move |x: f32| {
+        side.unwrap_or(if x < t::NUMBER_W {
+            Face::Old
+        } else {
+            Face::New
+        })
+    };
+    pane.hover_group_pointer()
+        .child(
+            el().absolute(0., 0.)
+                .w(numbers + t::SIGN_W)
+                .h_full()
+                .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
+                    pull(s, tx, e, at, Some(pressed(e.start_x)), 0.)
+                }),
+        )
+        .child(
+            el().absolute(t::PLUS_X, (t::LINE_H - t::PLUS_W) / 2.)
+                .w(t::PLUS_W)
+                .h(t::PLUS_W)
+                .radius(t::RADIUS_KEY)
+                .items_center()
+                .justify_center()
+                .fill(t::accent())
+                .hover_fill(t::accent_text())
+                .group_opacity(0., 1.)
+                .cursor(Cursor::Pointer)
+                .help("Comment · drag for more lines")
+                .child(icon(&ui::ICON_PLUS, 11.).color(t::accent_ink()))
+                .on_drag(move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
+                    pull(s, tx, e, at, side, (t::LINE_H - t::PLUS_W) / 2.)
+                }),
+        )
+}
+
+/// The selection's edge: a line across it, and a grip among the numbers.
+fn edge_mark(edge: Edge, split: bool) -> El {
+    let numbers = if split { t::NUMBER_W } else { 2. * t::NUMBER_W };
+    let over = |h: f32| Some(-h / 2.);
+    let pin = |e: El, left: f32, right: Option<f32>, h: f32| match edge {
+        Edge::First => e.pin(Some(left), over(h), right, None),
+        Edge::Last => e.pin(Some(left), None, right, over(h)),
+    };
+    el().absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .child(pin(el().h(1.).fill(t::selected_bar()), 0., Some(0.), 1.))
+        .child(pin(
+            el().w(t::EDGE_GRIP_W)
+                .h(t::EDGE_GRIP_H)
+                .radius(t::EDGE_GRIP_H / 2.)
+                .fill(t::selected_bar()),
+            (numbers - t::EDGE_GRIP_W) / 2.,
+            None,
+            t::EDGE_GRIP_H,
+        ))
+}
+
+/// What takes hold of the selection's edge, along all of it.
+fn edge_hit(edge: Edge, at: At) -> El {
+    let over = Some(-t::EDGE_HIT_H / 2.);
+    let hit = el().h(t::EDGE_HIT_H).cursor(Cursor::ResizeRow).on_drag(
+        move |s: &mut State, e: &mut rune::Drag, tx: &mut Tx| {
+            let m = &mut s.review;
+            match e.phase {
+                rune::Phase::Down => {
+                    let Some(mut selection) = m.discussion.selection.clone() else {
+                        return;
+                    };
+                    m.discussion.hold(tx, at.row, Some(edge));
+                    selection.grab(edge == Edge::First);
+                    m.discussion.selection = Some(selection);
+                }
+                // From the middle of its row, so the edge moves once the
+                // pointer is half a line away.
+                rune::Phase::Move => m.pull_to(at, t::LINE_H / 2. + e.y - e.start_y, false),
+                rune::Phase::Up => release(s, tx, e),
+            }
+        },
+    );
+    match edge {
+        Edge::First => hit.key(FIRST_EDGE).pin(Some(0.), over, Some(0.), None),
+        Edge::Last => hit.key(LAST_EDGE).pin(Some(0.), None, Some(0.), over),
+    }
+}
+
+/// A press on row `at`, `top` below the row's own top, and the drag after
+/// it. Without a `side` it is the one with the changes the drag covers.
+fn pull(s: &mut State, tx: &mut Tx, e: &rune::Drag, at: At, side: Option<Face>, top: f32) {
+    let m = &mut s.review;
+    match e.phase {
+        rune::Phase::Down => {
+            let Some(file) = m.painted.get(at.f) else {
+                return;
+            };
+            let Some(hunk) = file.hunks.get(at.h) else {
+                return;
+            };
+            let number = |side: Face| hunk.number(at.row, side == Face::Old);
+            let extended = m
+                .discussion
+                .selection
+                .as_ref()
+                .filter(|sel| tx.mods().shift && sel.anchor().path == file.path)
+                .filter(|sel| {
+                    m.item_with(sel.anchor())
+                        .is_some_and(|i| m.painted_at.get(&i.id) == Some(&(at.f, at.h)))
+                })
+                .and_then(|sel| {
+                    let mut sel = sel.clone();
+                    sel.reach(number(sel.anchor().side)?);
+                    Some(sel)
+                });
+            let fresh = || {
+                let side = side.unwrap_or(Face::New);
+                let other = if side == Face::New {
+                    Face::Old
+                } else {
+                    Face::New
+                };
+                let (side, n) = number(side)
+                    .map(|n| (side, n))
+                    .or_else(|| Some((other, number(other)?)))?;
+                Some(Selection::new(file.path.clone(), side, n))
+            };
+            let Some(selection) = extended.or_else(fresh) else {
+                return;
+            };
+            m.discussion.hold(tx, at.row, None);
+            m.discussion.selection = Some(selection);
+        }
+        rune::Phase::Move => {
+            let auto = side.is_none() && !tx.mods().shift;
+            m.pull_to(at, e.y + top, auto)
+        }
+        rune::Phase::Up => release(s, tx, e),
+    }
+}
+
+fn release(s: &mut State, tx: &mut Tx, e: &rune::Drag) {
+    let d = &mut s.review.discussion;
+    let Some(held) = d.held.take() else { return };
+    if e.cancelled() {
+        d.selection = held.before;
+    }
+    s.review.resize();
+    tx.settle();
+    if s.review.discussion.selection.is_some() {
+        tx.focus("review-comment", true)
+    }
+}
+
+impl Discussion {
+    fn hold(&mut self, tx: &mut Tx, row: usize, edge: Option<Edge>) {
+        self.held = Some(Held {
+            row,
+            edge,
+            composer: self.composer().cloned(),
+            before: self.selection.clone(),
+            heights: Vec::new(),
+        });
+        for k in 0..self.threads.len() {
+            tx.read_layout(format!("thread-{k}"), move |s: &mut State, rect, _| {
+                if let (Some(rect), Some(held)) = (rect, &mut s.review.discussion.held) {
+                    held.heights.push((k, rect[3] + 2. * PANEL_PY))
+                }
+            })
+        }
+    }
+}
+
+impl Model {
+    /// Takes the selection's free end to the row `y` below the top of `at`.
+    /// `auto`: to the old side when only removed lines are covered.
+    fn pull_to(&mut self, at: At, y: f32, auto: bool) {
+        let Some(item) = self
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .find(|i| self.painted_at.get(&i.id) == Some(&(at.f, at.h)))
+        else {
+            return;
+        };
+        let Some(lines) = self.lines(item) else {
+            return;
+        };
+        let to = lines.row_at(self, at.row, y);
+        let hunk = &self.painted[at.f].hunks[at.h];
+        let Some(selection) = &self.discussion.selection else {
+            return;
+        };
+        let mut selection = selection.clone();
+        if auto
+            && let Some(old) = hunk.number(at.row, true)
+            && let Some(new) = hunk.number(at.row, false)
+        {
+            let mut only = [false; 2];
+            for i in at.row.min(to)..=at.row.max(to) {
+                match (hunk.number(i, true), hunk.number(i, false)) {
+                    (Some(_), None) => only[0] = true,
+                    (None, Some(_)) => only[1] = true,
+                    _ => {}
+                }
+            }
+            let (side, n) = if only == [true, false] {
+                (Face::Old, old)
+            } else {
+                (Face::New, new)
+            };
+            if selection.anchor().side != side {
+                selection = Selection::new(selection.into_anchor().path, side, n)
+            }
+        }
+        // The line at that row, or the nearest one on the way back.
+        let old = selection.anchor().side == Face::Old;
+        let line = if to >= at.row {
+            (0..=to).rev().find_map(|i| hunk.number(i, old))
+        } else {
+            (to..=at.row).find_map(|i| hunk.number(i, old))
+        };
+        let Some(line) = line else { return };
+        selection.reach(line);
+        // The composer below gives way to the lines behind it.
+        let way = to != at.row && lines.composer_row().is_some_and(|row| row > at.row);
+        self.discussion.selection = Some(selection);
+        if way && let Some(held) = &mut self.discussion.held {
+            held.composer = None;
+            self.resize()
+        }
+    }
+
+    /// `None` for a hunk that is not painted.
+    fn lines(&self, item: &HunkItem) -> Option<Lines> {
+        let &(f, h) = self.painted_at.get(&item.id)?;
+        let hunk = self.painted.get(f)?.hunks.get(h)?;
+        let rows = hunk.len();
+        let d = &self.discussion;
+        let notes: Vec<_> = self.visible(item).collect();
+        let composer = d.composer().filter(|a| here(a, item));
+        let selection = d.selection.as_ref().filter(|s| here(s.anchor(), item));
+        let on = |a: &Anchor, i: usize| {
+            hunk.number(i, a.side == Face::Old)
+                .is_some_and(|n| a.contains(n))
+        };
+        // Right under the last line it is about, and what that wraps to.
+        let after = |a: &Anchor| {
+            let last = (0..rows).rev().find(|&i| on(a, i))?;
+            let next = (last + 1..rows)
+                .find(|&i| hunk.number(i, true).or(hunk.number(i, false)).is_some());
+            Some(next.unwrap_or(rows))
+        };
+        let mut inserts: Vec<_> = notes
+            .iter()
+            .map(|(k, t)| (&t.anchor, Some(*k)))
+            .chain(composer.map(|a| (a, None)))
+            .map(|(a, k)| (after(a).unwrap_or(rows), k))
+            .collect();
+        inserts.sort_by_key(|p| p.0);
+        Some(Lines {
+            f,
+            h,
+            rows,
+            inserts,
+            marks: notes
+                .iter()
+                .map(|(_, t)| (t.anchor.clone(), label(t).1.fg()))
+                .collect(),
+            block: composer.is_some() && selection.is_some_and(|s| s.block(&item.lines).is_some()),
+            edges: selection.and_then(|s| {
+                let a = s.anchor();
+                Some(((0..rows).find(|&i| on(a, i))?, after(a)? - 1))
+            }),
+            held: d.held.as_ref().map(|held| Some((held.row, held.edge?))),
+            selection: selection.map(|s| s.anchor().clone()),
+        })
     }
 }
 
 /// The hunk's lines with its threads between them: every one of them, or for
 /// a long hunk a list that builds those near the viewport.
 pub(super) fn painted_lines(m: &Model, item: &HunkItem, theme: &Theme) -> Vec<El> {
-    let Some(&(f, h)) = m.painted_at.get(&item.id) else {
+    let Some(lines) = m.lines(item) else {
         return vec![];
     };
-    let hunk = &m.painted[f].hunks[h];
-    let rows = hunk.len();
-    let d = &m.discussion;
-    let selection = d.selection.as_ref().filter(|a| here(a, item));
-    let notes: Vec<_> = m.visible(item).collect();
-    let mut inserts: Vec<_> = notes
-        .iter()
-        .map(|(k, t)| (&t.anchor, Some(*k)))
-        .chain(selection.map(|a| (a, None)))
-        .map(|(a, k)| {
-            let old = a.side == Face::Old;
-            (
-                (0..rows)
-                    .find(|&i| hunk.number(i, old).is_some_and(|n| n > a.end))
-                    .unwrap_or(rows),
-                k,
-            )
-        })
-        .collect();
-    inserts.sort_by_key(|p| p.0);
-    let lines = Lines {
-        f,
-        h,
-        rows,
-        inserts,
-        marks: notes
-            .iter()
-            .map(|(_, t)| (t.anchor.clone(), label(t).1.fg()))
-            .collect(),
-        selection: selection.cloned(),
-    };
+    let rows = lines.rows;
+    let hunk = &m.painted[lines.f].hunks[lines.h];
     if rows <= diff::VIRTUAL_ABOVE {
-        return (0..lines.len()).map(|n| lines.build(m, theme, n)).collect();
+        // What comes between rows is keyed, so the rows after it stay the
+        // elements they were as it comes and goes.
+        return (0..lines.len())
+            .map(|n| {
+                let el = lines.build(m, theme, n);
+                match lines.at(n) {
+                    Ok(_) => el,
+                    Err(Some(k)) => el.key(format!("thread-row-{k}")),
+                    Err(None) => el.key(COMPOSER_ROW),
+                }
+            })
+            .collect();
     }
     let mut version = std::hash::DefaultHasher::new();
     (
@@ -1347,8 +1768,49 @@ mod tests {
             inserts: vec![(1, Some(0)), (3, None)],
             marks: Vec::new(),
             selection: None,
+            block: false,
+            edges: None,
+            held: None,
         };
         let all: Vec<_> = (0..lines.len()).map(|n| lines.at(n)).collect();
         assert_eq!(all, [Ok(0), Err(Some(0)), Ok(1), Ok(2), Err(None)]);
+    }
+
+    #[test]
+    fn a_drag_finds_its_row_past_what_sits_between() {
+        let lines = |inserts| Lines {
+            f: 0,
+            h: 0,
+            rows: 6,
+            inserts,
+            marks: Vec::new(),
+            selection: None,
+            block: false,
+            edges: None,
+            held: None,
+        };
+        let line = t::LINE_H;
+        let mut m = Model::default();
+        m.discussion.held = Some(Held {
+            row: 0,
+            edge: None,
+            composer: None,
+            before: None,
+            heights: vec![(0, 100.)],
+        });
+
+        let thread = lines(vec![(2, Some(0))]);
+        assert_eq!(thread.row_at(&m, 1, line * 0.5), 1);
+        assert_eq!(thread.row_at(&m, 1, line + 50.), 1, "over the thread");
+        assert_eq!(thread.row_at(&m, 1, line + 101.), 2);
+        assert_eq!(thread.row_at(&m, 3, -line - 50.), 1, "over it, going up");
+        assert_eq!(thread.row_at(&m, 3, -line - 101.), 1);
+        assert_eq!(thread.row_at(&m, 3, -9999.), 0);
+        assert_eq!(thread.row_at(&m, 3, 9999.), 5);
+
+        let composer = lines(vec![(2, None)]);
+        assert_eq!(composer.row_at(&m, 1, line * 1.5), 2, "below, it gives way");
+        assert_eq!(composer.row_at(&m, 2, -50.), 1, "above, it stays");
+        assert_eq!(composer.row_at(&m, 2, -COMPOSER_H - line * 1.5), 0);
     }
 }

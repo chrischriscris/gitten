@@ -923,17 +923,22 @@ fn sign(kind: LineKind, theme: &Theme) -> (&'static str, Color) {
 
 /// One diff row on the design's grid: old number, new number, sign, text.
 /// `selected` draws the bar the selection toolbar hangs from.
-pub fn line(l: &Row, theme: &Theme, selected: bool) -> El {
+/// One row. `selected` is its old side and its new one: a unified row is
+/// both, and a split one lights only the pane that is.
+pub fn line(l: &Row, theme: &Theme, selected: [bool; 2]) -> El {
     match l {
-        Row::Unified(l) => cell(l, theme, selected, None),
+        Row::Unified(l) => cell(l, theme, selected != [false; 2], None),
         Row::Split(pair) => {
             let (left, right) = &**pair;
-            let pane = |line: &Option<Line>, old| {
+            let pane = |line: &Option<Line>, old: bool| {
                 el().flex_basis(0.)
                     .grow(1.)
                     .min_w(0.)
                     .h_full()
-                    .children(line.as_ref().map(|l| cell(l, theme, selected, Some(old))))
+                    .children(line.as_ref().map(|l| {
+                        let selected = selected[usize::from(!old)];
+                        cell(l, theme, selected, Some(old))
+                    }))
             };
             row()
                 .w_full()

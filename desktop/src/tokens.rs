@@ -683,6 +683,14 @@ pub const CHOICE_H: f32 = 44.0;
 pub const NUMBER_W: f32 = 42.0;
 pub const SIGN_W: f32 = 16.0;
 pub const CODE_X: f32 = 2.0 * NUMBER_W + SIGN_W;
+/// The button on a hovered line that starts a comment there.
+pub const PLUS_X: f32 = 5.0;
+pub const PLUS_W: f32 = 17.0;
+/// The edges of the lines being commented on: how far from the edge a press
+/// still takes it, and the mark drawn in the middle of the numbers.
+pub const EDGE_HIT_H: f32 = 8.0;
+pub const EDGE_GRIP_W: f32 = 26.0;
+pub const EDGE_GRIP_H: f32 = 5.0;
 /// Under the last line of a card, and between two cards of a page.
 pub const CARD_PB: f32 = 8.0;
 pub const CARD_GAP: f32 = 12.0;

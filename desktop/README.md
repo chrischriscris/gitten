@@ -180,8 +180,14 @@ task; match them.
 
 ### Review threads
 
-Click a line number, drag a range or Shift-click to extend it. Press `c`
-for the current hunk. Comment queues a draft, and ⌘↵ asks the configured
+Press a line number, or the `+` on the hovered line, and drag for more
+lines. The number pressed says which side; the `+` takes the new one, or the
+old where the drag covers only removed lines. The lines chosen can then be
+changed: drag either edge of them, Shift-click, "Whole block" in the comment
+box, or ⇧↑ and ⇧↓ while it is empty (with text in it those select the text).
+What is typed stays. While a press lasts the box is out of the way and nothing
+above the pointer moves. A range is on one side of one hunk. Press `c` for the
+whole current hunk. Comment queues a draft, and ⌘↵ asks the configured
 command. Use `[` and `]` to visit threads across the review. The Threads
 rail filters by kind and resolution. A jump can reveal a reviewed hunk
 without changing its mark. Send is still a placeholder.

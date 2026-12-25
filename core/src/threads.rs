@@ -1,7 +1,7 @@
 //! Conversations keep the original source so a later diff can move their anchors.
 use crate::{
     notes::{Note, NoteKind},
-    DiffLine, FileDiff, Hunk,
+    DiffLine, FileDiff, Hunk, LineKind,
 };
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
@@ -69,6 +69,90 @@ impl Anchor {
                     .iter()
                     .any(|l| self.side.number(l) == Some(self.end))
             })
+    }
+}
+/// The lines a comment is being written on, while they are still being
+/// chosen. `from` is the line the choice began at and stays put; the other
+/// end is the one that moves, and may cross it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    anchor: Anchor,
+    from: u32,
+}
+impl Selection {
+    pub fn new(path: String, side: Side, line: u32) -> Self {
+        Self::range(path, side, line, line)
+    }
+    /// From `from` to `to`, whichever is higher in the file.
+    pub fn range(path: String, side: Side, from: u32, to: u32) -> Self {
+        Self {
+            anchor: Anchor {
+                path,
+                side,
+                start: from.min(to),
+                end: from.max(to),
+            },
+            from,
+        }
+    }
+    pub fn anchor(&self) -> &Anchor {
+        &self.anchor
+    }
+    pub fn into_anchor(self) -> Anchor {
+        self.anchor
+    }
+    /// The end that moves.
+    pub fn to(&self) -> u32 {
+        if self.from == self.anchor.start {
+            self.anchor.end
+        } else {
+            self.anchor.start
+        }
+    }
+    /// Moves the free end to `line`.
+    pub fn reach(&mut self, line: u32) {
+        self.anchor.start = self.from.min(line);
+        self.anchor.end = self.from.max(line);
+    }
+    /// Takes hold of one end, so that it is the one that moves.
+    pub fn grab(&mut self, start: bool) {
+        self.from = if start {
+            self.anchor.end
+        } else {
+            self.anchor.start
+        };
+    }
+    /// Moves the free end one line of `hunk` on its own side. False at the
+    /// hunk's edge.
+    pub fn step(&mut self, hunk: &[DiffLine], down: bool) -> bool {
+        let (side, to) = (self.anchor.side, self.to());
+        let mut lines = hunk.iter().filter_map(|l| side.number(l));
+        let next = if down {
+            lines.find(|&n| n > to)
+        } else {
+            lines.take_while(|&n| n < to).last()
+        };
+        if let Some(n) = next {
+            self.reach(n);
+        }
+        next.is_some()
+    }
+    /// The selection with each end carried to the edge of the run of changed
+    /// lines it is in. `None` when that is what it covers already.
+    pub fn block(&self, hunk: &[DiffLine]) -> Option<Self> {
+        let a = &self.anchor;
+        let lines: Vec<(u32, bool)> = hunk
+            .iter()
+            .filter_map(|l| Some((a.side.number(l)?, l.kind != LineKind::Context)))
+            .collect();
+        let at = |n| lines.iter().position(|l| l.0 == n);
+        let (first, last) = (at(a.start)?, at(a.end)?);
+        let run = |(_, changed): &&(u32, bool)| *changed;
+        let start = lines[..=first].iter().rev().take_while(run).last();
+        let end = lines[last..].iter().take_while(run).last();
+        let start = start.map_or(a.start, |l| l.0);
+        let end = end.map_or(a.end, |l| l.0);
+        ((start, end) != (a.start, a.end)).then(|| Self::range(a.path.clone(), a.side, start, end))
     }
 }
 impl Thread {
@@ -262,6 +346,50 @@ pub fn prompt(thread: &Thread, lines: &str, hunk: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn hunk() -> Vec<DiffLine> {
+        // old: 1 context, 2-3 removed, 4 context; new: 1, 2 added, 3 context.
+        crate::parse_unified_diff(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,4 +1,3 @@\n a\n-b\n-c\n+d\n e\n",
+        )
+        .remove(0)
+        .hunks
+        .remove(0)
+        .lines
+    }
+    fn span(s: &Selection) -> (u32, u32) {
+        (s.anchor().start, s.anchor().end)
+    }
+    #[test]
+    fn a_selection_moves_one_end_and_may_cross_the_other() {
+        let lines = hunk();
+        let mut s = Selection::new("x".into(), Side::Old, 2);
+        assert!(s.step(&lines, true));
+        assert_eq!(span(&s), (2, 3));
+        assert!(s.step(&lines, false));
+        assert!(s.step(&lines, false));
+        assert_eq!(span(&s), (1, 2));
+        assert!(!s.step(&lines, false), "the hunk starts here");
+        s.grab(false);
+        s.reach(4);
+        assert_eq!(span(&s), (1, 4));
+        s.grab(true);
+        s.reach(3);
+        assert_eq!(span(&s), (3, 4));
+    }
+    #[test]
+    fn a_block_is_the_run_of_changes_on_its_side() {
+        let lines = hunk();
+        let block = |side, from, to| {
+            Selection::range("x".into(), side, from, to)
+                .block(&lines)
+                .map(|s| span(&s))
+        };
+        assert_eq!(block(Side::Old, 3, 3), Some((2, 3)));
+        assert_eq!(block(Side::Old, 1, 2), Some((1, 3)));
+        assert_eq!(block(Side::Old, 2, 3), None, "already all of it");
+        assert_eq!(block(Side::New, 2, 2), None);
+        assert_eq!(block(Side::New, 1, 1), None, "context is in no block");
+    }
     #[test]
     fn moves_and_recovers() {
         let files = |n| {

@@ -48,7 +48,7 @@ const BAR_H: f32 = 4.0;
 const MAIN_PT: f32 = t::PAGE_PT;
 
 use gitten_core::threads::{
-    Anchor, Author, Message, Origin, Side as Face, State as Status, Thread,
+    Anchor, Author, Message, Origin, Selection, Side as Face, State as Status, Thread,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Target {
@@ -1451,6 +1451,9 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         "review.comment" => {
             notes_ui::compose(s, tx);
             return true;
+        }
+        "review.extend-down" | "review.extend-up" | "review.select-block" => {
+            return notes_ui::select(s, tx, &command);
         }
         "review.next-thread" | "review.prev-thread" => {
             notes_ui::step(s, tx, command == "review.next-thread");

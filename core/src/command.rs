@@ -592,6 +592,9 @@ impl Keymap {
         bind("review", "]", "review.next-thread");
         bind("review", "[", "review.prev-thread");
         bind("review", "c", "review.comment");
+        // The lines being commented on, as shift and the arrows select text.
+        bind("review", "shift-down", "review.extend-down");
+        bind("review", "shift-up", "review.extend-up");
         // ✦ Notes in the In view rail, on the free `n`: the group keys
         // above keep their letters, and `n` in this mode names no other
         // verb (the standing search's `n` lives in its own mode).
@@ -2345,6 +2348,24 @@ impl Commands {
                 "review.comment",
                 "write a comment on the hunk",
                 Some("comment"),
+                false,
+            ),
+            (
+                "review.extend-down",
+                "move the free end of the commented lines down one",
+                None,
+                false,
+            ),
+            (
+                "review.extend-up",
+                "move the free end of the commented lines up one",
+                None,
+                false,
+            ),
+            (
+                "review.select-block",
+                "comment on the whole block of changes",
+                None,
                 false,
             ),
             (
