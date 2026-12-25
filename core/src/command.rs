@@ -589,6 +589,7 @@ impl Keymap {
         bind("review", "j", "review.next-group");
         bind("review", "k", "review.prev-group");
         bind("review", "v", "review.mark");
+        bind("review", "V", "review.mark-file");
         bind("review", "]", "review.next-thread");
         bind("review", "[", "review.prev-thread");
         bind("review", "c", "review.comment");
@@ -2340,6 +2341,12 @@ impl Commands {
                 "review.mark",
                 "mark the hunk reviewed, or not",
                 Some("reviewed"),
+                false,
+            ),
+            (
+                "review.mark-file",
+                "mark every shown hunk of the file reviewed, or none",
+                None,
                 false,
             ),
             ("review.next-thread", "next thread", None, false),

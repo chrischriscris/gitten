@@ -126,6 +126,9 @@ task; match them.
   rebase takes that box's place, and a notice sits above it.
 - **A file's diff is a card** (`changes/card.rs`), the same on every view.
   Changes reads its page of them in `changes/page.rs`, newest question wins.
+- **Review shows a card per file** (`review/cards.rs`), its hunks in it under
+  bars of their own that stick below the file's. A file with one hunk to show
+  has the one bar. A file folds once all of it that is shown is reviewed.
 - **A card's bar folds it** wherever it is pressed but on a button
   (`ui::folding_card_head`), and a bar stuck to the top of the page stays there
   while the card closes up under it (`place::hold_head`).

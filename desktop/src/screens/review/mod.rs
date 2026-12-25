@@ -7,6 +7,7 @@ use gitten_core::topics::{self, Topic};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -38,6 +39,7 @@ use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button, Segment, Segmented, Tone};
 
+mod cards;
 mod lay;
 mod notes_ui;
 use notes_ui::painted_lines;
@@ -136,8 +138,12 @@ pub struct Model {
     current: usize,
     /// Moved hunks the person opened with `Show`.
     shown: HashSet<HunkId>,
-    /// Unreviewed hunks folded to their heads.
+    /// Unreviewed hunks folded to their bars.
     folded: HashSet<HunkId>,
+    /// Reviewed hunks opened to be read again.
+    reopened: HashSet<HunkId>,
+    /// Files folded to their bars, by their card's key.
+    folded_files: HashSet<Rc<str>>,
     /// The panel of groups and comments on the right.
     panes: Panes,
 
@@ -158,12 +164,15 @@ pub struct Model {
     /// mark, regroup, a moved card opened), so the cards list can skip
     /// re-deriving its height estimates while it stands.
     estimates_version: u64,
-    /// Where each shown card's row starts, prefix-summed from the same
-    /// settled heights the estimates use, cached behind
-    /// `estimates_version` and the selected group: the scroll-follow
-    /// handler reads one top per frame instead of re-deriving every
-    /// card's height to find the one at the viewport's top.
-    row_tops: RefCell<RowTops>,
+    /// Bumped by every [`Model::rebuild`]: the groups, or what is reviewed in
+    /// them, are not what they were.
+    groups_version: u64,
+    /// The shown group's hunks as files, a card each.
+    cards: RefCell<cards::Cards>,
+    /// Where each card and each hunk in one stands, from the same settled
+    /// heights the list's estimates use: following a scroll reads one entry
+    /// a frame instead of adding up every card.
+    places: RefCell<cards::Places>,
     /// The newest layout among the hunks asked for so far: it moves when a
     /// width or a wrap change reaches a card's height.
     laid: Cell<u64>,
@@ -174,10 +183,8 @@ pub struct Model {
     /// first.
     scroll_y: Cell<f32>,
     view_h: Cell<f32>,
-    /// Bumped only when the selected group's card sequence changes, so
-    /// the cards list skips re-deriving its row keys while it stands, and
-    /// a mark that leaves the sequence alone (every mark by file) does
-    /// not rekey the list at all.
+    /// Bumped when what the cards hold changes and their files do not
+    /// ([`cards::Cards::version`] tells that).
     rows_version: u64,
     /// The left rail flattened into one indexable sequence for its virtual
     /// list, rebuilt only when the groups or the selection change.
@@ -220,15 +227,6 @@ impl Default for Panes {
 /// toggle handlers in [`crate::ui`].
 pub fn panes_of(s: &mut State) -> &mut ui::SidePanes {
     &mut s.review.panes.0
-}
-
-/// Cached card-row tops (see [`Model::row_tops`]): `tops[i]` is where
-/// row `i` starts in the cards content, before the pane's top padding.
-#[derive(Default)]
-struct RowTops {
-    version: (u64, u64),
-    selected: Option<GroupKey>,
-    tops: Vec<f32>,
 }
 
 /// One row of the left rail's virtual list: a kind-group header, a
@@ -383,7 +381,7 @@ impl Model {
     }
 
     fn rebuild(&mut self) {
-        let before = self.card_sequence();
+        self.groups_version = self.groups_version.wrapping_add(1);
         self.estimates_version = self.estimates_version.wrapping_add(1);
         let groups = || review::classify(&self.files, &self.reviewed);
         self.groups = match self.by {
@@ -407,18 +405,6 @@ impl Model {
             }
         };
         self.normalize();
-        if self.card_sequence() != before {
-            self.rows_version = self.rows_version.wrapping_add(1);
-        }
-    }
-
-    /// The selected group's hunks, as the cards list keys them: what a
-    /// rows-version bump is owed to.
-    fn card_sequence(&self) -> Vec<usize> {
-        match self.group() {
-            Some(group) => group.items.iter().map(|item| item.index).collect(),
-            None => Vec::new(),
-        }
     }
 
     fn normalize(&mut self) {
@@ -596,133 +582,9 @@ impl Model {
         self.group()?.items.get(self.current)
     }
 
-    /// The settled head, cached visual rows and trailing gap. The same
-    /// painted rows supply both the virtual estimate and mounted layout.
-    fn card_height(&self, item: &HunkItem) -> f32 {
-        let open = self.open(item, self.reviewed.contains(&item.id));
-        if let Some(of) = self.pictures.get(&item.id) {
-            let shown = if open {
-                self.media.height(of, self.width)
-            } else {
-                0.0
-            };
-            return t::CARD_HEAD_H + shown + t::CARD_GAP;
-        }
-        let lines = self
-            .painted_at
-            .get(&item.id)
-            .map(|&(f, h)| self.painted[f].hunks[h].height())
-            .unwrap_or_else(|| item.lines.len() as f32 * t::LINE_H);
-        let head = t::CARD_HEAD_H;
-        let shown = if item.kind == Kind::Moved {
-            // Lines only when the person opened it and it is not reviewed.
-            (self.shown.contains(&item.id) && open).then_some(lines + t::CARD_PB)
-        } else {
-            let band = if self.band(item).is_some() {
-                t::BAND_H
-            } else {
-                0.0
-            };
-            open.then_some(band + lines + t::CARD_PB)
-        };
-        // Notes ride inside the body the lines fold with, so they add
-        // their height only while the body is showing.
-        let notes = if shown.is_some() {
-            self.notes_height(item)
-        } else {
-            0.0
-        };
-        head + shown.unwrap_or_default() + notes + t::CARD_GAP
-    }
-
-    /// Whether a card in the given reviewed state shows its lines.
-    fn open(&self, item: &HunkItem, reviewed: bool) -> bool {
-        if reviewed {
-            self.peek(item)
-        } else {
-            !self.folded.contains(&item.id)
-        }
-    }
-
-    /// Folds a card to its head, or opens it again. Moved code starts out
-    /// folded: it shows once asked for, and a reviewed card only while it is
-    /// the one looked at again.
-    fn toggle_card(&mut self, id: &HunkId, moved: bool) {
-        let reviewed = self.reviewed.contains(id);
-        if moved && (!reviewed || self.discussion.peek.as_ref() == Some(id)) {
-            if !self.shown.remove(id) {
-                self.shown.insert(id.clone());
-            }
-        } else if moved {
-            self.shown.insert(id.clone());
-            self.discussion.peek = Some(id.clone());
-        } else if reviewed {
-            let peek = &mut self.discussion.peek;
-            *peek = (peek.as_ref() != Some(id)).then(|| id.clone());
-        } else if !self.folded.remove(id) {
-            self.folded.insert(id.clone());
-        }
-        self.estimates_version = self.estimates_version.wrapping_add(1);
-    }
-
-    /// The function a hunk is in, for the band over its lines. Its place in
-    /// the file is in the card's head already.
-    fn band(&self, item: &HunkItem) -> Option<&str> {
-        let &(f, h) = self.painted_at.get(&item.id)?;
-        let hunk = &self.painted[f].hunks[h];
-        hunk.named.then_some(hunk.band.as_str())
-    }
-
     /// Hunks nobody has marked yet.
     pub fn unreviewed(&self) -> usize {
         self.total_hunks() - self.reviewed_hunks()
-    }
-
-    /// Rebuilds the cached row tops when the heights or the shown group
-    /// moved under them ([`Model::row_tops`]).
-    fn sync_row_tops(&self) {
-        {
-            let cache = self.row_tops.borrow();
-            if cache.version == self.heights_version() && cache.selected == self.selected {
-                return;
-            }
-        }
-        let mut tops = Vec::new();
-        let mut acc = 0.0;
-        if let Some(group) = self.group() {
-            for item in &group.items {
-                tops.push(acc);
-                acc += self.card_height(item);
-            }
-        }
-        let mut cache = self.row_tops.borrow_mut();
-        *cache = RowTops {
-            version: self.heights_version(),
-            selected: self.selected.clone(),
-            tops,
-        };
-    }
-
-    /// The shown group's hunk at a cards-viewport offset: the card under
-    /// a probe one card-head below the viewport's top edge, in content
-    /// points (the pane's top padding rides above row 0). The head's
-    /// worth of threshold hands over early: once only a head-height
-    /// sliver of the top card remains above the fold, the pinned head
-    /// the reader is looking at is the next card's, not the sliver's.
-    /// The probe clamps into the last row, so at the bottom of the scroll
-    /// the current card is still the one at the top — the last card
-    /// becomes current when the top edge reaches it, and stays it, never
-    /// jumping ahead to a card whose head has only just peeked in at the
-    /// bottom while another card's head is pinned at the top.
-    fn in_view_pos(&self, offset_y: f32) -> Option<usize> {
-        self.sync_row_tops();
-        let cache = self.row_tops.borrow();
-        if cache.tops.is_empty() {
-            return None;
-        }
-        let probe = offset_y + t::CARD_HEAD_H - MAIN_PT;
-        let crossed = cache.tops.partition_point(|&top| top <= probe);
-        Some(crossed.saturating_sub(1).min(cache.tops.len() - 1))
     }
 
     /// Regroups, keeping the hunk the person was on.
@@ -789,8 +651,6 @@ impl Model {
             self.expand(&key);
             self.selected = Some(key);
             self.current = 0;
-            self.estimates_version = self.estimates_version.wrapping_add(1);
-            self.rows_version = self.rows_version.wrapping_add(1);
         }
     }
 
@@ -805,9 +665,19 @@ impl Model {
     }
 
     fn toggle(&mut self, id: HunkId) {
-        self.discussion.peek = None;
-        if !self.reviewed.remove(&id) {
-            self.reviewed.insert(id.clone());
+        let on = !self.reviewed.contains(&id);
+        self.mark(&[id], on);
+    }
+
+    /// Marks hunks reviewed, or not.
+    fn mark(&mut self, ids: &[HunkId], on: bool) {
+        for id in ids {
+            self.reopened.remove(id);
+            if on {
+                self.reviewed.insert(id.clone());
+            } else {
+                self.reviewed.remove(id);
+            }
         }
         self.rebuild();
         // Marking a hunk opens the folders its file is in, so the row the
@@ -815,7 +685,7 @@ impl Model {
         let key = self
             .groups
             .iter()
-            .find(|g| g.items.iter().any(|item| item.id == id))
+            .find(|g| g.items.iter().any(|item| ids.contains(&item.id)))
             .map(|g| g.key.clone());
         if let Some(key) = key {
             self.expand(&key);
@@ -898,18 +768,12 @@ impl Model {
         let Some(group) = self.group() else {
             return;
         };
-        let len = group.items.len();
         // The arrows step hunks: the group they step in is open, even when
         // its heading was folded after it was selected.
         self.expand(&group.key.clone());
-        if len == 0 {
-            return;
+        if let Some(to) = self.stop_from(step) {
+            self.current = to;
         }
-        self.current = if step >= 0 {
-            (self.current + 1).min(len - 1)
-        } else {
-            self.current.saturating_sub(1)
-        };
     }
 }
 
@@ -1390,27 +1254,6 @@ fn progress(ratio: f32) -> El {
         .child(part(1.0 - ratio))
 }
 
-fn set_document(m: &mut Model, f: usize, h: usize, rendered: bool) {
-    m.painted[f].hunks[h].rendering = rendered;
-    m.estimates_version = m.estimates_version.wrapping_add(1);
-    m.rows_version = m.rows_version.wrapping_add(1);
-}
-
-fn presentation(s: &State, item: &HunkItem) -> Option<El> {
-    let m = &s.review;
-    let &(f, h) = m.painted_at.get(&item.id)?;
-    let file = &m.painted[f];
-    file.markdown().then(|| {
-        ui::document_switch(
-            &s.pills,
-            &format!("document-{}", item.index),
-            file.hunks[h].rendering,
-            true,
-            move |s, on| set_document(&mut s.review, f, h, on),
-        )
-    })
-}
-
 fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() {
         return false;
@@ -1426,7 +1269,7 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.review.painted[f].markdown()
     {
         let on = !s.review.painted[f].hunks[h].rendering;
-        set_document(&mut s.review, f, h, on);
+        cards::set_document(&mut s.review, f, on);
         return true;
     }
     let Some(command) = crate::keys::command(s, "review", ev) else {
@@ -1457,6 +1300,10 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         "review.mark" => {
             mark_pressed(s, tx);
+            return true;
+        }
+        "review.mark-file" => {
+            cards::mark_file(s, tx, None);
             return true;
         }
         "review.comment" => {
@@ -1518,18 +1365,16 @@ fn mark_reviewed(s: &mut State, tx: &mut Tx, id: HunkId) {
 
 fn scroll_current(s: &State, tx: &mut Tx, top: bool) {
     s.review.lay_to_current(&s.host);
-    let Some(item) = s.review.current_item() else {
-        return;
-    };
-    let key = format!("hunk-{}", item.index);
     // At once: the code under the reader's eyes is not to slide by.
     tx.settle();
     if top {
-        // Addressed to the card itself, so it lands whether or not that card
-        // is mounted yet. Where the whole group fits the
-        // viewport the offset clamps to 0 and every card simply shows.
-        tx.scroll_key_to(key, MAIN_PT);
-    } else {
+        // Addressed to the card or the hunk itself, so it lands whether or
+        // not that is mounted yet. Where the whole group fits the viewport
+        // the offset clamps to 0 and every card simply shows.
+        if let Some((key, at, _)) = s.review.landing() {
+            tx.scroll_key_to(key, at);
+        }
+    } else if let Some(key) = s.review.sight() {
         tx.scroll_into_view(key);
     }
 }
@@ -1888,7 +1733,10 @@ fn group_row(group: &Group, topics: &[Topic], selected: bool, showing: bool) -> 
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(key.clone()))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.review.select_group(key.clone());
+            scroll_current(s, tx, true);
+        })
         .child(chevron)
         .child(label)
         .child(ui::words(group.items.len().to_string(), t::caption(), t::muted()).shrink_by(0.0))
@@ -1988,7 +1836,10 @@ fn tree_file_row(
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_group(key.clone()))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.review.select_group(key.clone());
+            scroll_current(s, tx, true);
+        })
         .child(
             ui::words(name.to_string(), t::ui(), t::text())
                 .min_w(0.0)
@@ -2033,7 +1884,11 @@ fn hunk_row(group: GroupKey, item: &HunkItem, current: bool, indent: f32) -> El 
         })
         .hover_fill(t::row_on())
         .focusable(true)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.review.select_item(group.clone(), &id))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.review.select_item(group.clone(), &id);
+            s.review.open_current();
+            scroll_current(s, tx, true);
+        })
         .child(label)
         .child(stats)
 }
@@ -2138,222 +1993,14 @@ fn main_pane(s: &State) -> El {
             } else {
                 format!("no changes against {}", m.base_name())
             }));
-    } else if let Some(group) = m.group() {
+    } else if m.group().is_some() {
         m.lay_shown(&s.host);
-        let count = group.items.len();
-        let version = m.heights_version();
-        let rows_version = m.rows_version;
-        // One virtual row per item of the current group: only the cards near
-        // the viewport are built, laid out and shaped, however many hunks the
-        // branch carries. The 12 pt gap between cards rides inside each row
-        // as bottom padding, since virtual rows stack without one.
-        let list = col()
-            .key("review-cards")
-            .w_full()
-            .growth(GrowthSpec::default())
-            .virtual_rows::<State>(count, 180.0, card_key, card_row)
-            .virtual_row_estimates(card_estimate)
-            .virtual_row_estimates_version(version)
-            .virtual_rows_version(rows_version)
-            .virtual_overscan(0.5, 0.25);
-        main = main.child(list);
+        main = main.child(cards::list(m));
     }
     ui::bar(
         main.scroll(Default::default())
             .on_scroll_offset_state(cards_scrolled),
     )
-}
-
-/// Row `i` of the cards column is the current group's `i`-th hunk, keyed as
-/// `scroll_current` addresses it.
-fn card_key<'a>(s: &'a State, i: usize) -> Cow<'a, str> {
-    match s.review.group().and_then(|g| g.items.get(i)) {
-        Some(item) => format!("hunk-{}", item.index).into(),
-        None => Cow::Borrowed("hunk-?"),
-    }
-}
-
-/// Row `i`: that hunk's card.
-fn card_row(s: &State, i: usize) -> El {
-    let m = &s.review;
-    let mark = crate::keys::cap(s, "review", "review.mark");
-    let Some(item) = m.group().and_then(|g| g.items.get(i)) else {
-        return el().w_full();
-    };
-    let reviewed = m.reviewed.contains(&item.id);
-    ui::card_row(hunk_card(s, item, &mark, reviewed))
-}
-
-/// What row `i` will measure, before it mounts ([`Model::card_height`]).
-/// A mounted card's own measurement takes over; this only has to be close
-/// for the scrollbar and for jumps to land near the card.
-fn card_estimate(s: &State, i: usize) -> f32 {
-    let m = &s.review;
-    match m.group().and_then(|g| g.items.get(i)) {
-        Some(item) => m.card_height(item),
-        None => 180.0,
-    }
-}
-
-/// A hunk's card drawn in the given reviewed state.
-fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
-    let (m, theme) = (&s.review, &s.host.theme);
-    if item.kind == Kind::Moved {
-        return moved_card(s, item, reviewed, mark);
-    }
-    // One shrinking row for the path and its range, the rail's hunk row
-    // flattened the same way: the directory truncates first, then the
-    // range (`shrink_by(1000)` against the name's `truncate` at 1), and the
-    // file name only once it alone is wider than the room left. The tag
-    // and the Reviewed button never shrink; the spring after the tag
-    // still takes whatever room is left.
-    let (dir, name) = ui::path_parts(&item.path);
-    let mut label = row()
-        .shrink()
-        .min_w(0.0)
-        .items_center()
-        .child(dir)
-        .child(name);
-    if let Some(text) = range_text(item) {
-        label = label.child(ui::muted(text).truncate().shrink_by(1000.0).ml(10.0));
-    }
-    let open = m.open(item, reviewed);
-    let picture = m.pictures.get(&item.id).filter(|_| open);
-    let key = format!("hunk-{}", item.index);
-    let card = ui::card(format!("hunk-{}", item.index)).child(
-        // The head sticks while its card scrolls through the viewport: a
-        // card taller than the pane keeps its path, range, tag and
-        // Reviewed button at the viewport's top until the card's bottom
-        // pushes it off. Its fill is opaque, so lines pass under it, not
-        // through it.
-        ui::folding_card_head(fold(item))
-            .child(
-                ui::disclosure(format!("hunk-{}-fold", item.index), open)
-                    .focusable(true)
-                    .help(if open { "Fold" } else { "Expand" })
-                    .on_press(fold(item)),
-            )
-            .child(label)
-            .children(
-                (item.kind != Kind::Unreviewed).then(|| ui::tag(item.kind.tag(), tone(item.kind))),
-            )
-            .child(ui::spring())
-            .children(presentation(s, item))
-            .children(picture.and_then(|of| media::open_button(s, shelf, &key, of)))
-            .child(stats(item.added, item.removed, 0))
-            .child(reviewed_button(item, reviewed, mark)),
-    );
-    if !open {
-        return card;
-    }
-    if let Some(of) = picture {
-        return card.child(m.media.view(s, shelf, &key, of, m.width));
-    }
-    card.child(
-        col()
-            .key(format!("hunk-{}-body", item.index))
-            .w_full()
-            .pb(t::CARD_PB)
-            .children(m.band(item).map(diff::band))
-            .children(painted_lines(m, item, theme)),
-    )
-}
-
-/// What pressing a card's head, or the button in it for that, does.
-fn fold(item: &HunkItem) -> impl Fn(&mut State, &mut Tx) + 'static {
-    let (id, moved, index) = (item.id.clone(), item.kind == Kind::Moved, item.index);
-    move |s, tx| {
-        tx.settle();
-        let card = format!("hunk-{index}");
-        place::hold_head(tx, "review-main", card, |s| &s.review.scroll_y);
-        s.review.toggle_card(&id, moved);
-    }
-}
-
-fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str) -> El {
-    let (m, theme) = (&s.review, &s.host.theme);
-    let expanded = m.shown.contains(&item.id) && m.open(item, reviewed);
-    let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
-    // The hunk card's flattened row, with the detail and the line count as
-    // the matter that shrinks between the directory and the name. Show
-    // and Reviewed never shrink.
-    let (dir, name) = ui::path_parts(&item.path);
-    let mut label = row()
-        .shrink()
-        .min_w(0.0)
-        .items_center()
-        .child(dir)
-        .child(name);
-    if let Some(detail) = &item.detail {
-        label = label.child(
-            ui::words(detail.clone(), t::mono_small(), t::text())
-                .truncate()
-                .shrink_by(1000.0)
-                .ml(10.0),
-        );
-    }
-    label = label.child(ui::muted(lines_text).truncate().shrink_by(1000.0).ml(10.0));
-    // Stuck like a hunk card's head, and filled like it so the lines
-    // scrolling under it stay covered.
-    let head = ui::folding_card_head(fold(item))
-        .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
-        .child(label)
-        .child(ui::spring())
-        .children(presentation(s, item))
-        .child(
-            Button::new(
-                format!("hunk-{}-show", item.index),
-                if expanded { "Hide" } else { "Show" },
-            )
-            .medium()
-            .ghost()
-            .build()
-            .on_press(fold(item)),
-        )
-        .child(reviewed_button(item, reviewed, mark));
-    let card = ui::card(format!("hunk-{}", item.index)).child(head);
-    if !expanded {
-        return card;
-    }
-    card.child(
-        col()
-            .key(format!("hunk-{}-body", item.index))
-            .w_full()
-            .pb(t::CARD_PB)
-            .children(painted_lines(m, item, theme)),
-    )
-}
-
-fn reviewed_button(item: &HunkItem, reviewed: bool, mark: &str) -> El {
-    let id = item.id.clone();
-    let mut button = Button::new(format!("hunk-{}-reviewed", item.index), "Reviewed").medium();
-    if !mark.is_empty() {
-        button = button.keys(mark);
-    }
-    let button = if reviewed {
-        button.ghost().icon(&ui::ICON_TICK, t::accent())
-    } else {
-        button
-    };
-    button.build().on_press(move |s: &mut State, tx: &mut Tx| {
-        if s.review.reviewed.contains(&id) {
-            tx.settle();
-            s.review.toggle(id.clone());
-        } else {
-            mark_reviewed(s, tx, id.clone());
-        }
-    })
-}
-
-fn range_text(item: &HunkItem) -> Option<String> {
-    if item.line_start == 0 {
-        return None;
-    }
-    if item.line_end <= item.line_start {
-        Some(format!("line {}", item.line_start))
-    } else {
-        Some(format!("lines {}–{}", item.line_start, item.line_end))
-    }
 }
 
 #[cfg(test)]
@@ -2430,7 +2077,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_always_turns_a_card_over() {
+    fn a_press_always_turns_a_hunk_over() {
         for moved in [false, true] {
             for reviewed in [false, true] {
                 let mut it = item(0, 1);
@@ -2441,11 +2088,11 @@ mod tests {
                 if reviewed {
                     m.reviewed.insert(it.id.clone());
                 }
-                let was = m.card_height(&it);
+                let was = m.shows(&it);
                 m.toggle_card(&it.id, moved);
-                assert_ne!(m.card_height(&it), was, "{moved} {reviewed}");
+                assert_ne!(m.shows(&it), was, "{moved} {reviewed}");
                 m.toggle_card(&it.id, moved);
-                assert_eq!(m.card_height(&it), was, "{moved} {reviewed}");
+                assert_eq!(m.shows(&it), was, "{moved} {reviewed}");
             }
         }
     }

@@ -1173,6 +1173,25 @@ pub fn folding_card_head(fold: impl Fn(&mut State, &mut Tx) + 'static) -> El {
         .role("group")
 }
 
+/// The head of one part of a card, which sticks `at` below the page's top,
+/// under the card's own. Pressed like a [`folding_card_head`]. Its chevron
+/// stands over the diff's numbers, so its words start where the code does.
+pub fn folding_part_head(at: f32, fold: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    row()
+        .w_full()
+        .h(t::HUNK_BAR_H)
+        .pl(t::CODE_X - 34.0)
+        .pr(8.0)
+        .gap(10.0)
+        .items_center()
+        .fill(t::card_head())
+        .border_sides([0.0, 0.0, 1.0, 0.0], t::line())
+        .sticky_top(at)
+        .cursor(Cursor::Pointer)
+        .on_press(fold)
+        .role("group")
+}
+
 /// A card on a page of them, with the gap to the next one under it. It
 /// comes, goes and folds at once.
 ///

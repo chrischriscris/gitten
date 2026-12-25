@@ -677,6 +677,8 @@ pub const SEGMENT_H: f32 = 26.0;
 /// One diff line, and the band over a hunk.
 pub const LINE_H: f32 = 21.0;
 pub const BAND_H: f32 = 28.0;
+/// The bar of one hunk in a file's card, with its buttons.
+pub const HUNK_BAR_H: f32 = 32.0;
 /// The band over a conflict, with its answers.
 pub const CHOICE_H: f32 = 44.0;
 /// A diff's columns: a line number, the sign, and where the code starts.

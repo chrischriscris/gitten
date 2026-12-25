@@ -57,7 +57,6 @@ pub(super) struct Discussion {
     /// The press that is choosing them, while it lasts.
     held: Option<Held>,
     active: Option<usize>,
-    pub(super) peek: Option<HunkId>,
     initial: String,
     filter: usize,
     path: Option<PathBuf>,
@@ -163,9 +162,6 @@ impl Model {
         let shown = self.group().into_iter().flat_map(|g| &g.items);
         let all = self.groups.iter().flat_map(|g| &g.items);
         shown.chain(all).find(|i| here(a, i))
-    }
-    pub(super) fn peek(&self, i: &HunkItem) -> bool {
-        self.discussion.peek.as_ref() == Some(&i.id)
     }
     fn resize(&mut self) {
         self.estimates_version = self.estimates_version.wrapping_add(1);
@@ -478,9 +474,8 @@ fn jump(s: &mut State, k: usize, tx: &mut Tx) {
         return;
     };
     m.select_item(key, &id);
-    m.shown.insert(id.clone());
+    m.open_current();
     let d = &mut m.discussion;
-    d.peek = Some(id);
     if !matches_filter(&d.threads[k], d.filter) {
         d.filter = if d.threads[k].state == Status::Resolved {
             6
@@ -549,8 +544,7 @@ pub(super) fn compose(s: &mut State, tx: &mut Tx) {
         .painted_at
         .get(&id)
         .is_some_and(|&(f, h)| m.painted[f].hunks[h].len() > diff::VIRTUAL_ABOVE);
-    m.discussion.peek = Some(id.clone());
-    m.shown.insert(id);
+    m.open_current();
     m.discussion.held = None;
     m.discussion.selection = Some(selection);
     m.resize();

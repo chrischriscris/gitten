@@ -25,9 +25,8 @@ impl Model {
     /// The shown hunks, the ones near the viewport first, and how many those
     /// are. Placed by the heights as they stand.
     fn lay_order(&self) -> (Vec<(usize, usize)>, usize) {
-        self.sync_row_tops();
-        let cache = self.row_tops.borrow();
-        let tops = &cache.tops;
+        self.sync_places();
+        let tops = &self.places.borrow().tops;
         // Before the first layout callback: more than any window.
         let view = match self.view_h.get() {
             0. => 2000.,
@@ -69,9 +68,8 @@ impl Model {
             .collect();
         diff::lay(&self.painted, &hunks, hunks.len(), None, host);
         self.note_laid(&hunks);
-        self.sync_row_tops();
-        if let Some(&top) = self.row_tops.borrow().tops.get(self.current) {
-            self.scroll_y.set(top + MAIN_PT);
+        if let Some((_, _, scroll)) = self.landing() {
+            self.scroll_y.set(scroll);
         }
     }
 
@@ -80,9 +78,9 @@ impl Model {
     pub fn stands(&self, host: &Host, of: Option<Range<usize>>) -> Option<Stands> {
         let items = &self.group()?.items;
         let (scroll, view) = (self.scroll_y.get() - MAIN_PT, self.view_h.get());
-        self.sync_row_tops();
+        self.sync_places();
         let of = of.unwrap_or_else(|| {
-            let tops = &self.row_tops.borrow().tops;
+            let tops = &self.places.borrow().tops;
             let first = tops.partition_point(|&t| t <= scroll).saturating_sub(1);
             first..tops.partition_point(|&t| t < scroll + 1.5 * view)
         });
@@ -90,29 +88,24 @@ impl Model {
         let hunks: Vec<_> = items.get(..of.end)?.iter().filter_map(at).collect();
         diff::lay(&self.painted, &hunks, hunks.len(), None, host);
         self.note_laid(&hunks);
-        self.sync_row_tops();
-        let tops = &self.row_tops.borrow().tops;
-        let last = items.len().checked_sub(1)?;
+        self.sync_places();
+        let places = self.places.borrow();
         Some(Stands {
             cards: of
                 .filter_map(|i| {
                     let item = &items[i];
                     let (f, h) = at(item)?;
-                    let shown = self.open(item, self.reviewed.contains(&item.id))
-                        && !self.pictures.contains_key(&item.id)
-                        && (item.kind != Kind::Moved || self.shown.contains(&item.id));
-                    let banded = item.kind != Kind::Moved && self.band(item).is_some();
-                    let named = (i, format!("hunk-{}", item.index), tops[i]);
-                    let hunks = h..if shown { h + 1 } else { h };
-                    Some(Stand::new(named, &self.painted[f], hunks, |_| {
-                        if banded { t::BAND_H } else { 0.0 }
-                    }))
+                    let (key, top) = self.part(i, item)?;
+                    let hunks = h..if self.lines_show(i, item) { h + 1 } else { h };
+                    let band = self.band_height(i, item);
+                    let stand = Stand::new((i, key, top), &self.painted[f], hunks, |_| band);
+                    Some(stand.under(self.stuck_over(i)))
                 })
                 .collect(),
             scroll,
             pad: MAIN_PT,
             view,
-            end: tops[last] + self.card_height(&items[last]) + t::PAGE_PB,
+            end: places.end + t::PAGE_PB,
         })
     }
 
@@ -177,8 +170,9 @@ mod tests {
     }
 
     fn heights(m: &Model) -> Vec<f32> {
-        let items = &m.group().unwrap().items;
-        items.iter().map(|i| m.card_height(i)).collect()
+        m.sync_cards();
+        let cards = m.cards.borrow();
+        cards.files.iter().map(|card| m.file_height(card)).collect()
     }
 
     #[test]
@@ -202,8 +196,8 @@ mod tests {
         let host = Host::new();
         let mut m = loaded(900., &host);
         settle(&m, &host);
-        m.sync_row_tops();
-        m.scroll_y.set(m.row_tops.borrow().tops[200] + MAIN_PT);
+        m.sync_places();
+        m.scroll_y.set(m.places.borrow().tops[200] + MAIN_PT);
         m.width = 380.;
         m.reflow(&host);
         let (order, near) = m.lay_order();

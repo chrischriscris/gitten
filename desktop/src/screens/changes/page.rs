@@ -804,7 +804,9 @@ fn file_card(s: &State, i: usize, card: &Card) -> El {
         tx.settle();
         if let Some(card) = s.changes.page.cards.get(i) {
             let card = format!("{}-card", card.key);
-            place::hold_head(tx, "page-cards", card, |s| &s.changes.page.scroll_y);
+            place::hold_head(tx, "page-cards", card, t::PAGE_PT, |s| {
+                &s.changes.page.scroll_y
+            });
         }
         s.changes.page.toggle_fold(i);
     };
