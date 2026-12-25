@@ -30,6 +30,7 @@ use rune::{
 
 use crate::diff;
 use crate::media::{self, Media, Of};
+use crate::place;
 use crate::screens::changes::card::stats;
 use crate::screens::facts;
 use crate::shell;
@@ -643,9 +644,19 @@ impl Model {
         }
     }
 
-    /// Folds a card to its head, or opens it again.
-    fn toggle_card(&mut self, id: &HunkId) {
-        if self.reviewed.contains(id) {
+    /// Folds a card to its head, or opens it again. Moved code starts out
+    /// folded: it shows once asked for, and a reviewed card only while it is
+    /// the one looked at again.
+    fn toggle_card(&mut self, id: &HunkId, moved: bool) {
+        let reviewed = self.reviewed.contains(id);
+        if moved && (!reviewed || self.discussion.peek.as_ref() == Some(id)) {
+            if !self.shown.remove(id) {
+                self.shown.insert(id.clone());
+            }
+        } else if moved {
+            self.shown.insert(id.clone());
+            self.discussion.peek = Some(id.clone());
+        } else if reviewed {
             let peek = &mut self.discussion.peek;
             *peek = (peek.as_ref() != Some(id)).then(|| id.clone());
         } else if !self.folded.remove(id) {
@@ -2215,8 +2226,13 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
         // Reviewed button at the viewport's top until the card's bottom
         // pushes it off. Its fill is opaque, so lines pass under it, not
         // through it.
-        ui::sticky_card_head()
-            .child(fold_chevron(item, open))
+        ui::folding_card_head(fold(item))
+            .child(
+                ui::disclosure(format!("hunk-{}-fold", item.index), open)
+                    .focusable(true)
+                    .help(if open { "Fold" } else { "Expand" })
+                    .on_press(fold(item)),
+            )
             .child(label)
             .children(
                 (item.kind != Kind::Unreviewed).then(|| ui::tag(item.kind.tag(), tone(item.kind))),
@@ -2243,21 +2259,20 @@ fn hunk_card(s: &State, item: &HunkItem, mark: &str, reviewed: bool) -> El {
     )
 }
 
-fn fold_chevron(item: &HunkItem, open: bool) -> El {
-    let id = item.id.clone();
-    ui::disclosure(format!("hunk-{}-fold", item.index), open)
-        .focusable(true)
-        .help(if open { "Fold" } else { "Expand" })
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            tx.settle();
-            s.review.toggle_card(&id);
-        })
+/// What pressing a card's head, or the button in it for that, does.
+fn fold(item: &HunkItem) -> impl Fn(&mut State, &mut Tx) + 'static {
+    let (id, moved, index) = (item.id.clone(), item.kind == Kind::Moved, item.index);
+    move |s, tx| {
+        tx.settle();
+        let card = format!("hunk-{index}");
+        place::hold_head(tx, "review-main", card, |s| &s.review.scroll_y);
+        s.review.toggle_card(&id, moved);
+    }
 }
 
 fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str) -> El {
     let (m, theme) = (&s.review, &s.host.theme);
     let expanded = m.shown.contains(&item.id) && m.open(item, reviewed);
-    let id = item.id.clone();
     let lines_text = format!("moved, unchanged · {}", ui::count(item.lines.len(), "line"));
     // The hunk card's flattened row, with the detail and the line count as
     // the matter that shrinks between the directory and the name. Show
@@ -2280,7 +2295,7 @@ fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str) -> El {
     label = label.child(ui::muted(lines_text).truncate().shrink_by(1000.0).ml(10.0));
     // Stuck like a hunk card's head, and filled like it so the lines
     // scrolling under it stay covered.
-    let head = ui::sticky_card_head()
+    let head = ui::folding_card_head(fold(item))
         .child(icon(&ui::ICON_MOVED, 14.0).color(t::info()).shrink_by(0.0))
         .child(label)
         .child(ui::spring())
@@ -2293,14 +2308,7 @@ fn moved_card(s: &State, item: &HunkItem, reviewed: bool, mark: &str) -> El {
             .medium()
             .ghost()
             .build()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.settle();
-                if !s.review.shown.remove(&id) {
-                    s.review.shown.insert(id.clone());
-                }
-                // The card's height estimate follows what it now shows.
-                s.review.estimates_version = s.review.estimates_version.wrapping_add(1);
-            }),
+            .on_press(fold(item)),
         )
         .child(reviewed_button(item, reviewed, mark));
     let card = ui::card(format!("hunk-{}", item.index)).child(head);
@@ -2419,5 +2427,26 @@ mod tests {
     #[test]
     fn in_view_is_none_without_a_group() {
         assert_eq!(Model::default().in_view_pos(0.0), None);
+    }
+
+    #[test]
+    fn a_press_always_turns_a_card_over() {
+        for moved in [false, true] {
+            for reviewed in [false, true] {
+                let mut it = item(0, 1);
+                if moved {
+                    it.kind = Kind::Moved;
+                }
+                let mut m = model(vec![it.clone()]);
+                if reviewed {
+                    m.reviewed.insert(it.id.clone());
+                }
+                let was = m.card_height(&it);
+                m.toggle_card(&it.id, moved);
+                assert_ne!(m.card_height(&it), was, "{moved} {reviewed}");
+                m.toggle_card(&it.id, moved);
+                assert_eq!(m.card_height(&it), was, "{moved} {reviewed}");
+            }
+        }
     }
 }

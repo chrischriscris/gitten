@@ -1,12 +1,15 @@
 //! The line being read stays where it is when the diffs change shape: one
 //! column to two, or another wrap.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::Tx;
 
 use crate::diff;
 use crate::state::{Screen, State};
+use crate::tokens as t;
 
 /// One card of a page, and where its lines stand.
 pub struct Stand {
@@ -72,6 +75,29 @@ fn stands(s: &State, of: Option<Range<usize>>) -> Option<Stands> {
         Screen::History => s.history.stands(),
         _ => None,
     }
+}
+
+/// Keeps the head of `card` where it is when the card folds or opens with that
+/// head stuck to the top of `page`: what is under it closes up, and the reader
+/// is not left somewhere further down. `scroll` is the page's note of how far
+/// it is scrolled, which picks the cards to lay out.
+pub fn hold_head(tx: &mut Tx, page: &str, card: String, scroll: fn(&State) -> &Cell<f32>) {
+    let top = Rc::new(Cell::new(None));
+    let page_top = top.clone();
+    tx.read_presented(page, move |_: &mut State, drawn, _| {
+        page_top.set(drawn.map(|([_, y, ..], _)| y));
+    });
+    tx.read_presented(card.clone(), move |s: &mut State, drawn, tx| {
+        let (Some(page), Some(([_, y, ..], _))) = (top.get(), drawn) else {
+            return;
+        };
+        let past = page + t::PAGE_PT - y;
+        if past > 0.5 {
+            let scroll = scroll(s);
+            scroll.set(scroll.get() - past);
+            tx.scroll_key_to(card, t::PAGE_PT);
+        }
+    });
 }
 
 /// Makes `change` to how the diffs are laid out, around the first line under

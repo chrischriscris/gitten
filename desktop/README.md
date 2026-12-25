@@ -126,6 +126,9 @@ task; match them.
   rebase takes that box's place, and a notice sits above it.
 - **A file's diff is a card** (`changes/card.rs`), the same on every view.
   Changes reads its page of them in `changes/page.rs`, newest question wins.
+- **A card's bar folds it** wherever it is pressed but on a button
+  (`ui::folding_card_head`), and a bar stuck to the top of the page stays there
+  while the card closes up under it (`place::hold_head`).
 - **A file with no text** shows what it holds in the same card (`src/media.rs`):
   pictures and PDF pages side by side, anything else in one line, with Open.
   [docs/blobs.md](../docs/blobs.md) has the rules.

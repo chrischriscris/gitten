@@ -1163,6 +1163,16 @@ pub fn sticky_card_head() -> El {
     card_head().sticky_top(t::PAGE_PT)
 }
 
+/// A [`sticky_card_head`] that folds its card wherever it is pressed, but for
+/// the buttons it holds. One of those folds the card too, for the keyboard
+/// and a screen reader, so the band itself stays out of their way.
+pub fn folding_card_head(fold: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    sticky_card_head()
+        .cursor(Cursor::Pointer)
+        .on_press(fold)
+        .role("group")
+}
+
 /// A card on a page of them, with the gap to the next one under it. It
 /// comes, goes and folds at once.
 ///

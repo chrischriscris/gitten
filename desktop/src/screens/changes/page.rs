@@ -34,7 +34,7 @@ use super::{panel, switch};
 use crate::diff;
 use crate::media::{self, Media, Of};
 use crate::notice::run;
-use crate::place::{Stand, Stands};
+use crate::place::{self, Stand, Stands};
 use crate::state::{Screen, State};
 use crate::tokens as t;
 use crate::ui::{self, Button};
@@ -800,15 +800,20 @@ fn file_card(s: &State, i: usize, card: &Card) -> El {
     let file = &page.painted[i];
     let folded = page.folded(i);
     let shown = card::pictured(&page.media, file, card.of.as_ref()).filter(|_| !folded);
-    let head = ui::sticky_card_head()
+    let fold = move |s: &mut State, tx: &mut Tx| {
+        tx.settle();
+        if let Some(card) = s.changes.page.cards.get(i) {
+            let card = format!("{}-card", card.key);
+            place::hold_head(tx, "page-cards", card, |s| &s.changes.page.scroll_y);
+        }
+        s.changes.page.toggle_fold(i);
+    };
+    let head = ui::folding_card_head(fold)
         .child(
             ui::disclosure(format!("{}-fold", card.key), !folded)
                 .focusable(true)
                 .help(if folded { "Expand" } else { "Fold" })
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    tx.settle();
-                    s.changes.page.toggle_fold(i);
-                }),
+                .on_press(fold),
         )
         .child(ui::path(&file.path))
         .child(ui::spring())
