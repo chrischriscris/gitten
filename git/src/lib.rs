@@ -4015,7 +4015,7 @@ impl Repo for Binary {
         // itself. Nothing here inspects the scheme — a file path, an ssh
         // spelling and a `git://` URL are all one word to `remote add`.
         refuse_dashes(url)?;
-        run_bytes(&self.root, &[b"remote", b"add", b"-q", name, url]).map(|_| ())
+        run_bytes(&self.root, &[b"remote", b"add", name, url]).map(|_| ())
     }
 
     fn set_remote_url(&self, name: &[u8], url: &[u8]) -> Result<()> {
@@ -4029,7 +4029,7 @@ impl Repo for Binary {
 
     fn remove_remote(&self, name: &[u8]) -> Result<()> {
         refuse_dashes(name)?;
-        run_bytes(&self.root, &[b"remote", b"remove", b"-q", name]).map(|_| ())
+        run_bytes(&self.root, &[b"remote", b"remove", name]).map(|_| ())
     }
 }
 
@@ -9304,6 +9304,24 @@ mod tests {
             .fetch_refspec(b"-oops", b"refs/pull/7/head", b"pr/7")
             .unwrap_err();
         assert!(err.contains("'-'"), "our refusal, not git's: {err}");
+    }
+
+    #[test]
+    fn a_remote_is_added_pointed_elsewhere_and_removed() {
+        let r = Scratch::new("remote-trip");
+        let g = r.open();
+        let urls = || -> Vec<(String, Vec<String>)> {
+            let all = g.remotes().unwrap();
+            all.into_iter()
+                .map(|m| (m.name.to_string_lossy().into_owned(), m.urls))
+                .collect()
+        };
+        g.add_remote(b"fork", b"../one.git").unwrap();
+        assert_eq!(urls(), [("fork".into(), vec!["../one.git".into()])]);
+        g.set_remote_url(b"fork", b"../two.git").unwrap();
+        assert_eq!(urls(), [("fork".into(), vec!["../two.git".into()])]);
+        g.remove_remote(b"fork").unwrap();
+        assert!(urls().is_empty());
     }
 
     #[test]
