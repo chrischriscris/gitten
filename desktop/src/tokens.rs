@@ -798,6 +798,10 @@ pub fn body() -> TextStyle {
 pub fn ui() -> TextStyle {
     TextStyle::new(13.0, 400.0)
 }
+/// `ui` in the face it names, for a list of fonts.
+pub fn ui_in(family: &str) -> TextStyle {
+    ui().family(Family::intern(family))
+}
 /// `ui` at the weight of a title or a primary button.
 pub fn ui_strong() -> TextStyle {
     TextStyle::new(13.0, 600.0)

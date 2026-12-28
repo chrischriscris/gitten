@@ -135,6 +135,9 @@ pub enum Kind {
     /// another client's list, say), so the row can always show what is
     /// actually in effect.
     Choice(Vec<String>),
+    /// A [`Choice`](Kind::Choice) among the families of [`Ctx::fonts`]. Its
+    /// own kind so that a client can show each name in its own face.
+    Font(Vec<String>),
     Number {
         min: f64,
         max: f64,
@@ -205,6 +208,10 @@ pub struct Ctx {
     /// owns its own type and does not build these rows; the desktop
     /// window reads them live into its code style.
     pub font_live: bool,
+    /// The families this client can draw code in, in picker order: the
+    /// fixed-width ones installed here. Empty until the client has read
+    /// them, when the row offers only the one in use.
+    pub fonts: Vec<String>,
 }
 
 impl Default for Ctx {
@@ -217,6 +224,7 @@ impl Default for Ctx {
             scrolling_live: true,
             sidebar_live: true,
             font_live: true,
+            fonts: Vec::new(),
         }
     }
 }
@@ -250,6 +258,23 @@ pub struct Def {
     /// client whose answer is true. A row not drawn is not built (see
     /// [`Registry::build`]), never drawn disabled with a reason.
     pub show: Option<fn(&Ctx) -> bool>,
+}
+
+impl Def {
+    /// The row's kind and value as they stand. The value in use is always
+    /// among a choice's options, whatever the registries hold.
+    fn read(&self, host: &Host, ctx: &Ctx) -> (Kind, Value) {
+        let mut kind = (self.kind)(host, ctx);
+        let value = (self.get)(host);
+        if let (Kind::Choice(options) | Kind::Font(options), Value::Choice(current)) =
+            (&mut kind, &value)
+        {
+            if !options.iter().any(|o| o == current) {
+                options.push(current.clone());
+            }
+        }
+        (kind, value)
+    }
 }
 
 struct SectionDef {
@@ -367,15 +392,7 @@ impl Registry {
             id: "font_family",
             label: "Font",
             desc: "Family for code",
-            kind: |h, _| {
-                let mut names = vec![h.font.family.clone()];
-                for known in ["JetBrainsMono Nerd Font Mono", "Menlo"] {
-                    if !names.iter().any(|n| n == known) {
-                        names.push(known.into());
-                    }
-                }
-                Kind::Choice(names)
-            },
+            kind: |_, ctx| Kind::Font(ctx.fonts.clone()),
             get: |h| Value::Choice(h.font.family.clone()),
             set: |h, v| {
                 let family = v.as_choice().unwrap_or_default().trim();
@@ -695,14 +712,7 @@ impl Registry {
                 let mut rows: Vec<Row> = defs
                     .into_iter()
                     .map(|def| {
-                        let mut kind = (def.kind)(host, ctx);
-                        let value = (def.get)(host);
-                        if let (Kind::Choice(options), Value::Choice(current)) = (&mut kind, &value)
-                        {
-                            if !options.iter().any(|o| o == current) {
-                                options.push(current.clone());
-                            }
-                        }
+                        let (kind, value) = def.read(host, ctx);
                         Row {
                             id: def.id.into(),
                             label: def.label,
@@ -750,7 +760,7 @@ impl Registry {
         let Some(def) = self.def(id) else {
             return Err(format!("no such setting {id:?}"));
         };
-        validate(id, &(def.kind)(host, ctx), value)?;
+        validate(id, &def.read(host, ctx).0, value)?;
         (def.set)(host, value)?;
         Ok(crate::config::save_setting(
             path,
@@ -768,11 +778,12 @@ impl Registry {
 fn validate(id: &str, kind: &Kind, value: &Value) -> Result<(), String> {
     match (kind, value) {
         (Kind::Toggle, Value::Bool(_)) | (Kind::Text, Value::Text(_)) => Ok(()),
-        (Kind::Choice(options), Value::Choice(choice)) => match options.iter().any(|o| o == choice)
-        {
-            true => Ok(()),
-            false => Err(format!("{id} must be one of {}", options.join(", "))),
-        },
+        (Kind::Choice(options) | Kind::Font(options), Value::Choice(choice)) => {
+            match options.iter().any(|o| o == choice) {
+                true => Ok(()),
+                false => Err(format!("{id} must be one of {}", options.join(", "))),
+            }
+        }
         (Kind::Number { min, max, .. }, Value::Number(n)) => match (*min..=*max).contains(n) {
             true => Ok(()),
             false => Err(format!(
@@ -793,7 +804,7 @@ fn validate(id: &str, kind: &Kind, value: &Value) -> Result<(), String> {
 pub fn stepped(row: &Row, dir: i32) -> Value {
     match (&row.kind, &row.value) {
         (Kind::Toggle, Value::Bool(on)) => Value::Bool(if dir < 0 { *on } else { !*on }),
-        (Kind::Choice(options), Value::Choice(current)) => {
+        (Kind::Choice(options) | Kind::Font(options), Value::Choice(current)) => {
             let at = options.iter().position(|o| o == current);
             let next = match at {
                 Some(i) if !options.is_empty() => (i as i32 + if dir < 0 { -1 } else { 1 })
@@ -934,6 +945,43 @@ mod tests {
             row(&sections, "theme").kind,
             Kind::Choice(ref options) if options.len() > 10
         ));
+    }
+
+    #[test]
+    fn the_font_row_offers_what_is_installed_and_what_is_in_use() {
+        let path = scratch("fonts");
+        let reg = Registry::builtin();
+        let mut host = Host::new();
+        host.font.family = "Not Installed".into();
+        let ctx = Ctx {
+            fonts: vec!["Menlo".into(), "PT Mono".into()],
+            ..Ctx::default()
+        };
+        let options = |host: &Host| match row(&reg.build(host, &ctx), "font_family").kind {
+            Kind::Font(ref options) => options.clone(),
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(options(&host), ["Menlo", "PT Mono", "Not Installed"]);
+
+        let pick = |host: &mut Host, name: &str| {
+            reg.apply(
+                host,
+                &path,
+                &ctx,
+                "font_family",
+                &Value::Choice(name.into()),
+            )
+        };
+        pick(&mut host, "PT Mono").unwrap();
+        assert_eq!(options(&host), ["Menlo", "PT Mono"]);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("family = \"PT Mono\""));
+        // The one in use can be chosen again, installed or not.
+        host.font.family = "Not Installed".into();
+        pick(&mut host, "Not Installed").unwrap();
+        assert!(pick(&mut host, "Neither").is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

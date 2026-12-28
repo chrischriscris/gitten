@@ -17,6 +17,7 @@
 //! place on the desk they came from.
 
 use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
 
 use gitten_app::settings::{
     Ctx, Kind, Registry, Row as SettingRow, Section as SettingSection, Value, format_number,
@@ -57,6 +58,8 @@ pub struct Model {
     /// client-shaped facts its rows were built against.
     pub registry: Registry,
     pub ctx: Ctx,
+    /// The installed fonts, being read (`read_fonts`) into `ctx`.
+    fonts_rx: Option<Receiver<Vec<String>>>,
     pub sections: Vec<SettingSection>,
     /// Index into the visible rows (`visible`); what the keyboard
     /// acts on.
@@ -93,6 +96,7 @@ impl Default for Model {
                 font_live: true,
                 ..Ctx::default()
             },
+            fonts_rx: None,
             sections: Vec::new(),
             selected: 0,
             keyboard_moved: false,
@@ -275,7 +279,30 @@ pub fn poll(s: &mut State) -> bool {
     if s.screen == Screen::Settings && s.settings.sections.is_empty() {
         rebuild(s);
     }
-    false
+    if s.screen == Screen::Settings
+        && s.settings.ctx.fonts.is_empty()
+        && s.settings.fonts_rx.is_none()
+    {
+        s.settings.fonts_rx = Some(s.spawn_read(|_| read_fonts()));
+    }
+    let landed = s.settings.fonts_rx.as_ref().map(Receiver::try_recv);
+    let Some(Ok(fonts)) = landed else {
+        return false;
+    };
+    s.settings.ctx.fonts = fonts;
+    rebuild(s);
+    true
+}
+
+/// The installed families code can be set in: fixed-width, with letters.
+/// Asking for a letter also loads the face, so the menu that shows each
+/// name in its own does not wait for it.
+fn read_fonts() -> Vec<String> {
+    rune::text::installed_families()
+        .iter()
+        .filter(|f| f.monospace() && f.maps('a') == Some(true))
+        .map(|f| f.name().to_string())
+        .collect()
 }
 
 // ------------------------------------------------------------------ visible
@@ -776,6 +803,7 @@ fn control(s: &State, row: &SettingRow) -> El {
                 dropdown_trigger(row)
             }
         }
+        Kind::Font(_) => dropdown_trigger(row),
         Kind::Number { .. } => stepper(row),
         Kind::Text => text_row(s, row),
     }
@@ -873,6 +901,10 @@ fn text_row(s: &State, setting: &SettingRow) -> El {
 fn dropdown_trigger(setting: &SettingRow) -> El {
     let id = setting.id.clone();
     let current = setting.value.as_choice().unwrap_or_default();
+    let chosen = match &setting.kind {
+        Kind::Choice(options) | Kind::Font(options) => options.iter().position(|o| o == current),
+        _ => None,
+    };
     row()
         .key(format!("setting-{id}-menu"))
         .h(t::BUTTON_H)
@@ -888,11 +920,17 @@ fn dropdown_trigger(setting: &SettingRow) -> El {
         .border(1.0, t::line_control())
         .focusable(true)
         .focus_ring(2.0, -2.0, t::accent())
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             s.settings.open_menu = match &s.settings.open_menu {
                 Some(open) if open == &id => None,
                 _ => Some(id.clone()),
             };
+            if let (Some(_), Some(i)) = (&s.settings.open_menu, chosen) {
+                tx.scroll_center_unless_visible_in_instant(
+                    format!("settings-menu-{id}"),
+                    format!("setting-{id}-opt-{i}"),
+                );
+            }
         })
         .child(ui::words(titled(current), t::ui(), t::text()))
         .child(icon(&ICON_CHEVRON, 12.0).color(t::muted()))
@@ -909,8 +947,10 @@ fn dropdown(s: &State) -> Option<El> {
         .iter()
         .flat_map(|sec| &sec.rows)
         .find(|r| &r.id == id)?;
-    let Kind::Choice(options) = &setting.kind else {
-        return None;
+    let (options, fonts) = match &setting.kind {
+        Kind::Choice(options) => (options, false),
+        Kind::Font(options) => (options, true),
+        _ => return None,
     };
     let current = setting.value.as_choice().unwrap_or_default().to_string();
     let trigger = format!("setting-{id}-menu");
@@ -918,7 +958,10 @@ fn dropdown(s: &State) -> Option<El> {
     for (i, option) in options.iter().enumerate() {
         let chosen = option == &current;
         let option = option.clone();
-        let label = titled(&option);
+        let (label, face) = match fonts {
+            true => (option.clone(), t::ui_in(&option)),
+            false => (titled(&option), t::ui()),
+        };
         let id = id.clone();
         list = list.child(
             row()
@@ -941,15 +984,19 @@ fn dropdown(s: &State) -> Option<El> {
                     apply_value(s, &id, Value::Choice(option.clone()));
                     s.settings.open_menu = None;
                 })
-                .child(ui::words(
-                    label,
-                    t::ui(),
-                    if chosen {
-                        t::text_strong()
-                    } else {
-                        t::text_soft()
-                    },
-                ))
+                .child(
+                    ui::words(
+                        label,
+                        face,
+                        if chosen {
+                            t::text_strong()
+                        } else {
+                            t::text_soft()
+                        },
+                    )
+                    .min_w(0.0)
+                    .truncate(),
+                )
                 .child(ui::spring())
                 .child(if chosen {
                     ui::words("✓", t::ui(), t::accent_text())
@@ -962,7 +1009,7 @@ fn dropdown(s: &State) -> Option<El> {
     Some(
         ui::floating(format!("settings-menu-{id}"))
             .anchored_fit(trigger, Side::Bottom, Align::Start, 6.0)
-            .w(280.0)
+            .w(if fonts { 310.0 } else { 280.0 })
             .px(6.0)
             .py(6.0)
             .on_escape(|s: &mut State, _tx: &mut Tx| s.settings.open_menu = None)
