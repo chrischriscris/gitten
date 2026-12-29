@@ -80,6 +80,8 @@ pub struct Row {
 pub enum Group {
     /// Commits trunk does not have.
     Unmerged,
+    /// Merged, and whether its worktree is clean is not known.
+    Unread,
     /// Merged, with uncommitted files in its worktree.
     Uncommitted,
     /// Nothing trunk does not have.
@@ -87,7 +89,12 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 3] = [Group::Unmerged, Group::Uncommitted, Group::Merged];
+    pub const ALL: [Group; 4] = [
+        Group::Unmerged,
+        Group::Unread,
+        Group::Uncommitted,
+        Group::Merged,
+    ];
 }
 
 impl Row {
@@ -121,15 +128,19 @@ impl Row {
     }
 
     pub fn group(&self) -> Group {
-        let clean = self
-            .checkout
-            .as_ref()
-            .is_none_or(|c| c.operation.is_none() && c.uncommitted.is_some_and(|u| u.files == 0));
+        let merged = match &self.checkout {
+            None => Group::Merged,
+            Some(c) if c.operation.is_some() => Group::Uncommitted,
+            Some(c) => match c.uncommitted {
+                None => Group::Unread,
+                Some(u) if u.files == 0 => Group::Merged,
+                Some(_) => Group::Uncommitted,
+            },
+        };
         match self.unmerged() {
             // In `develop` and not in `master` is not finished.
             Some(0) if self.aside => Group::Unmerged,
-            Some(0) if clean => Group::Merged,
-            Some(0) => Group::Uncommitted,
+            Some(0) => merged,
             _ => Group::Unmerged,
         }
     }
@@ -409,7 +420,7 @@ mod tests {
         let mut unseen = checkout(Some("fix"), 0);
         assert_eq!(list(some(0), &[unseen.clone()]).group(), Group::Merged);
         unseen.uncommitted = None;
-        assert_eq!(list(some(0), &[unseen]).group(), Group::Uncommitted);
+        assert_eq!(list(some(0), &[unseen]).group(), Group::Unread);
     }
 
     #[test]

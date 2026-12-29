@@ -854,16 +854,27 @@ impl State {
         &self,
         read: impl FnOnce(&dyn gitten_git::Repo) -> T + Send + 'static,
     ) -> Receiver<T> {
+        self.spawn_reads(move |repo, answer| answer(read(repo)))
+    }
+
+    /// [`Self::spawn_read`] for a read that answers more than once, each as
+    /// soon as it is known.
+    pub fn spawn_reads<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&dyn gitten_git::Repo, &dyn Fn(T)) + Send + 'static,
+    ) -> Receiver<T> {
         let (tx, rx) = channel();
         let repo = self.repo.clone();
         let waker = self.waker.clone();
         let reads = InFlight::new(&self.reads);
         std::thread::spawn(move || {
             let _reads = reads;
-            let _ = tx.send(read(&*repo));
-            if let Some(wake) = waker.get() {
-                wake();
-            }
+            read(&*repo, &|answer| {
+                let _ = tx.send(answer);
+                if let Some(wake) = waker.get() {
+                    wake();
+                }
+            });
         });
         rx
     }

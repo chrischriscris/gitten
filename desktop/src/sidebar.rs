@@ -51,15 +51,24 @@ pub struct Model {
     on: Option<(PathBuf, u64)>,
 }
 
+/// What a read of a repository says, as it goes.
+enum Answer {
+    /// All but what is in each worktree.
+    Listed(checkouts::Project),
+    /// All of it, and how long it took.
+    Read(Option<checkouts::Project>, Duration),
+}
+
 /// One repository's worktrees, as last read.
 #[derive(Default)]
 struct Tree {
     project: checkouts::Project,
     /// Goes up whenever `project` changes.
     version: u64,
-    /// They have been read, and not only listed.
+    /// They have been read, and not only listed. Until then `project` can
+    /// have its branches already.
     read: bool,
-    rx: Option<Receiver<(Option<checkouts::Project>, Duration)>>,
+    rx: Option<Receiver<Answer>>,
     /// Asked for while a read was under way: it starts when that one lands.
     again: Option<Depth>,
     /// The frame clock at which this is stale.
@@ -125,10 +134,11 @@ fn ask(s: &mut State, root: &Path, depth: Depth, now: f64) {
         .collect();
     let at = root.to_path_buf();
     let lasting = s.host.review_bases.clone();
-    let rx = s.spawn_read(move |_| {
+    let rx = s.spawn_reads(move |_, answer| {
         let began = Instant::now();
-        let project = checkouts::read(&at, &lasting, &known, depth, clock::now());
-        (project, began.elapsed())
+        let listed = |project| answer(Answer::Listed(project));
+        let project = checkouts::read(&at, &lasting, &known, depth, clock::now(), listed);
+        answer(Answer::Read(project, began.elapsed()));
     });
     if let Some(tree) = s.sidebar.trees.get_mut(root) {
         tree.rx = Some(rx);
@@ -167,11 +177,18 @@ pub fn checkouts<'a>(s: &'a State, root: &Path) -> (Cow<'a, [Checkout]>, bool) {
     }
 }
 
-/// What was last read of `root`, once it was, and a number that changes with
-/// it.
+/// What was last read of `root`, once its branches were, and a number that
+/// changes with it. What is in its worktrees can still be on its way: see
+/// [`reading`].
 pub fn read_of<'a>(s: &'a State, root: &Path) -> Option<(&'a checkouts::Project, u64)> {
-    let tree = s.sidebar.trees.get(root).filter(|tree| tree.read)?;
-    Some((&tree.project, tree.version))
+    let tree = s.sidebar.trees.get(root)?;
+    (tree.read || tree.version > 0).then_some((&tree.project, tree.version))
+}
+
+/// Whether what is in `root`'s worktrees is still to be read for the first
+/// time.
+pub fn reading(s: &State, root: &Path) -> bool {
+    !s.sidebar.trees.get(root).is_some_and(|tree| tree.read)
 }
 
 /// Every poll. True when something it shows changed.
@@ -203,13 +220,27 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut landed: Vec<(PathBuf, Option<Depth>)> = Vec::new();
     for (root, tree) in &mut s.sidebar.trees {
         let Some(rx) = &tree.rx else { continue };
-        let answer = match rx.try_recv() {
-            Ok(answer) => Some(answer),
+        let mut next = rx.try_recv();
+        if let Ok(Answer::Listed(project)) = next {
+            next = rx.try_recv();
+            // Later on what was read before says more.
+            if !tree.read {
+                tree.project = project;
+                tree.version += 1;
+                changed = true;
+            }
+        }
+        let answer = match next {
+            Ok(Answer::Read(project, took)) => Some((project, took)),
+            Ok(Answer::Listed(_)) | Err(TryRecvError::Empty) => continue,
             Err(TryRecvError::Disconnected) => None,
-            Err(TryRecvError::Empty) => continue,
         };
         tree.rx = None;
-        tree.read = true;
+        if !tree.read {
+            tree.read = true;
+            tree.version += 1;
+            changed = true;
+        }
         let took = answer.as_ref().map_or(0.0, |(_, took)| took.as_secs_f64());
         tree.stale_at = now + EVERY_S.max(took * REST);
         if let Some((Some(project), _)) = answer
@@ -236,7 +267,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     for root in unfolded {
         let Some(tree) = s.sidebar.trees.get(&root) else {
             // The page is read first: this runs a `git status` per worktree.
-            if s.loading > 0 {
+            // Unless it is the page.
+            let page = s.screen == Screen::Branches
+                && crate::screens::branches::root_of(s).as_ref() == Some(&root);
+            if s.loading > 0 && !page {
                 continue;
             }
             ask(s, &root, Depth::Everything, now);

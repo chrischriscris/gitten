@@ -137,7 +137,19 @@ impl Model {
 }
 
 fn kept(row: &Row, main: &Path, s: &State) -> Option<&'static str> {
+    // It could be halfway through a rebase.
+    if unread(s, row) {
+        return Some("Worktree still being read");
+    }
     row.kept(main.as_os_str().as_bytes(), &s.here_bytes)
+}
+
+/// Whether what is in its worktree is on its way.
+fn unread(s: &State, row: &Row) -> bool {
+    row.checkout
+        .as_ref()
+        .is_some_and(|c| c.uncommitted.is_none())
+        && root_of(s).is_some_and(|root| crate::sidebar::reading(s, &root))
 }
 
 /// Shows the page of the repository at `root`.
@@ -246,6 +258,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let from = Some((root.clone(), version));
+    let reading = crate::sidebar::reading(s, &root);
     if s.branches_page.made_from != from {
         let own = |tip: &str| s.branches_page.own.get(tip)?.1.clone();
         let rows = branchlist::rows(
@@ -268,7 +281,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         } else if first {
             s.branches_page.hold = Some(tx.clock() + HOLD_S);
         }
-        read_ignored(s);
+        // Behind the worktrees themselves, which it would slow down.
+        if !reading {
+            read_ignored(s);
+        }
         changed = true;
     }
     let m = &mut s.branches_page;
@@ -665,7 +681,11 @@ pub fn page_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn body(s: &State) -> El {
     let m = &s.branches_page;
-    let read = root_of(s).is_some_and(|root| crate::sidebar::read_of(s, &root).is_some());
+    // Two of the filters are about what is in the worktrees.
+    let read = root_of(s).is_some_and(|root| match m.filter {
+        Filter::Uncommitted | Filter::Merged => !crate::sidebar::reading(s, &root),
+        Filter::All | Filter::Unmerged => crate::sidebar::read_of(s, &root).is_some(),
+    });
     let list = if m.lines.is_empty() || m.hold.is_some() {
         let none = if read && m.hold.is_none() {
             "No branches"
@@ -912,6 +932,10 @@ fn heading_line(s: &State, group: Group, count: usize) -> El {
             format!("Not in {trunk}"),
             format!("commits {trunk} does not have"),
         ),
+        Group::Unread => (
+            "Merged, worktree not read".into(),
+            "uncommitted files not known".into(),
+        ),
         Group::Uncommitted => (
             "Uncommitted".into(),
             "merged, with uncommitted files in the worktree".into(),
@@ -1090,6 +1114,7 @@ fn branch_line(s: &State, r: &Row) -> El {
         .child(cell("unmerged", UNMERGED).children(holds(r, &trunk(s))))
         .children((!s.branches_page.tight).then(|| {
             cell("uncommitted", UNCOMMITTED)
+                .children(unread(s, r).then(|| ui::muted("Loading")))
                 .children(uncommitted(r))
                 .children(ignored(r))
         }))
@@ -1377,6 +1402,8 @@ fn actions(s: &State, r: &Row, trunk: &str) -> El {
             Some("Unfinished operation")
         } else if checkout.uncommitted_files() > 0 {
             Some("Uncommitted files")
+        } else if unread(s, r) {
+            Some("Worktree still being read")
         } else {
             None
         };

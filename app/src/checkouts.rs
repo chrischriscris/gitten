@@ -47,13 +47,18 @@ impl Project {
 }
 
 /// Reads the repository at `root`. `lasting` names the long-lived branches
-/// beside trunk, `known` is the last answer and `now` decides what is idle. `None` when `root` cannot be read.
+/// beside trunk, `known` is the last answer and `now` decides what is idle. `None`
+/// when `root` cannot be read.
+///
+/// `listed` gets all of it but what is in each checkout, which takes a
+/// `git status` in every one and most of the time.
 pub fn read(
     root: &Path,
     lasting: &[String],
     known: &[Checkout],
     depth: Depth,
     now: i64,
+    listed: impl FnOnce(Project),
 ) -> Option<Project> {
     let repo = GitOpener.open(root);
     let worktrees = repo.worktrees().ok()?;
@@ -76,9 +81,9 @@ pub fn read(
             .map(|(i, counts)| (i, *counts))
     };
     let rows = list(&worktrees, trunk.as_deref(), known);
-    let mut checkouts = par::map(&rows, AT_ONCE, |row| {
-        let mut row = row.clone();
-        let branch = activity.iter().find(|a| a.name == row.name.as_bytes());
+    let activity_of = |row: &Checkout| activity.iter().find(|a| a.name == row.name.as_bytes());
+    let rows = rows.into_iter().map(|mut row| {
+        let branch = activity_of(&row);
         row.ahead = if row.trunk {
             local
                 .iter()
@@ -91,6 +96,35 @@ pub fn read(
             .filter(|_| !row.trunk)
             .and_then(nearest)
             .map(|(_, (_, behind))| behind);
+        row.when = row.when.max(branch.map(|b| b.when));
+        row
+    });
+    let branches = local.iter().map(|b| {
+        let activity = activity.iter().find(|a| a.name == b.name.as_bytes());
+        let near = activity.and_then(nearest);
+        Branch {
+            name: b.name.clone(),
+            tip: b.commit.clone(),
+            upstream: b
+                .upstream
+                .as_ref()
+                .map(|up| (up.remote.clone(), up.branch.clone())),
+            base: near.map(|(i, _)| i),
+            ahead: near.map(|(_, (ahead, _))| ahead),
+            behind: near.map(|(_, (_, behind))| behind),
+            when: activity.map(|a| a.when),
+        }
+    });
+    let mut project = Project {
+        checkouts: rows.collect(),
+        branches: branches.collect(),
+        bases: bases.clone(),
+        fetched: gitten_git::fetched_at(root),
+    };
+    listed(project.clone());
+    project.checkouts = par::map(&project.checkouts, AT_ONCE, |row| {
+        let mut row = row.clone();
+        let branch = activity_of(&row);
         let still = known
             .iter()
             .any(|k| k.path == row.path && k.head == row.head && k.name == row.name);
@@ -109,29 +143,8 @@ pub fn read(
         row.when = branch.map(|b| b.when).max(touched);
         row
     });
-    arrange(&mut checkouts);
-    let branches = local.iter().map(|b| {
-        let activity = activity.iter().find(|a| a.name == b.name.as_bytes());
-        let near = activity.and_then(nearest);
-        Branch {
-            name: b.name.clone(),
-            tip: b.commit.clone(),
-            upstream: b
-                .upstream
-                .as_ref()
-                .map(|up| (up.remote.clone(), up.branch.clone())),
-            base: near.map(|(i, _)| i),
-            ahead: near.map(|(_, (ahead, _))| ahead),
-            behind: near.map(|(_, (_, behind))| behind),
-            when: activity.map(|a| a.when),
-        }
-    });
-    Some(Project {
-        branches: branches.collect(),
-        bases,
-        checkouts,
-        fetched: gitten_git::fetched_at(root),
-    })
+    arrange(&mut project.checkouts);
+    Some(project)
 }
 
 /// What each second commit holds that the first beside it does not, in their
@@ -244,8 +257,15 @@ mod tests {
         git(&topics, DAY, &["commit", "-qm", "two"]);
 
         let now = crate::clock::now();
-        let read = |known: &[Checkout], depth, now| read(&main, &[], known, depth, now).unwrap();
+        let read =
+            |known: &[Checkout], depth, now| read(&main, &[], known, depth, now, |_| ()).unwrap();
         let project = read(&[], Depth::Everything, now);
+        let mut early = None;
+        super::read(&main, &[], &[], Depth::Everything, now, |p| early = Some(p));
+        let early = early.unwrap();
+        assert_eq!(early.branches, project.branches);
+        assert!(early.checkouts.iter().all(|c| c.uncommitted.is_none()));
+        assert_eq!(early.checkouts.len(), project.checkouts.len());
         assert_eq!(project.trunk(), Some("main"));
         let ahead: Vec<_> = project.branches.iter().map(|b| b.ahead).collect();
         assert_eq!(ahead.iter().flatten().sum::<u32>(), 1, "{ahead:?}");
