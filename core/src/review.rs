@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::tree::Counts;
 use crate::{DiffLine, FileDiff, Hunk, LineKind};
 
 /// A hunk's identity across reloads: its file, header and optional commit.
@@ -17,6 +18,31 @@ pub struct HunkId {
     pub path: String,
     pub header: String,
     pub commit: Option<String>,
+}
+
+/// What one mark in a review covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Unit {
+    #[default]
+    Hunk,
+    File,
+}
+
+impl Unit {
+    /// Every value, in the order a picker lists them.
+    pub const ALL: [Unit; 2] = [Unit::Hunk, Unit::File];
+
+    /// The name `gitten.toml` uses, which is also the noun for one of them.
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Hunk => "hunk",
+            Unit::File => "file",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|unit| unit.name() == name)
+    }
 }
 
 /// The one group a hunk belongs to.
@@ -243,6 +269,30 @@ pub fn by_topic(groups: Vec<Group>, topics: &[crate::topics::Topic]) -> Vec<Grou
         g.items.sort_by_key(|i| i.index)
     }
     out
+}
+
+/// How far a review got, counted in `unit`s. A file is done once every hunk
+/// it has is, whichever groups they are in.
+pub fn progress(groups: &[Group], reviewed: &HashSet<HunkId>, unit: Unit) -> Counts {
+    let items = groups.iter().flat_map(|g| &g.items);
+    let done = |item: &HunkItem| reviewed.contains(&item.id);
+    match unit {
+        Unit::Hunk => items.fold(Counts::default(), |sum, item| Counts {
+            total: sum.total + 1,
+            done: sum.done + usize::from(done(item)),
+        }),
+        Unit::File => {
+            let mut files: HashMap<(&str, Option<&str>), bool> = HashMap::new();
+            for item in items {
+                let file = (item.id.path.as_str(), item.id.commit.as_deref());
+                *files.entry(file).or_insert(true) &= done(item);
+            }
+            Counts {
+                total: files.len(),
+                done: files.values().filter(|done| **done).count(),
+            }
+        }
+    }
 }
 
 /// The classified hunks again, one group per file in diff order. Each hunk
@@ -970,6 +1020,32 @@ mod tests {
         });
         let groups = classify(&files, &reviewed);
         assert_eq!(kinds(&groups), vec![(Kind::Reviewed, 1)]);
+    }
+
+    #[test]
+    fn a_file_is_done_with_its_last_hunk_whatever_group_that_is_in() {
+        let hunks = || {
+            vec![
+                ordinary_hunk("@@ -1,1 +1,1 @@"),
+                ordinary_hunk("@@ -9,1 +9,1 @@"),
+            ]
+        };
+        let files = vec![file("a.rs", hunks()), file("b.rs", hunks())];
+        let mut reviewed = HashSet::new();
+        let mut mark = |header: &str| {
+            reviewed.insert(HunkId {
+                commit: None,
+                path: "a.rs".into(),
+                header: header.into(),
+            });
+            let groups = classify(&files, &reviewed);
+            [Unit::Hunk, Unit::File].map(|unit| {
+                let Counts { total, done } = progress(&groups, &reviewed, unit);
+                (done, total)
+            })
+        };
+        assert_eq!(mark("@@ -1,1 +1,1 @@"), [(1, 4), (0, 2)]);
+        assert_eq!(mark("@@ -9,1 +9,1 @@"), [(2, 4), (1, 2)]);
     }
 
     #[test]

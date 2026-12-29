@@ -70,6 +70,7 @@
 use gitten_core::differ::Whitespace;
 use gitten_core::font::Font;
 use gitten_core::host::Host;
+use gitten_core::review::Unit;
 use gitten_core::syntax::Kind;
 use gitten_core::theme::{Rgb, Style, Theme};
 use std::path::{Path, PathBuf};
@@ -233,6 +234,16 @@ pub fn apply(host: &mut Host, text: &str) -> Vec<String> {
     if let Some(review) = doc.get("review") {
         if let Some(table) = review.as_table() {
             for (key, value) in table {
+                if key == "mark" {
+                    match value.as_str().and_then(Unit::from_name) {
+                        Some(unit) => host.review_mark = unit,
+                        None => warn.push(format!(
+                            "config: review.mark must be one of {}",
+                            Unit::ALL.map(Unit::name).join(", ")
+                        )),
+                    }
+                    continue;
+                }
                 if key != "topics" && key != "bases" && key != "notes" && key != "ask" {
                     warn.push(format!("config: unknown review.{key}"));
                     continue;
@@ -949,6 +960,8 @@ pub fn dump(host: &Host) -> String {
                 .collect()
         )
     ));
+    out.push_str("# What one mark covers: hunk or file.\n");
+    out.push_str(&format!("mark = {:?}\n", host.review_mark.name()));
     out.push_str("# Command reading the branch diff on stdin. Set to [] to disable Topic.\n");
     out.push_str(&format!(
         "topics = {}\n",
@@ -1744,6 +1757,19 @@ mod tests {
         assert!(h.review_bases.is_empty());
         assert!(apply(&mut h, &text).is_empty());
         assert_eq!(h.review_bases, ["release"]);
+    }
+
+    #[test]
+    fn review_mark_round_trips_and_names_what_it_takes() {
+        let mut h = host();
+        assert_eq!(h.review_mark, Unit::Hunk);
+        assert!(apply(&mut h, "[review]\nmark='file'").is_empty());
+        let mut again = host();
+        assert!(apply(&mut again, &dump(&h)).is_empty());
+        assert_eq!(again.review_mark, Unit::File);
+        let warn = apply(&mut h, "[review]\nmark='line'");
+        assert!(warn[0].contains("hunk, file"), "{warn:?}");
+        assert_eq!(h.review_mark, Unit::File);
     }
 
     #[test]

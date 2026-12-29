@@ -19,11 +19,11 @@ use gitten_core::differ::Overrides;
 use gitten_core::host::Host;
 use gitten_core::prepared::Prepared;
 use gitten_core::refs::HeadState;
-use gitten_core::review::{self, By, CommitDiff, Group, GroupKey, HunkId, HunkItem, Kind};
+use gitten_core::review::{self, By, CommitDiff, Group, GroupKey, HunkId, HunkItem, Kind, Unit};
 use gitten_core::source::DiffSource;
 use gitten_core::status::PathBytes;
 use gitten_core::theme::Theme;
-use gitten_core::tree::{self, RowKind, Tree};
+use gitten_core::tree::{Counts, RowKind, Tree};
 use rune::{
     El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSource, Side, TextEdit, Tx, WakeKey, col, el,
     icon, row, text_input,
@@ -167,6 +167,9 @@ pub struct Model {
     /// Bumped by every [`Model::rebuild`]: the groups, or what is reviewed in
     /// them, are not what they were.
     groups_version: u64,
+    /// How far the review got, in hunks and in files.
+    hunks: Counts,
+    whole_files: Counts,
     /// The shown group's hunks as files, a card each.
     cards: RefCell<cards::Cards>,
     /// Where each card and each hunk in one stands, from the same settled
@@ -269,6 +272,7 @@ struct RailCache {
     for_unfolded: u64,
     for_tree_collapsed: u64,
     selected: Option<GroupKey>,
+    unit: Unit,
     rows: Vec<RailRow>,
 }
 
@@ -390,6 +394,8 @@ impl Model {
             By::File => review::by_file(groups()),
             By::Topic => review::by_topic(groups(), &self.topics),
         };
+        let progress = |unit| review::progress(&self.groups, &self.reviewed, unit);
+        (self.hunks, self.whole_files) = (progress(Unit::Hunk), progress(Unit::File));
         self.tree = match self.by {
             By::Kind | By::Commit | By::Topic => Tree::default(),
             By::File => {
@@ -432,12 +438,13 @@ impl Model {
     /// sequence is the tree's rows instead: folders, then each file with
     /// the selected file's hunks under it. Nothing here runs on a frame
     /// the cache already covers.
-    fn sync_rail(&self) {
+    fn sync_rail(&self, unit: Unit) {
         let mut cache = self.rail.borrow_mut();
         if cache.for_version == self.estimates_version
             && cache.for_unfolded == self.unfolded_version
             && cache.for_tree_collapsed == self.tree_collapsed_version
             && cache.selected == self.selected
+            && cache.unit == unit
         {
             return;
         }
@@ -446,19 +453,13 @@ impl Model {
         cache.for_unfolded = self.unfolded_version;
         cache.for_tree_collapsed = self.tree_collapsed_version;
         cache.selected = self.selected.clone();
+        cache.unit = unit;
         let mut rows = Vec::new();
         if self.by == By::File {
-            let counts: Vec<tree::Counts> = self
+            let counts: Vec<Counts> = self
                 .groups
                 .iter()
-                .map(|g| tree::Counts {
-                    total: g.items.len(),
-                    done: g
-                        .items
-                        .iter()
-                        .filter(|item| self.reviewed.contains(&item.id))
-                        .count(),
-                })
+                .map(|g| review::progress(std::slice::from_ref(g), &self.reviewed, unit))
                 .collect();
             for row in self.tree.flatten(&self.tree_collapsed, &counts) {
                 match row.kind {
@@ -561,16 +562,11 @@ impl Model {
         }
     }
 
-    fn total_hunks(&self) -> usize {
-        self.groups.iter().map(|g| g.items.len()).sum()
-    }
-
-    fn reviewed_hunks(&self) -> usize {
-        self.groups
-            .iter()
-            .flat_map(|g| &g.items)
-            .filter(|item| self.reviewed.contains(&item.id))
-            .count()
+    fn progress(&self, unit: Unit) -> Counts {
+        match unit {
+            Unit::Hunk => self.hunks,
+            Unit::File => self.whole_files,
+        }
     }
 
     fn group(&self) -> Option<&Group> {
@@ -582,9 +578,10 @@ impl Model {
         self.group()?.items.get(self.current)
     }
 
-    /// Hunks nobody has marked yet.
-    pub fn unreviewed(&self) -> usize {
-        self.total_hunks() - self.reviewed_hunks()
+    /// Hunks or files nobody has marked yet.
+    pub fn unreviewed(&self, unit: Unit) -> usize {
+        let Counts { total, done } = self.progress(unit);
+        total - done
     }
 
     /// Regroups, keeping the hunk the person was on.
@@ -1157,19 +1154,19 @@ pub fn body(s: &State) -> El {
 /// How far the review got, what it says, and where it goes.
 fn send_box(s: &State) -> Option<El> {
     let m = &s.review;
-    let total = m.total_hunks();
+    let unit = s.host.review_mark;
+    let Counts { total, done } = m.progress(unit);
     if !m.loaded || total == 0 {
         return None;
     }
-    let reviewed = m.reviewed_hunks();
     let progress = row()
         .w_full()
         .gap(12.0)
         .items_center()
-        .child(progress(reviewed as f32 / total as f32))
+        .child(progress(done as f32 / total as f32))
         .child(
             ui::words(
-                format!("{reviewed} of {} reviewed", ui::count(total, "hunk")),
+                format!("{done} of {} reviewed", ui::count(total, unit.name())),
                 t::caption(),
                 t::text_soft(),
             )
@@ -1299,7 +1296,10 @@ fn review_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             false
         }
         "review.mark" => {
-            mark_pressed(s, tx);
+            match s.host.review_mark {
+                Unit::Hunk => mark_pressed(s, tx),
+                Unit::File => cards::mark_file(s, tx, None),
+            }
             return true;
         }
         "review.mark-file" => {
@@ -1446,7 +1446,7 @@ fn base_row(s: &State) -> El {
 /// there are of each.
 fn groups_card(s: &State) -> El {
     let m = &s.review;
-    m.sync_rail();
+    m.sync_rail(s.host.review_mark);
     let (count, version) = {
         let cache = m.rail.borrow();
         (cache.rows.len(), cache.version)
@@ -1555,8 +1555,8 @@ fn rail_row(s: &State, i: usize) -> El {
                 &name,
                 &path,
                 depth,
-                total,
-                done,
+                (s.host.review_mark == Unit::Hunk).then_some(group.items.len()),
+                total > 0 && done == total,
                 m.selected.as_ref() == Some(&group.key),
             )
         }
@@ -1566,7 +1566,7 @@ fn rail_row(s: &State, i: usize) -> El {
             };
             let selected = m.selected.as_ref() == Some(&group.key);
             let showing = m.unfolded.contains(&slug_of(&group.key));
-            group_row(group, &m.topics, selected, showing)
+            group_row(group, &m.topics, s.host.review_mark, selected, showing)
         }
         RailRow::Hunk(gi, pos, indent) => {
             let Some(group) = m.groups.get(gi) else {
@@ -1660,7 +1660,15 @@ fn marker(kind: Kind) -> El {
 /// until choosing it makes them show. Pressing the chevron folds what
 /// shows, or chooses the group when nothing shows; pressing the heading
 /// itself chooses the group (and opens it, in `select_group`).
-fn group_row(group: &Group, topics: &[Topic], selected: bool, showing: bool) -> El {
+fn group_row(group: &Group, topics: &[Topic], unit: Unit, selected: bool, showing: bool) -> El {
+    let count = match unit {
+        Unit::Hunk => group.items.len(),
+        // A file's hunks are always neighbours.
+        Unit::File => group
+            .items
+            .chunk_by(|a, b| cards::same_file(&a.id, &b.id))
+            .count(),
+    };
     let slug = slug_of(&group.key);
     let label = match &group.key {
         GroupKey::Kind(kind) => row()
@@ -1739,11 +1747,11 @@ fn group_row(group: &Group, topics: &[Topic], selected: bool, showing: bool) -> 
         })
         .child(chevron)
         .child(label)
-        .child(ui::words(group.items.len().to_string(), t::caption(), t::muted()).shrink_by(0.0))
+        .child(ui::words(count.to_string(), t::caption(), t::muted()).shrink_by(0.0))
 }
 
 /// A File-view folder heading: chevron, the (compacted) folder name and
-/// its reviewed/total hunk count, or a ✓ when everything under it is
+/// its reviewed/total count, or a ✓ when everything under it is
 /// reviewed. The chevron and the row alike fold and open it.
 fn tree_folder_row(
     id: &str,
@@ -1797,7 +1805,8 @@ fn tree_folder_row(
 }
 
 /// A File-view file row: the file name only (its folders are the rows
-/// above), its hunk count, or a ✓ when every hunk is reviewed. No
+/// above), its hunk count where hunks are what is marked, or a ✓ when
+/// every hunk is reviewed. No
 /// chevron: the hunks under a file show because the file is selected,
 /// not because anyone folded them open, so a chevron here would point
 /// down for the selected file and right for every other — the same lie
@@ -1808,14 +1817,15 @@ fn tree_file_row(
     name: &str,
     path: &str,
     depth: usize,
-    total: usize,
-    done: usize,
+    hunks: Option<usize>,
+    reviewed: bool,
     selected: bool,
 ) -> El {
-    let trailing = if total > 0 && done == total {
+    let trailing = if reviewed {
         marker(Kind::Reviewed)
     } else {
-        ui::words(total.to_string(), t::caption(), t::muted()).shrink_by(0.0)
+        el().children(hunks.map(|n| ui::words(n.to_string(), t::caption(), t::muted())))
+            .shrink_by(0.0)
     };
     row()
         .key(format!("group-file-{path}"))
@@ -1995,7 +2005,7 @@ fn main_pane(s: &State) -> El {
             }));
     } else if m.group().is_some() {
         m.lay_shown(&s.host);
-        main = main.child(cards::list(m));
+        main = main.child(cards::list(s));
     }
     ui::bar(
         main.scroll(Default::default())

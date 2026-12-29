@@ -61,7 +61,7 @@ pub(super) struct Places {
     pub end: f32,
 }
 
-fn same_file(a: &HunkId, b: &HunkId) -> bool {
+pub(super) fn same_file(a: &HunkId, b: &HunkId) -> bool {
     a.path == b.path && a.commit == b.commit
 }
 
@@ -458,7 +458,8 @@ pub(super) fn mark_file(s: &mut State, tx: &mut Tx, key: Option<&str>) {
 /// the viewport are built, laid out and shaped, however many the branch
 /// carries. The gap between two rides inside the row, since virtual rows
 /// stack without one.
-pub(super) fn list(m: &Model) -> El {
+pub(super) fn list(s: &State) -> El {
+    let m = &s.review;
     m.sync_places();
     let cards = m.cards.borrow();
     col()
@@ -486,7 +487,7 @@ pub(super) fn list(m: &Model) -> El {
             cards.files.get(i).map(|card| m.file_height(card))
         })
         .virtual_row_estimates_version((m.heights_version(), cards.version))
-        .virtual_rows_version((m.rows_version, cards.version))
+        .virtual_rows_version((m.rows_version, cards.version, s.host.review_mark))
         .virtual_overscan(0.5, 0.25)
 }
 
@@ -556,19 +557,28 @@ fn file_head(s: &State, card: &FileCard, items: &[HunkItem], open: bool) -> El {
     } else {
         format!("Mark {} reviewed", ui::count(items.len(), "hunk"))
     };
-    let mark = mark_button(format!("{key}-reviewed"), card.settled)
-        .medium()
+    let mut mark = mark_button(format!("{key}-reviewed"), card.settled).medium();
+    if s.host.review_mark == Unit::File {
+        mark = with_key(s, mark);
+    }
+    let mark = mark
         .build()
         .help(help)
         .on_press(move |s: &mut State, tx: &mut Tx| mark_file(s, tx, Some(&key)));
+    // Marked whole, a file is only part done when some of it is elsewhere.
+    let whole = card.done == 0 || card.done == card.total;
+    let said = if s.host.review_mark == Unit::File && whole {
+        ui::count(card.total, "hunk")
+    } else {
+        format!("{} of {} reviewed", card.done, card.total)
+    };
     ui::folding_card_head(fold.clone())
         .child(disclosure(format!("{}-fold", card.key), open).on_press(fold))
-        .children(items.first().map(|item| {
-            path_label(item).child(aside(ui::muted(format!(
-                "{} of {} reviewed",
-                card.done, card.total
-            ))))
-        }))
+        .children(
+            items
+                .first()
+                .map(|item| path_label(item).child(aside(ui::muted(said)))),
+        )
         .child(ui::spring())
         .children(items.first().and_then(|item| presentation(s, item)))
         .child(stats(card.added, card.removed, 0))
@@ -615,7 +625,7 @@ fn hunks(s: &State, card: &FileCard, items: &[HunkItem]) -> Vec<El> {
                 Some(t::HUNK_BAR_H + m.body_height(item, false))
             })
             .virtual_row_estimates_version((m.heights_version(), version))
-            .virtual_rows_version((m.rows_version, version))
+            .virtual_rows_version((m.rows_version, version, s.host.review_mark))
             .virtual_overscan(0.5, 0.25),
     ]
 }
@@ -651,7 +661,13 @@ fn hunk_part(s: &State, item: &HunkItem) -> El {
         .children(tag)
         .child(ui::spring())
         .children((!moved).then(|| stats(item.added, item.removed, 0)))
-        .child(reviewed_button(s, item, reviewed, true));
+        .child(match (s.host.review_mark, reviewed) {
+            (Unit::Hunk, _) => reviewed_button(s, item, reviewed, true),
+            // The file's button marks it. It can be reviewed when others of
+            // the file are not: marked while hunks were, or in another group.
+            (Unit::File, true) => marker(Kind::Reviewed),
+            (Unit::File, false) => el(),
+        });
     col()
         .key(hunk_key(item))
         .w_full()
@@ -774,6 +790,16 @@ fn mark_button(key: String, reviewed: bool) -> Button {
     }
 }
 
+/// The key for a mark, on the button that does what it does.
+fn with_key(s: &State, button: Button) -> Button {
+    let key = crate::keys::cap(s, "review", "review.mark");
+    if key.is_empty() {
+        button
+    } else {
+        button.keys(key)
+    }
+}
+
 fn reviewed_button(s: &State, item: &HunkItem, reviewed: bool, small: bool) -> El {
     let id = item.id.clone();
     let mut button = mark_button(format!("hunk-{}-reviewed", item.index), reviewed);
@@ -782,18 +808,16 @@ fn reviewed_button(s: &State, item: &HunkItem, reviewed: bool, small: bool) -> E
     } else {
         button.medium()
     };
-    let mark = crate::keys::cap(s, "review", "review.mark");
-    if !mark.is_empty() {
-        button = button.keys(mark);
-    }
-    button.build().on_press(move |s: &mut State, tx: &mut Tx| {
-        if s.review.reviewed.contains(&id) {
-            tx.settle();
-            s.review.toggle(id.clone());
-        } else {
-            mark_reviewed(s, tx, id.clone());
-        }
-    })
+    with_key(s, button)
+        .build()
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if s.review.reviewed.contains(&id) {
+                tx.settle();
+                s.review.toggle(id.clone());
+            } else {
+                mark_reviewed(s, tx, id.clone());
+            }
+        })
 }
 
 /// Shows a whole Markdown file as it reads, or as it is written.

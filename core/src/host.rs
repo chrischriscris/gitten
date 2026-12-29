@@ -16,6 +16,7 @@ use crate::command::{Commands, Keymap};
 use crate::differ::Differs;
 use crate::font::Font;
 use crate::forge::Forges;
+use crate::review::Unit;
 use crate::select::Mousing;
 use crate::syntax::Highlighters;
 use crate::theme::{Theme, Themes};
@@ -132,6 +133,8 @@ pub struct Host {
     pub commit_generate: Vec<String>,
     /// Additional long-lived branches to consider for Review.
     pub review_bases: Vec<String>,
+    /// What marking something reviewed covers: `[review] mark`.
+    pub review_mark: Unit,
     /// Where new worktrees are created: `[worktrees] dir` in
     /// `gitten.toml`, spelled as the file spells it — a leading `~/`
     /// is expanded by the client layer that makes the directory
@@ -185,6 +188,7 @@ impl Host {
             themes: Themes::builtin(),
             font: Font::default(),
             review_bases: ["staging", "develop", "dev"].map(String::from).to_vec(),
+            review_mark: Unit::default(),
             topics: ["claude", "-p", "--model", "sonnet"]
                 .map(String::from)
                 .into(),

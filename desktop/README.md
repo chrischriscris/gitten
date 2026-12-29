@@ -129,6 +129,9 @@ task; match them.
 - **Review shows a card per file** (`review/cards.rs`), its hunks in it under
   bars of their own that stick below the file's. A file with one hunk to show
   has the one bar. A file folds once all of it that is shown is reviewed.
+  `[review] mark` says whether a mark covers a hunk or a file. By file, `v` and
+  the one button mark every hunk the card shows, never one it does not, and
+  what is left to review is counted in files.
 - **A card's bar folds it** wherever it is pressed but on a button
   (`ui::folding_card_head`), and a bar stuck to the top of the page stays there
   while the card closes up under it (`place::hold_head`).

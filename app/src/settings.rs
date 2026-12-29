@@ -55,6 +55,7 @@ use std::path::Path;
 
 use gitten_core::differ::Whitespace;
 use gitten_core::host::Host;
+use gitten_core::review::Unit;
 use gitten_core::view::Motion;
 
 /// One setting's current or proposed value. The kind of a row decides
@@ -297,7 +298,7 @@ impl Default for Registry {
 
 impl Registry {
     /// The shipped registry: the GPUI panel's fifteen knobs plus Motion,
-    /// grouped as General / Appearance / Diff / Scrolling, with Shortcuts
+    /// grouped as General / Appearance / Diff / Review / Scrolling, with Shortcuts
     /// named last and holding no rows (see the module doc).
     pub fn builtin() -> Self {
         let mut r = Registry {
@@ -567,6 +568,26 @@ impl Registry {
         });
 
         r.defs.push(Def {
+            section: "review",
+            section_title: "Review",
+            section_desc: "How a branch is reviewed",
+            id: "review_mark",
+            label: "Mark by",
+            desc: "What one mark as reviewed covers",
+            kind: |_, _| Kind::Choice(Unit::ALL.iter().map(|u| u.name().into()).collect()),
+            get: |h| Value::Choice(h.review_mark.name().into()),
+            set: |h, v| match v.as_choice().and_then(Unit::from_name) {
+                Some(unit) => {
+                    h.review_mark = unit;
+                    Ok(())
+                }
+                None => Err("mark must be hunk or file".into()),
+            },
+            save: ("review", "mark"),
+            show: None,
+        });
+
+        r.defs.push(Def {
             section: "scrolling",
             section_title: "Scrolling",
             section_desc: "How far a scroll goes, and its margins",
@@ -674,7 +695,14 @@ impl Registry {
     /// appended by an extension goes after the built-ins it follows, not
     /// where its section happened to be declared first.
     fn reorder_sections(&mut self) {
-        let order = ["general", "appearance", "diff", "scrolling", "shortcuts"];
+        let order = [
+            "general",
+            "appearance",
+            "diff",
+            "review",
+            "scrolling",
+            "shortcuts",
+        ];
         self.sections
             .sort_by_key(|s| order.iter().position(|o| *o == s.id).unwrap_or(order.len()));
     }
@@ -895,6 +923,7 @@ mod tests {
             "context",
             "moves",
             "indent_heuristic",
+            "review_mark",
             "scroll",
             "scrolloff",
             "scrollbar",
@@ -905,18 +934,25 @@ mod tests {
         let titles: Vec<&str> = sections.iter().map(|s| s.title).collect();
         assert_eq!(
             titles,
-            ["General", "Appearance", "Diff", "Scrolling", "Shortcuts"]
+            [
+                "General",
+                "Appearance",
+                "Diff",
+                "Review",
+                "Scrolling",
+                "Shortcuts"
+            ]
         );
-        assert_eq!(len(&sections), 17);
+        assert_eq!(len(&sections), 18);
         assert_eq!(
             at(&sections, 0).map(|(s, r)| sections[s].rows[r].id.as_str()),
             Some("motion")
         );
         assert_eq!(
-            at(&sections, 16).map(|(s, r)| sections[s].rows[r].id.as_str()),
+            at(&sections, 17).map(|(s, r)| sections[s].rows[r].id.as_str()),
             Some("sidebar")
         );
-        assert_eq!(at(&sections, 17), None);
+        assert_eq!(at(&sections, 18), None);
     }
 
     #[test]
@@ -1116,12 +1152,15 @@ mod tests {
         // section goes with them; Shortcuts holds no rows by design
         // and stays.
         let titles: Vec<&str> = sections.iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["General", "Appearance", "Diff", "Shortcuts"]);
+        assert_eq!(
+            titles,
+            ["General", "Appearance", "Diff", "Review", "Shortcuts"]
+        );
         // The same registry under a client that can draw them — the
         // terminal's shape — builds every row again: hiding is a
         // `Ctx` answer, not a deletion.
         let full = reg.build(&Host::new(), &Ctx::default());
-        assert_eq!(len(&full), 17);
+        assert_eq!(len(&full), 18);
     }
 
     #[test]

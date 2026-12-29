@@ -270,7 +270,7 @@ fn place(s: &State) -> El {
 fn view_switch(s: &State) -> El {
     let segments = vec![
         ui::Segment::new("Changes").count(s.changed_files().unwrap_or(0)),
-        ui::Segment::new("Review").count(s.review.unreviewed()),
+        ui::Segment::new("Review").count(s.review.unreviewed(s.host.review_mark)),
         ui::Segment::new("History"),
     ];
     ui::Segmented::new("views", segments, s.screen.view_index())

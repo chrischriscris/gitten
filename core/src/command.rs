@@ -2339,7 +2339,7 @@ impl Commands {
             ),
             (
                 "review.mark",
-                "mark the hunk reviewed, or not",
+                "mark the hunk, or the file, reviewed or not",
                 Some("reviewed"),
                 false,
             ),
