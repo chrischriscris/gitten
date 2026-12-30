@@ -115,6 +115,10 @@ nobody.
 of it says so.** What a shot cannot tell you — timing, IME, the platform's own
 chrome — say so rather than claiming it.
 
+**When a change to the app is done and committed, run `./export`**, without being
+asked: it installs the release build, which is the one in daily use. It opens no
+window, and one already open keeps the old build until it is relaunched.
+
 **Never judge performance on a debug build**, which is what `./dev` makes by
 default: its frame timings are meaningless. Use `./dev --release`.
 
