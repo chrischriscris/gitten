@@ -1,4 +1,7 @@
 /target
+# Throwaway build folders (`--target-dir target-fix`), at any depth. Unignored, T3 Code's
+# checkpoints store them in .git.
+target-*/
 
 # Local release packaging output (desktop/scripts/package-linux.sh --out dist):
 /dist/
